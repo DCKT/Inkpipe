@@ -102,17 +102,20 @@ volumes:
 
 Settings → Converter → **Engine** switches conversions from the KCC container to
 [kcc-rust](../kcc), a Rust converter for Kobo (manga, EPUB/KEPUB or CBZ). It runs as a plain binary inside
-the inkpipe container, with no extra container. To get the binary into the image, build with the
-kcc-rust source as an extra build context:
+the inkpipe container, with no extra container. The prebuilt Linux binaries are committed in `bin/`
+(`kcc-rust-linux-amd64`, `kcc-rust-linux-arm64`); the image copies the one matching its architecture to
+`/app/bin/kcc-rust`, the default **kcc-rust binary path** (relative paths resolve from `/app`). The runtime image
+installs `libstdc++6` for it. The kcc-rust commit each binary was built from is recorded in the commit message
+that updated it.
+
+To update the binaries, build them from the kcc-rust source for both platforms and replace the files in `bin/`:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.kcc-rust.yml up -d --build
-# or: docker build --build-context kcc-rust-src=../kcc .
+docker buildx build --platform linux/arm64 -f <Dockerfile> --output type=local,dest=out-arm64 ../kcc
+docker buildx build --platform linux/amd64 -f <Dockerfile> --output type=local,dest=out-amd64 ../kcc
 ```
 
-The binary is built on Debian Bookworm (same base as the runtime image, which also installs `libstdc++6` for it) and lands at `/app/bin/kcc-rust`, the default **kcc-rust binary path** (relative paths resolve from `/app`).
-Without the extra context the image builds as before, without the binary. When running locally,
-point the path at a `kcc` binary built with `cargo build --release`.
+When running locally (not in Docker), point the path at a `kcc` binary built with `cargo build --release`.
 
 What differs from KCC: only Kobo profiles (KCC ids such as `KoLC` work), output is EPUB (KEPUB by default),
 plain EPUB with "Disable Kepub", or CBZ, and no PDF input. Options kcc-rust does not have (gamma, HQ, stretch, ...)
