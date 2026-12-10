@@ -110,7 +110,7 @@ docker compose -f docker-compose.yml -f docker-compose.kcc-rust.yml up -d --buil
 # or: docker build --build-context kcc-rust-src=../kcc .
 ```
 
-The binary lands at `/app/bin/kcc-rust`, the default **kcc-rust binary path** (relative paths resolve from `/app`).
+The binary is built on Debian Bookworm (same base as the runtime image, which also installs `libstdc++6` for it) and lands at `/app/bin/kcc-rust`, the default **kcc-rust binary path** (relative paths resolve from `/app`).
 Without the extra context the image builds as before, without the binary. When running locally,
 point the path at a `kcc` binary built with `cargo build --release`.
 
