@@ -11,7 +11,7 @@ import { checkboxField, selectField, subheading, textField } from "./form"
 
 // FIELDS
 
-export const KccTextField = Schema.Literals(["dockerImage", "profile"])
+export const KccTextField = Schema.Literals(["dockerImage", "profile", "rustBinaryPath"])
 export type KccTextField = typeof KccTextField.Type
 
 export const KccFlagField = Schema.Literals([
@@ -33,7 +33,13 @@ export const KccFlagField = Schema.Literals([
 ])
 export type KccFlagField = typeof KccFlagField.Type
 
-export const KccChoiceField = Schema.Literals(["format", "cropping", "splitter", "batchSplit"])
+export const KccChoiceField = Schema.Literals([
+  "engine",
+  "format",
+  "cropping",
+  "splitter",
+  "batchSplit",
+])
 export type KccChoiceField = typeof KccChoiceField.Type
 
 export const KccNumberField = Schema.Literals([
@@ -51,6 +57,7 @@ export type KccNumberField = typeof KccNumberField.Type
 const textSetters: Record<KccTextField, (c: KccConfig, v: string) => KccConfig> = {
   dockerImage: (c, dockerImage) => ({ ...c, dockerImage }),
   profile: (c, profile) => ({ ...c, profile }),
+  rustBinaryPath: (c, rustBinaryPath) => ({ ...c, rustBinaryPath }),
 }
 
 const flagSetters: Record<KccFlagField, (c: KccConfig, v: boolean) => KccConfig> = {
@@ -72,11 +79,14 @@ const flagSetters: Record<KccFlagField, (c: KccConfig, v: boolean) => KccConfig>
 }
 
 const FormatValue = Schema.Literals(["Auto", "MOBI", "EPUB", "CBZ", "KFX", "PDF"])
+const EngineValue = Schema.Literals(["kcc", "kcc-rust"])
 const ThreeWayValue = Schema.Literals(["0", "1", "2"])
 
 /** `None` when `value` isn't one of the field's allowed values. */
 const choiceSetters: Record<KccChoiceField, (c: KccConfig, v: string) => Option.Option<KccConfig>> =
   {
+    engine: (c, v) =>
+      Option.map(Schema.decodeUnknownOption(EngineValue)(v), (engine) => ({ ...c, engine })),
     format: (c, v) =>
       Option.map(Schema.decodeUnknownOption(FormatValue)(v), (format) => ({ ...c, format })),
     cropping: (c, v) =>
@@ -212,6 +222,11 @@ export const update = (model: Model, message: Message): Model =>
 
 // VIEW
 
+export const ENGINE_OPTIONS = [
+  { value: "kcc", label: "KCC (Docker)" },
+  { value: "kcc-rust", label: "kcc-rust (experimental)" },
+] as const
+
 export const KCC_FORMATS = ["Auto", "MOBI", "EPUB", "CBZ", "KFX", "PDF"] as const
 
 const toOptions = (values: ReadonlyArray<string>) =>
@@ -305,6 +320,20 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
     return h.div(
       [h.Class("space-y-4")],
       [
+        subheading(h, "Converter"),
+        choice("engine", "Engine", ENGINE_OPTIONS),
+        ...(excludeDockerImage
+          ? []
+          : [
+              textField(h, {
+                id: id("rustBinaryPath"),
+                label: "kcc-rust binary path",
+                placeholder: "bin/kcc-rust",
+                value: model.value.rustBinaryPath,
+                onInput: (value) => Message.ChangedText({ field: "rustBinaryPath", value }),
+              }),
+            ]),
+
         subheading(h, "Device & Format"),
         ...(excludeDockerImage
           ? []
@@ -387,6 +416,7 @@ const flagReaders: Record<KccFlagField, (c: KccConfig) => boolean> = {
 }
 
 const choiceReaders: Record<KccChoiceField, (c: KccConfig) => string> = {
+  engine: (c) => c.engine,
   format: (c) => c.format,
   cropping: (c) => c.cropping,
   splitter: (c) => c.splitter,

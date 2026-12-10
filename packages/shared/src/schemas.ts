@@ -173,6 +173,14 @@ export const KccConfigSchema = Schema.Struct({
   customWidth: Schema.Finite.pipe(Schema.withDecodingDefaultType(Effect.succeed(0))),
   customHeight: Schema.Finite.pipe(Schema.withDecodingDefaultType(Effect.succeed(0))),
   noKepub: Schema.Boolean.pipe(Schema.withDecodingDefaultType(Effect.succeed(false))),
+  /** Which converter runs: the KCC Docker container, or the kcc-rust binary (experimental). */
+  engine: Schema.Literals(["kcc", "kcc-rust"]).pipe(
+    Schema.withDecodingDefaultType(Effect.succeed("kcc" as const)),
+  ),
+  /** Path to the kcc-rust executable (relative paths resolve from the server's working directory). */
+  rustBinaryPath: Schema.String.pipe(
+    Schema.withDecodingDefaultType(Effect.succeed("bin/kcc-rust")),
+  ),
 })
 export type KccConfig = typeof KccConfigSchema.Type
 

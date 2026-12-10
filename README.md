@@ -98,6 +98,29 @@ volumes:
   - ~/.inkpipe:/data
 ```
 
+### kcc-rust engine (experimental)
+
+Settings → Converter → **Engine** switches conversions from the KCC container to
+[kcc-rust](../kcc), a Rust converter for Kobo (manga, EPUB/KEPUB or CBZ). It runs as a plain binary inside
+the inkpipe container, with no extra container. The prebuilt Linux binaries are committed in `bin/`
+(`kcc-rust-linux-amd64`, `kcc-rust-linux-arm64`); the image copies the one matching its architecture to
+`/app/bin/kcc-rust`, the default **kcc-rust binary path** (relative paths resolve from `/app`). The runtime image
+installs `libstdc++6` for it. The kcc-rust commit each binary was built from is recorded in the commit message
+that updated it.
+
+To update the binaries, build them from the kcc-rust source for both platforms and replace the files in `bin/`:
+
+```bash
+docker buildx build --platform linux/arm64 -f <Dockerfile> --output type=local,dest=out-arm64 ../kcc
+docker buildx build --platform linux/amd64 -f <Dockerfile> --output type=local,dest=out-amd64 ../kcc
+```
+
+When running locally (not in Docker), point the path at a `kcc` binary built with `cargo build --release`.
+
+What differs from KCC: only Kobo profiles (KCC ids such as `KoLC` work), output is EPUB (KEPUB by default),
+plain EPUB with "Disable Kepub", or CBZ, and no PDF input. Options kcc-rust does not have (gamma, HQ, stretch, ...)
+are ignored. The engine can also be chosen per conversion on the Convert page.
+
 ## Configuration
 
 Settings are persisted to `~/.inkpipe/inkpipe.db` (Bun SQLite). Set `INKPIPE_DATA_DIR` to override this path (Docker uses `/data` by default). Required:

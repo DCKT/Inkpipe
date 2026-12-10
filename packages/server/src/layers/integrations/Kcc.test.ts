@@ -1,6 +1,13 @@
 import { describe, it, expect } from "@effect/vitest"
 import type { AppConfig } from "@inkpipe/shared"
-import { buildKccArgs } from "./Kcc"
+import {
+  buildKccArgs,
+  buildKccRustArgs,
+  resolveRustBinary,
+  rustFailureMessage,
+  rustUnsupportedInput,
+  rustUnsupportedReason,
+} from "./Kcc"
 
 function makeDefaultKccConfig(overrides: Partial<AppConfig["kcc"]> = {}): AppConfig["kcc"] {
   return {
@@ -30,6 +37,8 @@ function makeDefaultKccConfig(overrides: Partial<AppConfig["kcc"]> = {}): AppCon
     customWidth: 0,
     customHeight: 0,
     noKepub: false,
+    engine: "kcc",
+    rustBinaryPath: "bin/kcc-rust",
     ...overrides,
   }
 }
@@ -247,5 +256,121 @@ describe("buildKccArgs", () => {
       expect(args).toContain("--croppingpower")
       expect(args).toContain("0.9")
     })
+  })
+})
+
+describe("buildKccRustArgs", () => {
+  const args = (overrides: Partial<AppConfig["kcc"]> = {}) =>
+    buildKccRustArgs("/tmp/inkpipe/job/My Manga v01.cbz", "/tmp/inkpipe/job", makeConfig(overrides))
+
+  it("reads the input in place, writes to the job dir and asks for JSON", () => {
+    const a = args()
+    expect(a).toContain("--json")
+    expect(a.at(-1)).toBe("/tmp/inkpipe/job/My Manga v01.cbz")
+    expect(a[a.indexOf("--output") + 1]).toBe("/tmp/inkpipe/job")
+    expect(a[a.indexOf("--title") + 1]).toBe("My Manga v01")
+    expect(a[a.indexOf("--profile") + 1]).toBe("KoBO")
+    expect(a[a.indexOf("--cropping") + 1]).toBe("1")
+  })
+
+  it("converts one book at a time (inkpipe queues conversions itself)", () => {
+    const a = args()
+    expect(a[a.indexOf("--jobs") + 1]).toBe("1")
+  })
+
+  it("keeps KCC-only options out of the command line", () => {
+    const a = args({ mangaStyle: true, upscale: true, forceColor: true, gamma: 1.5, hq: true })
+    for (const flag of [
+      "--manga-style",
+      "--upscale",
+      "--forcecolor",
+      "--gamma",
+      "--hq",
+      "--author",
+    ]) {
+      expect(a).not.toContain(flag)
+    }
+  })
+
+  it("disables the rainbow eraser only when asked to", () => {
+    expect(args({ eraseRainbow: true })).not.toContain("--no-erase-rainbow")
+    expect(args({ eraseRainbow: false })).toContain("--no-erase-rainbow")
+  })
+
+  it("writes KEPUB by default, plain EPUB with noKepub, CBZ when requested", () => {
+    expect(args()).not.toContain("--format")
+    expect(args({ noKepub: true }).join(" ")).toContain("--format epub")
+    expect(args({ format: "CBZ" }).join(" ")).toContain("--format cbz")
+    expect(args({ format: "CBZ", noKepub: true }).join(" ")).not.toContain("--format epub")
+  })
+})
+
+describe("rustUnsupportedReason", () => {
+  it("accepts the formats kcc-rust can write", () => {
+    for (const format of ["Auto", "EPUB", "CBZ"] as const) {
+      expect(rustUnsupportedReason(makeConfig({ format, profile: "KoLC" }))).toBeUndefined()
+    }
+  })
+
+  it("rejects the formats it cannot write, naming the format", () => {
+    for (const format of ["MOBI", "KFX", "PDF"] as const) {
+      expect(rustUnsupportedReason(makeConfig({ format, profile: "KoLC" }))).toContain(format)
+    }
+  })
+})
+
+describe("rustUnsupportedReason profile check", () => {
+  it("accepts KCC Kobo ids in any case, and kobo-* ids", () => {
+    for (const profile of ["KoLC", "kolc", "KoL", "KoAH2O", "kobo-libra-colour"]) {
+      expect(rustUnsupportedReason(makeConfig({ profile }))).toBeUndefined()
+    }
+  })
+
+  it("rejects inkpipe's KoBO default and non-Kobo profiles, naming the profile", () => {
+    for (const profile of ["KoBO", "K11", "KPW5", ""]) {
+      expect(rustUnsupportedReason(makeConfig({ profile }))).toContain(`"${profile}"`)
+    }
+  })
+})
+
+describe("rustUnsupportedInput", () => {
+  it("rejects PDFs only", () => {
+    expect(rustUnsupportedInput("/tmp/a/Book.PDF")).toContain("PDF")
+    expect(rustUnsupportedInput("/tmp/a/Book.cbz")).toBeUndefined()
+    expect(rustUnsupportedInput("/tmp/a/Book.cbr")).toBeUndefined()
+  })
+})
+
+describe("resolveRustBinary", () => {
+  it("keeps absolute paths and bare command names", () => {
+    expect(resolveRustBinary("/opt/kcc-rust")).toBe("/opt/kcc-rust")
+    expect(resolveRustBinary("kcc-rust")).toBe("kcc-rust")
+  })
+
+  it("resolves a relative path from the repo root, not the process cwd", () => {
+    const resolved = resolveRustBinary("bin/kcc-rust")
+    expect(resolved.endsWith("/bin/kcc-rust")).toBe(true)
+    expect(resolved).not.toBe("bin/kcc-rust")
+    expect(resolved.endsWith("/packages/server/bin/kcc-rust")).toBe(false)
+  })
+})
+
+describe("rustFailureMessage", () => {
+  const failure = '{"input":"a.cbz","ok":false,"error":"zip: invalid Zip archive"}'
+
+  it("returns the JSON error even when stderr has progress output", () => {
+    expect(rustFailureMessage(`${failure}\n`, "warning: something")).toBe(
+      "zip: invalid Zip archive",
+    )
+  })
+
+  it("ignores successful books and non-JSON lines", () => {
+    const ok = '{"input":"b.cbz","ok":true,"pages_in":3,"pages_out":3,"skipped":[]}'
+    expect(rustFailureMessage(`noise\n${ok}\n${failure}`, "")).toBe("zip: invalid Zip archive")
+  })
+
+  it("falls back to stderr, then stdout", () => {
+    expect(rustFailureMessage("", "boom\n")).toBe("boom")
+    expect(rustFailureMessage("plain output", "")).toBe("plain output")
   })
 })

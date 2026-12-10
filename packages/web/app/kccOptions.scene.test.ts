@@ -56,6 +56,8 @@ describe("KCC options view", () => {
       harness(false),
       given(Kcc.init(defaults)),
       sceneExpect(label("Docker Image")).toExist(),
+      sceneExpect(label("Engine")).toExist(),
+      sceneExpect(label("kcc-rust binary path")).toExist(),
       sceneExpect(label("Profile")).toExist(),
       sceneExpect(label("Format")).toExist(),
       sceneExpect(label("Gamma")).toExist(),
@@ -64,8 +66,14 @@ describe("KCC options view", () => {
     )
   })
 
-  test("hides the docker image when the caller owns it", () => {
-    scene(harness(true), given(Kcc.init(defaults)), sceneExpect(label("Docker Image")).toBeAbsent())
+  test("hides the docker image and the kcc-rust path when the caller owns them", () => {
+    scene(
+      harness(true),
+      given(Kcc.init(defaults)),
+      sceneExpect(label("Docker Image")).toBeAbsent(),
+      sceneExpect(label("kcc-rust binary path")).toBeAbsent(),
+      sceneExpect(label("Engine")).toExist(),
+    )
   })
 
   test("checkboxes reflect state and toggle", () => {

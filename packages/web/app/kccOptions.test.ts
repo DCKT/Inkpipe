@@ -90,10 +90,25 @@ describe("update", () => {
     expect(
       Kcc.update(m, Kcc.Message.ChangedChoice({ field: "splitter", value: "9" })),
     ).toStrictEqual(m)
+    expect(
+      Kcc.update(m, Kcc.Message.ChangedChoice({ field: "engine", value: "kcc-rust" })).value.engine,
+    ).toBe("kcc-rust")
+    expect(
+      Kcc.update(m, Kcc.Message.ChangedChoice({ field: "engine", value: "docker" })),
+    ).toStrictEqual(m)
     // a format value is not a valid cropping value
     expect(
       Kcc.update(m, Kcc.Message.ChangedChoice({ field: "cropping", value: "EPUB" })),
     ).toStrictEqual(m)
+  })
+
+  test("the kcc-rust binary path is a free text field", () => {
+    expect(
+      Kcc.update(
+        fresh(),
+        Kcc.Message.ChangedText({ field: "rustBinaryPath", value: "/opt/kcc-rust" }),
+      ).value.rustBinaryPath,
+    ).toBe("/opt/kcc-rust")
   })
 
   test("a valid number updates both the draft and the value", () => {

@@ -36,6 +36,8 @@ const testConfig: AppConfig = {
     customWidth: 0,
     customHeight: 0,
     noKepub: false,
+    engine: "kcc",
+    rustBinaryPath: "bin/kcc-rust",
   },
   copyparty: { url: "http://cp:3923", uploadPath: "/comics", password: "" },
   komga: { url: "", apiKey: "", defaultLibraryId: "" },
