@@ -11,6 +11,7 @@ import migration_0003 from "./migrations/0003_telegram"
 import migration_0004 from "./migrations/0004_watch_subfolder"
 import migration_0005 from "./migrations/0005_watch_alert_download_url"
 import migration_0006 from "./migrations/0006_general_config"
+import migration_0007 from "./migrations/0007_kcc_engine"
 
 const CONFIG_DIR = process.env.INKPIPE_DATA_DIR ?? join(homedir(), ".inkpipe")
 export const DB_PATH = join(CONFIG_DIR, "inkpipe.db")
@@ -59,6 +60,7 @@ export const runMigrations = Effect.gen(function* () {
     { id: 4, name: "0004_watch_subfolder", effect: migration_0004 },
     { id: 5, name: "0005_watch_alert_download_url", effect: migration_0005 },
     { id: 6, name: "0006_general_config", effect: migration_0006 },
+    { id: 7, name: "0007_kcc_engine", effect: migration_0007 },
   ]
 
   for (const migration of migrations) {

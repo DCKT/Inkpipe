@@ -39,6 +39,8 @@ describe("ConfigService", () => {
       expect(config.kcc.noProcessing).toBe(false)
       expect(config.kcc.coverFill).toBe(false)
       expect(config.kcc.noKepub).toBe(false)
+      expect(config.kcc.engine).toBe("kcc")
+      expect(config.kcc.rustBinaryPath).toBe("bin/kcc-rust")
       expect(config.kcc.dockerImage).toBe("ghcr.io/ciromattia/kcc:latest")
       expect(config.kcc.profile).toBe("KoBO")
       expect(config.kcc.format).toBe("Auto")
@@ -85,6 +87,8 @@ describe("ConfigService", () => {
             customWidth: 800,
             customHeight: 1200,
             noKepub: true,
+            engine: "kcc-rust",
+            rustBinaryPath: "/opt/kcc-rust",
           },
           copyparty: { url: "http://copyparty.local", uploadPath: "/books", password: "secret" },
           komga: { url: "http://komga.local", apiKey: "komga-key", defaultLibraryId: "lib-1" },
@@ -138,6 +142,8 @@ describe("ConfigService", () => {
             customWidth: 0,
             customHeight: 0,
             noKepub: false,
+            engine: "kcc",
+            rustBinaryPath: "bin/kcc-rust",
           },
           copyparty: { url: "", uploadPath: "/", password: "" },
           komga: { url: "", apiKey: "", defaultLibraryId: "" },

@@ -1,0 +1,9 @@
+# Adds the kcc-rust binary (experimental engine) to the inkpipe image.
+#   docker compose -f docker-compose.yml -f docker-compose.kcc-rust.yml up --build
+# KCC_RUST_SRC is the kcc-rust source folder (default: a sibling "kcc" folder).
+services:
+  inkpipe:
+    build:
+      context: .
+      additional_contexts:
+        kcc-rust-src: ${KCC_RUST_SRC:-../kcc}

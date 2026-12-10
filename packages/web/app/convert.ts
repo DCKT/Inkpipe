@@ -210,7 +210,7 @@ const failWith = (model: Model, reason: string): UpdateReturn => ({
 export const update = (model: Model, message: Message): UpdateReturn =>
   Message.match<UpdateReturn>(message, {
     SucceededFetchDefaults: ({ kcc }) =>
-      kcc.dockerImage === ""
+      kcc.engine === "kcc" && kcc.dockerImage === ""
         ? {
             model: modifyFields(model, { defaults: () => DefaultsData.Success({ data: kcc }) }),
             outMessage: OutMessage.RequestedSettings(),

@@ -72,6 +72,8 @@ interface KccRow {
   customWidth: number
   customHeight: number
   noKepub: number
+  engine: string
+  rustBinaryPath: string
 }
 
 interface CopypartyRow {
@@ -168,6 +170,8 @@ export const ConfigServiceLive = Layer.effect(
           customWidth: kcc?.customWidth ?? 0,
           customHeight: kcc?.customHeight ?? 0,
           noKepub: Boolean(kcc?.noKepub),
+          engine: (kcc?.engine ?? "kcc") as AppConfig["kcc"]["engine"],
+          rustBinaryPath: kcc?.rustBinaryPath ?? "bin/kcc-rust",
         },
         copyparty: {
           url: copyparty?.url ?? "",
@@ -231,7 +235,9 @@ export const ConfigServiceLive = Layer.effect(
           target_size = ${kcc.targetSize},
           custom_width = ${kcc.customWidth},
           custom_height = ${kcc.customHeight},
-          no_kepub = ${kcc.noKepub ? 1 : 0}
+          no_kepub = ${kcc.noKepub ? 1 : 0},
+          engine = ${kcc.engine},
+          rust_binary_path = ${kcc.rustBinaryPath}
           WHERE id = 1`
         yield* sql`UPDATE copyparty_config SET url = ${config.copyparty.url}, upload_path = ${config.copyparty.uploadPath}, password = ${config.copyparty.password} WHERE id = 1`
         yield* sql`UPDATE komga_config SET url = ${config.komga.url}, api_key = ${config.komga.apiKey}, default_library_id = ${config.komga.defaultLibraryId} WHERE id = 1`

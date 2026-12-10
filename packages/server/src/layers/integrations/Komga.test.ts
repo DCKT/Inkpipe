@@ -35,6 +35,8 @@ const testConfig: AppConfig = {
     customWidth: 0,
     customHeight: 0,
     noKepub: false,
+    engine: "kcc",
+    rustBinaryPath: "bin/kcc-rust",
   },
   copyparty: { url: "", uploadPath: "/", password: "" },
   komga: { url: "http://komga:8080", apiKey: "kk", defaultLibraryId: "lib-1" },
