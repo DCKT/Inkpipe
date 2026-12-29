@@ -257,7 +257,11 @@ fn session(mut socket: http.Socket, request: http.Request, pending: [u8], panel:
                 beaten = now
             }
         } else if now >= retry_at {
-            try { job_messages(mut told, mut tx)? } catch { _ => retry_at = now + limits.retry_ns }
+            try { job_messages(mut told, mut tx)? } catch {
+                JobFailure.Unavailable => retry_at = now + limits.retry_ns,
+                JobFailure.Busy => retry_at = now + limits.retry_ns,
+                JobFailure.NotOwner => retry_at = now + limits.retry_ns,
+            }
         }
         let open = receive(mut rx, mut message, mut tx, limits.message_bytes)
         if open && now - heard >= limits.idle_ns { break }

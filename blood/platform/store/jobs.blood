@@ -100,14 +100,20 @@ priv fn job_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Va
         // One unreadable row is left out rather than hiding every job. Deleting by stage
         // still removes it.
         while stmt.step()? == .Row {
-            try { rows.push(decode_job(stmt)?) } catch {
-                RowFailure.UnexpectedType(_) => (),
-                std.Malformed { .. } => (),
-                error => fail error,
-            }
+            if readable_job(stmt)? is .Some(job) { rows.push(move job) }
         }
         rows
     }?
+}
+
+/// `None` for a row whose columns do not decode.
+priv fn readable_job(stmt: inkpipe.db.Statement) -> Option<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, RowFailure } {
+    try { .Some(decode_job(stmt)?) } catch {
+        RowFailure.UnexpectedType(_) => .None,
+        std.Malformed { .. } => .None,
+        error => fail error,
+    }
 }
 
 priv fn decode_job(stmt: inkpipe.db.Statement) -> Job

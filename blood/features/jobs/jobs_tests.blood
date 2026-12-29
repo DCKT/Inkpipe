@@ -744,7 +744,7 @@ test "a socket survives storage failures and sends init once storage recovers" {
                 let client = open_client(port)?
                 defer client.close()
                 // Several retries pass, and the server still answers.
-                std.sys.Clock.sleep(std.time.millis(200))
+                let_pass(std.time.millis(200))
                 assert call(port, "GET", "/api/jobs")?.starts_with("HTTP/1.1 500")
                 mend_storage(database)?
                 assert message(mut client)?.contains("\"title\":\"survivor\"")
@@ -965,3 +965,5 @@ test "text that is not UTF-8 closes with 1007" {
         }
     }
 }
+
+priv fn let_pass(time: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(time) }

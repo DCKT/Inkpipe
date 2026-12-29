@@ -58,7 +58,9 @@ fn panel_of(jobs: Vec<inkpipe.store.Job>, now_ms: i64) -> inkpipe.web.shell.Jobs
 fn current_panel() -> inkpipe.web.shell.JobsPanel needs { Jobs, std.sys.Clock } {
     let owner = Jobs.claim()
     let panel = try { panel_of(Jobs.list()?, std.sys.Clock.wall().ns / 1_000_000) } catch {
-        _ => inkpipe.web.shell.JobsPanel { unavailable: true },
+        JobFailure.Unavailable => inkpipe.web.shell.JobsPanel { unavailable: true },
+        JobFailure.Busy => inkpipe.web.shell.JobsPanel { unavailable: true },
+        JobFailure.NotOwner => inkpipe.web.shell.JobsPanel { unavailable: true },
     }
     if owner is .Elsewhere { panel.notice = READ_ONLY.clone() }
     move panel

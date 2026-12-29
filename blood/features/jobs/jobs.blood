@@ -197,12 +197,10 @@ fn recover(database: str, lock: i32, changes: Changes) -> Ownership needs { std.
     }
     let _ = std.os.into_raw(move fd)
     if !locked { return .Elsewhere }
-    let failed = try {
-        let db = inkpipe.db.Connection.open(database, BUSY_MS)?
-        defer inkpipe.db.Connection.close(move db)
-        inkpipe.store.fail_active_jobs(mut db, INTERRUPTED)?.len()
-    } catch {
-        _ => return .Unready,
+    let failed = try { fail_interrupted(database)? } catch {
+        JobFailure.Unavailable => return .Unready,
+        JobFailure.Busy => return .Unready,
+        JobFailure.NotOwner => return .Unready,
     }
     changes.owned.store(true, .SeqCst)
     // Open panels showed the jobs as read-only.
@@ -211,6 +209,17 @@ fn recover(database: str, lock: i32, changes: Changes) -> Ownership needs { std.
         std.sys.Stdio.eprintln("Marked ${failed} interrupted job(s) as FAILED")
     }
     .Owned
+}
+
+fn fail_interrupted(database: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { JobFailure } {
+    try {
+        let db = inkpipe.db.Connection.open(database, BUSY_MS)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.fail_active_jobs(mut db, INTERRUPTED)?.len()
+    } catch {
+        inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+        _ => fail JobFailure.Unavailable,
+    }
 }
 
 fn sqlite_failure(code: i32) -> JobFailure {
