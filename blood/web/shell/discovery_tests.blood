@@ -69,7 +69,7 @@ test "result rows escape provider text, link only magnets and state their order"
     assert page.contains("&lt;b&gt;Comics&lt;/b&gt;") && page.contains("A&amp;B") && page.contains("1.5 KB")
     assert page.contains("href=\"magnet:?xt=a&amp;dn=&quot;x&quot;\"")
     assert !page.contains("javascript:") && !page.contains("prowlarr.invalid") && !page.contains("apikey")
-    assert page.contains("value=\"a&quot;b\"") && page.contains("href=\"/\" aria-current=\"page\"")
+    assert page.contains("value=\"a&quot;b\"") && page.contains("href=\"/search\" data-stock=\"search\" aria-current=\"page\"")
     // Without an action there is nothing to select.
     assert !page.contains("type=\"checkbox\"") && !page.contains("<form method=\"post\"")
     assert !page.contains("<script")
@@ -82,7 +82,7 @@ test "a registered action brings a checkbox per release and one for all of them"
     assert page.contains("name=\"all\" value=\"1\">Select all 2 results")
     assert page.contains("name=\"select\" value=\"&quot;&gt;&lt;script&gt;\"") && page.contains("name=\"select\" value=\"second\"")
     assert page.contains("formaction=\"/download\">Download selected</button>")
-    assert page.contains("href=\"/latest\" aria-current=\"page\"")
+    assert page.contains("href=\"/latest\" data-stock=\"latest\" aria-current=\"page\"")
 }
 
 test "empty, unconfigured and failed pages say what to do next" {

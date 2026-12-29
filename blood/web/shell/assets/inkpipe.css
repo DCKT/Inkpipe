@@ -94,6 +94,13 @@ main:focus { outline: 0; }
 /* The panel brings its own opener, so a page without the panel has none. It sits on the top bar. */
 .jobs-button { position: fixed; z-index: 6; top: 0; right: 0; min-width: 44px; min-height: 3.25rem; padding: 0 1rem; border: 0; font: 800 1rem var(--text); cursor: pointer; }
 .jobs-button:focus-visible { outline-color: var(--ink); outline-offset: -5px; }
+.jobs-button .count { margin-inline-start: .35rem; }
+/* Without popovers the panel shows inline, and its buttons would do nothing. */
+.jobs-button, .button.jobs-close { display: none; }
+@supports selector(:popover-open) {
+  .jobs-button { display: inline-block; }
+  .button.jobs-close { display: inline-flex; margin-inline-start: auto; }
+}
 .count { display: inline-grid; place-items: center; min-width: 1.5em; padding: 0 .35em; font: 900 .875em/1.5 var(--display); background: var(--ink); color: var(--paper); }
 
 .edge { position: fixed; z-index: 5; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); padding-bottom: env(safe-area-inset-bottom); background: var(--ink); view-transition-name: edge; }
@@ -247,7 +254,7 @@ summary { cursor: pointer; }
   body { display: grid; grid-template: auto auto 1fr / var(--edge) minmax(0, 1fr); }
   .top { position: static; }
   .brand { padding: 1.35rem 1.25rem 1.2rem; font-size: 1.9rem; }
-  .jobs-button { display: none; }
+  .jobs-button, .button.jobs-close { display: none; }
   .edge { position: static; grid-template-columns: 1fr; padding: 0; background: none; }
   .edge a { grid-template-columns: 1fr auto; justify-items: start; gap: .6rem; min-height: clamp(2.75rem, 6.2vh, 3.75rem); padding: 0 1.25rem; border-inline-end: 3px solid var(--spine);
     background-image: repeating-linear-gradient(0deg, color-mix(in oklab, var(--ink) 16%, transparent) 0 1px, transparent 1px 4px); transition: padding var(--quick); }

@@ -13,8 +13,11 @@ test "navigation shares the shell and leaves reserved and non-HTML requests to t
         assert home.status == 200
         assert home.header("content-type") == .Some("text/html; charset=utf-8")
         if home.body is .Text(markup) {
-            assert markup.contains("href=\"/\" aria-current=\"page\"")
-            assert markup.contains("href=\"/convert\"")
+            assert markup.contains("href=\"/\" data-stock=\"overview\" aria-current=\"page\"")
+            for href in ["/search", "/latest", "/convert", "/settings"] {
+                assert markup.contains("<a href=\"${href}\"")
+            }
+            assert markup.contains("action=\"/search\" method=\"get\"")
         } else { std.test.fail_msg("expected overview HTML") }
 
         // The conversion routes belong to inkpipe.convert.
@@ -23,7 +26,7 @@ test "navigation shares the shell and leaves reserved and non-HTML requests to t
         let missing = http.call(.Get, "/missing", "Accept: text/html,application/json;q=0.9\r\n")
         assert missing.status == 404
         if missing.body is .Text(markup) {
-            assert markup.contains("<h1>Page not found</h1>")
+            assert markup.contains("<h1>This page is missing</h1>")
         } else { std.test.fail_msg("expected 404 HTML") }
         let api = http.call(.Get, "/api/missing", "Accept: text/html\r\n")
         let json = http.call(.Get, "/missing", "Accept: application/json,text/html;q=0.000\r\n")

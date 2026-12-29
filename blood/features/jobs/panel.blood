@@ -15,6 +15,18 @@ fn stage_label(stage: inkpipe.store.JobStage) -> str {
     }
 }
 
+fn stages_behind(stage: inkpipe.store.JobStage) -> u64 {
+    match stage {
+        .Uploading => 0,
+        .DebridProcessing => 1,
+        .Downloading => 2,
+        .Converting => 3,
+        .UploadingCopyparty => 4,
+        .Done => 5,
+        .Failed => 0,
+    }
+}
+
 fn finished(stage: inkpipe.store.JobStage) -> bool { stage is .Done || stage is .Failed }
 
 fn age(now_ms: i64, started_ms: i64) -> str {
@@ -47,6 +59,7 @@ fn panel_of(jobs: Vec<inkpipe.store.Job>, now_ms: i64) -> inkpipe.web.shell.Jobs
                 failed: job.stage is .Failed,
                 error: if job.stage is .Failed { job.error.clone() ?? "" } else { "" },
                 age: age(now_ms, job.started_at),
+                step: stages_behind(job.stage),
             })
         } else {
             panel.hidden += 1
