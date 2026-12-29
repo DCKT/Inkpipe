@@ -2,7 +2,7 @@
 
 Use the [legacy app](../README.md) for normal operation during the
 [migration](../docs/blood-migration.md). The Blood server listens on IPv4
-loopback and converts one book at a time. The watcher still prints its process
+loopback, searches Prowlarr and converts one book at a time. The watcher still prints its process
 name.
 
 ## Run the development server
@@ -43,6 +43,7 @@ buffers untouched.
 | [Storage](platform/store/)                    | Migration history, upgrades and compatibility with legacy databases                     |
 | [Rust KCC](platform/kcc/README.md)            | Book conversion, process failure, cancellation and queue recovery                       |
 | [Book conversion](features/convert/README.md) | Streamed upload, live status, one-time download and cleanup                             |
+| [Discovery](features/discovery/README.md)     | Prowlarr search, Latest and title matching                                              |
 | [Jobs](features/jobs/README.md)               | Persisted jobs, live updates, clearing and startup recovery                             |
 
 Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.

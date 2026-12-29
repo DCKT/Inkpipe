@@ -1,0 +1,56 @@
+namespace inkpipe.domain
+
+// The cases of packages/shared/src/titleMatch.test.ts.
+
+priv fn cleans(raw: str, expected: str) needs { std.test.Asserts } {
+    let actual = clean_title(raw)
+    if actual != expected { std.test.fail_msg("clean ${raw} -> ${actual}") }
+}
+
+test "release noise is stripped from a title" {
+    cleans("[NoGroup] One Piece 113", "One Piece 113")
+    cleans("[NoGroup] [Rip] One Piece 113", "One Piece 113")
+    cleans("One Piece (2024)", "One Piece")
+    cleans("Series (Digital) (2023)", "Series")
+    cleans("One Piece v01", "One Piece")
+    cleans("One Piece Vol. 1", "One Piece")
+    cleans("One Piece Volume 12", "One Piece")
+    cleans("One Piece Ch. 001", "One Piece")
+    cleans("One Piece Chapter 5", "One Piece")
+    cleans("One Piece 1080p", "One Piece")
+    cleans("One Piece 720p", "One Piece")
+    cleans("One Piece.cbz", "One Piece")
+    cleans("One Piece.cbr", "One Piece")
+    cleans("One Piece.epub", "One Piece")
+    cleans("One Piece.pdf", "One Piece")
+    cleans("One    Piece", "One Piece")
+    cleans("  One Piece  ", "One Piece")
+    cleans("One-Piece_v2", "One Piece v2")
+    cleans("[NoGroup] One Piece (2024) Vol. 1 Ch. 001 1080p.cbz", "One Piece")
+    cleans("[Acme] Series Name - Volume 3 Chapter 7 720p (Digital).epub", "Series Name")
+}
+
+test "trigram scores separate similar and unrelated names" {
+    assert trigram_score("hello", "hello") == 1.0
+    assert trigram_score("abc", "xyz") == 0.0
+    assert trigram_score("apple", "stone") < 0.1
+    assert trigram_score("One Piece", "One Piece v2") > 0.5
+    assert trigram_score("One Piece", "Naruto") < 0.3
+    assert trigram_score("ONE PIECE", "one piece") == 1.0
+    assert trigram_score("", "") == 1.0
+    assert trigram_score("hello", "") == 0.0 && trigram_score("", "hello") == 0.0
+}
+
+test "a megabyte of unclosed brackets is handled once" {
+    let title = std.text.repeat("[(", 500_000)
+    assert clean_title(title).len() == title.len()
+}
+
+test "a score of exactly the threshold matches and one above it does not" {
+    // Four shared trigrams of ten.
+    assert trigram_score("abcdef", "abcd") == MATCH_THRESHOLD
+    let series = Vec<SeriesName>.new()
+    series.push(SeriesName { id: "s", name: "abcd", title: "", books_count: 1 })
+    assert find_best_match("abcdef", series.view_of()) is .Some(_)
+    assert find_best_match("abcdef", series.view_of(), 0.400001) is .None
+}

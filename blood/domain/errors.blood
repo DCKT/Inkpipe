@@ -11,4 +11,6 @@ pub enum ApiError {
     ConfigSaveError { message: str },
     SettingsImportError { message: str },
     InternalServerError { message: str },
+    ProwlarrNotConfigured { message: str },
+    ProwlarrHttpError { message: str },
 }

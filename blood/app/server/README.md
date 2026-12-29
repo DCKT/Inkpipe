@@ -19,6 +19,8 @@ server recognizes the B2 host filenames, `app.css` and `index.html`. It serves
 GET and HEAD with the matching MIME type and refuses final-component symlinks.
 Each file is bounded to 8 MiB. The default browser layer renders the
 [application shell](../../web/shell/README.md) at `/` and `/settings`.
+[Discovery](../../features/discovery/README.md) owns `/search`, `/latest` and
+their API routes, and answers them outside the application lock.
 [Book conversion](../../features/convert/README.md) owns `/convert`.
 
 `INKPIPE_KCC_BINARY` is the absolute path of the converter, normally

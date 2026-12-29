@@ -1,6 +1,8 @@
 # C3 browser shell
 
-The Blood server renders Overview at `/` and Book conversion at `/convert`.
+The Blood server renders Search at `/`, Latest at `/latest` and Book conversion at
+`/convert`. [discovery_view.blood](discovery_view.blood) renders the
+[result pages](../../features/discovery/README.md).
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
 link, an in-page status toast and a 404 view. Errors appear inside their form.
@@ -21,7 +23,7 @@ responds without performing filesystem, network or process operations.
 The [native server](../../app/server/main.blood) delegates to the shell through
 `ShellBrowser` after checking registered API routes and exact static assets.
 
-The shell handles GET and HEAD for `/`. Other GET and HEAD requests outside
+The shell handles GET and HEAD for `/`, the search form. Other GET and HEAD requests outside
 `/api` receive HTML 404 when their Accept header includes `text/html`. The caller
 owns transport framing, HEAD body suppression, API routing and assets.
 

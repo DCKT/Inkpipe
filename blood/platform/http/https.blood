@@ -21,67 +21,27 @@ pub struct HttpsOptions {
     ca_file: Option<str> = .None,
 }
 
-/// Bounded HTTPS GET through the system curl. An operator may supply an additional CA file.
-/// The child gets a clean environment and cannot read curl user configuration or follow redirects.
+/// An HTTPS-only GET with no extra headers, through [[http_send]].
 pub fn https_get(url: str, options: HttpsOptions = HttpsOptions {}) -> HttpsResponse
-    needs { std.sys.Process } fails { std.sys.IoError, HttpsError } {
-    if !url.starts_with("https://") || options.timeout_ms < 1 || options.timeout_ms > 60_000 ||
-        options.max_body > 16 * 1024 * 1024 {
-        fail HttpsError.InvalidOptions
-    }
-    let fraction = "${1000 + options.timeout_ms % 1000}"
-    let timeout = "${options.timeout_ms / 1000}.${fraction[1..4]}"
-    let cmd = std.sys.command("/usr/bin/curl")
-    cmd.env = .Some([])
-    cmd.args = [
-        "-q", "--silent", "--globoff", "--disallow-username-in-url", "--proto", "=https", "--proto-redir", "=https",
-        "--max-time", timeout, "--max-filesize", "${options.max_body}", "--write-out", "%{http_code}",
-    ]
-    if options.ca_file is .Some(ca) {
-        cmd.args.push("--cacert")
-        cmd.args.push(ca.clone())
-    }
-    cmd.args.push("--")
-    cmd.args.push(url.clone())
-    cmd.timeout_ns = (options.timeout_ms + 1000) * 1_000_000
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
-    })?
-    let body = std.bytes.Bytes.new()
-    try {
-        while child.read_stdout_some(mut body)? != 0 {
-            if body.len() > options.max_body + 3 { fail HttpsError.BodyTooLarge }
-        }
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, HttpsError } {
+    if !url.starts_with("https://") { fail HttpsError.InvalidOptions }
+    let reply = try {
+        inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest { url: url.clone(), headers: Vec<inkpipe.fetch.HttpHeader>.new() }, inkpipe.fetch.HttpOptions {
+            timeout_ms: options.timeout_ms, max_body: options.max_body, ca_file: options.ca_file.clone(),
+        })?
     } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => {
-            child.abort()
-            fail HttpsError.Timeout
+        inkpipe.fetch.HttpError.Unavailable => fail std.sys.io(.Other { code: std.os.EIO }, "/usr/bin/curl could not be run"),
+        inkpipe.fetch.HttpError.Cancelled => fail std.sys.io(.Other { code: std.os.EINTR }, "HTTPS request cancelled"),
+        error => fail match error {
+            .InvalidRequest => HttpsError.InvalidOptions,
+            .Timeout => HttpsError.Timeout,
+            .UntrustedCertificate => HttpsError.UntrustedCertificate,
+            .BodyTooLarge => HttpsError.BodyTooLarge,
+            .Unresolved => HttpsError.Transport { code: 6 },
+            .Refused => HttpsError.Transport { code: 7 },
+            .Transport { code } => HttpsError.Transport { code },
+            _ => HttpsError.InvalidResponse,
         },
-        err => {
-            child.abort()
-            fail err
-        },
     }
-    let exit = try { child.close_exit()? } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => fail HttpsError.Timeout,
-        err => fail err,
-    }
-    match exit {
-        .Code { code: 0 } => (),
-        .Code { code: 28 } => fail HttpsError.Timeout,
-        .Code { code: 60 } => fail HttpsError.UntrustedCertificate,
-        .Code { code: 63 } => fail HttpsError.BodyTooLarge,
-        .Code { code } => fail HttpsError.Transport { code },
-        _ => fail HttpsError.InvalidResponse,
-    }
-    if body.len() < 3 { fail HttpsError.InvalidResponse }
-    let status_at = body.len() - 3
-    let status: u16 = 0
-    for byte in body.view_range(status_at, body.len()) {
-        if byte < 48 || byte > 57 { fail HttpsError.InvalidResponse }
-        status = status * 10 + (byte - 48).to_u16()
-    }
-    if status < 100 || status > 599 { fail HttpsError.InvalidResponse }
-    body.truncate(status_at)
-    HttpsResponse { status, body: move body }
+    HttpsResponse { status: reply.status, body: reply.body.clone() }
 }

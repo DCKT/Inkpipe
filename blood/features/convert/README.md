@@ -73,7 +73,8 @@ run; it gets a 503 if its connection is still open.
 
 A route that waits on the network must not hold the lock, or every page waits
 with it. Implement `Unlocked` ([unlocked.blood](unlocked.blood)) and provide it
-where [the server](../../app/server/main.blood) provides `NoUnlocked` today.
+in [the server](../../app/server/main.blood), where discovery's `Concurrent` is
+today. There is one such layer, so a second feature has to extend it.
 
 ```
 pub layer DiscoveryRoutes: inkpipe.convert.Unlocked {
@@ -89,6 +90,16 @@ lock differs:
 
 - It runs on several threads at once. State it shares needs its own lock, and no
   lock may be held across network I/O.
+- A claimed request is cancelled when its client leaves, checked every 50 ms.
+  Closing only the sending side looks the same on the socket, so it counts as
+  leaving: the client is still sent what the cancelled work answers, usually a
+  failure. Nothing is read, so bytes sent after the request are not a departure.
+  Cancellation is the task scope's. `inkpipe.fetch.http_send`, socket waits and
+  `std.tasks.sleep` stop on it; other waits must check
+  `std.tasks.scope_cancelled()`. Work that must outlive the client belongs in a
+  job, not in the request.
+- Watching takes one descriptor per claimed request, closed with it. If none can
+  be had, the request is not run and gets the busy answer.
 - At most `Limits.unlocked` (4) claimed requests run together, across all claimed
   paths. The next gets `busy`, after its body has been read.
 - `Settings.load()` is safe to call directly. Each call opens its own SQLite

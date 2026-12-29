@@ -1,0 +1,242 @@
+namespace inkpipe.discovery
+
+/// The legacy timeout and the most a reply may hold.
+@derive(Copy)
+pub struct ProviderLimits {
+    pub timeout_ms: u64 = 30_000,
+    pub max_body: u64 = 16_777_216,
+}
+
+/// The two legacy searches. Latest asks for the comic categories and no words.
+pub enum Lookup {
+    Search { query: str },
+    Latest,
+}
+
+/// Messages are safe to show: they never carry the address or the API key.
+pub enum ProwlarrError {
+    NotConfigured,
+    Failed { message: str },
+}
+
+pub const NOT_CONFIGURED: str = "Prowlarr is not configured"
+
+/// Parsing costs hundreds of bytes per value, so the reply is measured first.
+priv const MAX_RELEASES: u64 = 20_000
+priv const MAX_VALUES: u64 = 1_000_000
+
+/// Why a reply is too large to parse, from one pass that allocates nothing.
+pub fn excess(body: [u8]) -> Option<str> {
+    let depth = 0u64
+    let values = 0u64
+    let rows = 1u64
+    let quoted = false
+    let escaped = false
+    for i in 0..body.len {
+        let byte = body[i]
+        if quoted {
+            if escaped { escaped = false }
+            else if byte == '\\' { escaped = true }
+            else if byte == '"' { quoted = false }
+        } else if byte == '"' {
+            quoted = true
+        } else if byte == '[' || byte == '{' {
+            depth += 1
+            values += 1
+        } else if byte == ']' || byte == '}' {
+            if depth > 0 { depth -= 1 }
+        } else if byte == ',' {
+            values += 1
+            if depth == 1 { rows += 1 }
+        }
+        if rows > MAX_RELEASES { return .Some("it had more than ${MAX_RELEASES} releases") }
+        if values > MAX_VALUES { return .Some("it held more than ${MAX_VALUES} values") }
+    }
+    .None
+}
+
+priv fn address(base: str, lookup: Lookup) -> str {
+    let url = base.trim()
+    // Schemes are case-insensitive, and a trailing slash would double up.
+    let at = url.find("://") ?? 0
+    let scheme = std.text.ascii_lower_str(url[0..at].clone())
+    let rest = url[at..url.len()].clone()
+    url = "${scheme}${rest}"
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url.push("/api/v1/search?")
+    match lookup {
+        .Search { query } => {
+            url.push("query=")
+            std.url.encode_form(mut url, query)
+            url.push("&type=search")
+        },
+        .Latest => url.push("type=search&categories=8010&categories=7030"),
+    }
+    url
+}
+
+priv fn reason(status: u16) -> str {
+    match status {
+        301 => ": Moved Permanently",
+        302 => ": Found",
+        307 => ": Temporary Redirect",
+        308 => ": Permanent Redirect",
+        400 => ": Bad Request",
+        401 => ": Unauthorized",
+        403 => ": Forbidden",
+        404 => ": Not Found",
+        429 => ": Too Many Requests",
+        500 => ": Internal Server Error",
+        502 => ": Bad Gateway",
+        503 => ": Service Unavailable",
+        504 => ": Gateway Timeout",
+        _ => "",
+    }
+}
+
+/// Ask the saved Prowlarr. Releases come back newest first, undated ones last.
+pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limits: ProviderLimits = ProviderLimits {})
+    -> Vec<inkpipe.domain.ProwlarrResult> needs { std.sys.Process, std.sys.Clock } fails { ProwlarrError } {
+    if config.url == "" || config.api_key == "" { fail ProwlarrError.NotConfigured }
+    let what = match lookup {
+        .Search { .. } => "Prowlarr search",
+        .Latest => "Prowlarr latest",
+    }
+    let url = address(config.url, lookup)
+    if url.contains("#") || std.text.count(url, "?") != 1 {
+        fail ProwlarrError.Failed { message: "${what} failed: check the Prowlarr address in Settings" }
+    }
+    let headers = Vec<inkpipe.fetch.HttpHeader>.new()
+    headers.push(inkpipe.fetch.HttpHeader { name: "X-Api-Key", value: config.api_key.trim() })
+    let reply = try {
+        inkpipe.fetch.http_send(
+            inkpipe.fetch.HttpRequest { url: move url, headers: move headers },
+            inkpipe.fetch.HttpOptions { timeout_ms: limits.timeout_ms, max_body: limits.max_body },
+        )?
+    } catch {
+        error => fail ProwlarrError.Failed {
+            message: match error {
+                .Timeout => "${what} timed out after ${limits.timeout_ms / 1000}s",
+                .InvalidRequest => "${what} failed: check the Prowlarr address and API key in Settings",
+                .Unresolved => "${what} failed: the host name could not be resolved",
+                .Refused => "${what} failed: could not connect",
+                .UntrustedCertificate => "${what} failed: the certificate is not trusted",
+                .BodyTooLarge => "${what} failed: the reply was too large",
+                .Cancelled => "${what} failed: the request was cancelled",
+                .Transport { code } => "${what} failed: the connection failed (curl ${code})",
+                .InvalidResponse => "${what} failed: the reply was not HTTP",
+                .Unavailable => "${what} failed: curl could not be run",
+            },
+        },
+    }
+    if reply.status < 200 || reply.status > 299 {
+        fail ProwlarrError.Failed { message: "${what} failed: HTTP ${reply.status}${reason(reply.status)}" }
+    }
+    if excess(reply.body.view_of()) is .Some(reason) {
+        fail ProwlarrError.Failed { message: "${what} failed: ${reason}" }
+    }
+    let .Some(releases) = parse_releases(reply.body.view_of()) else {
+        fail ProwlarrError.Failed { message: "${what} failed: the reply was not a list of releases" }
+    }
+    newest_first(move releases)
+}
+
+/// The value of `key`. The last duplicate wins, as in `JSON.parse`.
+priv fn member(keys: [str], values: [std.json.Value], key: str) -> Option<std.json.Value> {
+    let i = keys.len
+    while i > 0 {
+        i -= 1
+        if keys[i] == key { return .Some(values[i].clone()) }
+    }
+    .None
+}
+
+priv fn text_of(value: Option<std.json.Value>) -> str {
+    match value {
+        .Some(.Str { value: found }) => found.clone(),
+        .Some(.Number { value: found }) => found.text.clone(),
+        .Some(.Bool { value: found }) => "${found}",
+        _ => "",
+    }
+}
+
+priv fn link_of(value: Option<std.json.Value>) -> Option<str> {
+    match value {
+        .Some(.Str { value: found }) => .Some(found.clone()),
+        _ => .None,
+    }
+}
+
+/// A whole number. Fractions are cut off and anything unreadable is zero.
+priv fn number_of(value: Option<std.json.Value>) -> i64 {
+    let text = text_of(value).trim()
+    try { std.text.parse_i64(text)? } catch {
+        _ => try {
+            let parsed = std.num.parse_f64(text)?
+            if parsed > -9.0e18 && parsed < 9.0e18 { parsed.to_i64() } else { 0 }
+        } catch { std.Malformed { .. } => 0 },
+    }
+}
+
+priv fn category_names(value: Option<std.json.Value>) -> Vec<str> {
+    let names = Vec<str>.new()
+    if value is .Some(.List { items }) {
+        for i in 0..items.len() {
+            match items[i] {
+                .Object { keys, values } => names.push(text_of(member(keys.view_of(), values.view_of(), "name"))),
+                _ => names.push(""),
+            }
+        }
+    }
+    names
+}
+
+/// `None` unless the body is a JSON array of objects.
+pub fn parse_releases(body: [u8]) -> Option<Vec<inkpipe.domain.ProwlarrResult>> {
+    let text = std.text.from_utf8_lossy(body)
+    if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
+    let document = try { std.json.decode<std.json.Value>(text)? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let .List { items } = document else { return .None }
+    let out = Vec<inkpipe.domain.ProwlarrResult>.new()
+    for i in 0..items.len() {
+        let .Object { keys, values } = items[i] else { return .None }
+        let k = keys.view_of()
+        let v = values.view_of()
+        out.push(inkpipe.domain.ProwlarrResult {
+            title: text_of(member(k, v, "title")),
+            guid: text_of(member(k, v, "guid")),
+            magnet_url: link_of(member(k, v, "magnetUrl")),
+            download_url: link_of(member(k, v, "downloadUrl")),
+            size: number_of(member(k, v, "size")),
+            seeders: number_of(member(k, v, "seeders")),
+            indexer: text_of(member(k, v, "indexer")),
+            categories: category_names(member(k, v, "categories")),
+            publish_date: link_of(member(k, v, "publishDate")),
+        })
+    }
+    .Some(out)
+}
+
+priv fn date_key(item: inkpipe.domain.ProwlarrResult) -> str {
+    match item.publish_date {
+        .Some(date) => date.clone(),
+        .None => "",
+    }
+}
+
+/// A stable sort on the date text, newest first. An empty date counts as missing.
+pub fn newest_first(move items: Vec<inkpipe.domain.ProwlarrResult>) -> Vec<inkpipe.domain.ProwlarrResult> {
+    let order = Vec<u64>.new()
+    let dates = Vec<str>.new()
+    for i in 0..items.len() {
+        order.push(i)
+        dates.push(date_key(items[i]))
+    }
+    // The position breaks ties, so equal dates keep the provider's order.
+    order.sort_by({ a, b => std.text.cmp(dates[b], dates[a]).then(a.cmp(b)) })
+    let out = Vec<inkpipe.domain.ProwlarrResult>.new()
+    for i in order.view_of() { out.push(items[i].clone()) }
+    out
+}

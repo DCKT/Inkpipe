@@ -23,6 +23,8 @@ pub struct Limits {
     pub downloads: u64 = 6,
     /// Requests answered outside the application lock at once.
     pub unlocked: u64 = 4,
+    /// How often such a request checks that its client is still there.
+    pub watch_ms: i64 = 50,
     /// Connections held by `Live` at once, one per open page.
     pub live: u64 = 12,
     /// Deadline for a request head, and the longest stall in a buffered body.

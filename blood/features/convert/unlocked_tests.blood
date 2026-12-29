@@ -133,3 +133,52 @@ test "a request still waiting for the application lock is not run once shutdown 
 }
 
 priv fn pause_for(time: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(time) }
+
+priv fn unmark(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => assert false }
+}
+
+/// With `<data>/exhausted` present, gives the connection its own poller and refuses the next
+/// one, as a descriptor table filling up between the two would.
+priv layer NoMorePollers(data: str): std.sys.Poll needs { std.sys.Poll, std.sys.Fs } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } {
+        if present("${data}/spare") {
+            unmark("${data}/spare")
+        } else if present("${data}/exhausted") {
+            unmark("${data}/exhausted")
+            fail std.sys.io(.Other { code: std.os.EMFILE }, "poller")
+        }
+        std.sys.Poll.open()?
+    }
+    ..
+}
+
+test "a claimed request that cannot be watched is refused and frees its slot" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.unlocked = 1
+        mark("${data}/release")
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), SlowRoutes, NoLive } {
+            scope {
+                let server = fork {
+                    provide { NoMorePollers(data) } { run_server(listener, data, "", limits, "") }
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert get(port, "/slow")?.status == 200
+                mark("${data}/spare")
+                mark("${data}/exhausted")
+                let refused = get(port, "/slow")?
+                assert refused.status == 503 && says(refused, "slow routes are busy")
+                // Both marks are used up, so the failure was the watcher's own poller.
+                assert !present("${data}/spare") && !present("${data}/exhausted")
+                assert get(port, "/slow")?.status == 200
+            }
+        }
+    }
+}

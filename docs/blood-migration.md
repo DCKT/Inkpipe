@@ -9,7 +9,7 @@ after the new server and watcher can take over a copy of the existing data and r
 
 ## Current handoff
 
-The [development server](../blood/README.md) serves Overview, persistent
+The [development server](../blood/README.md) serves Search, Latest, persistent
 settings at `/settings` and [book conversion](../blood/features/convert/README.md)
 at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 `INKPIPE_KCC_BINARY` to the built converter. The server validates and upgrades
@@ -128,14 +128,16 @@ Open limitations:
   start sweeps its files.
 - The upload form has no drag-and-drop, upload progress or automatic download.
 - Live status needs the two htmx files. Without them the page reloads itself.
-- Every response closes its connection. Non-conversion routes are serialized.
+- Every response closes its connection. Other routes are serialized, except those
+  a feature answers outside the lock: the Prowlarr routes and the job sockets.
 - A local program holding 64 or more connections makes new requests get 503.
 
 ### Wave 3 progress
 
-| Assignment | Evidence                                                                                                                                                                  | Review  |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6. | Opus reviewed `5efeba25cc`: revise. Opus approved `ac926c6681`, merged as `fef47c3f08`. |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Review                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                                                                                                                                                         | Opus reviewed `5efeba25cc`: revise. Opus approved `ac926c6681`, merged as `fef47c3f08`. |
+| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with `blood/wave-2` at `6590a282ac` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On merged head `b323bba2f6`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 136 of 136; `bun run test` (1132), typecheck and the CI smoke steps passed. Hosted CI and Linux have yet to run. | Opus reviewed `16146d7917`: revise (descriptor leak). Fix awaiting re-review.           |
 
 D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
 converged after clear completed; text half-typed in Settings survived a panel
@@ -165,6 +167,25 @@ Open from the D1 review, all minor and in progress on `blood/d1`: slow requests
 while recovery is blocked by another writer; a database deleted at runtime comes
 back empty and with mode 0644; lock errors reported as another server; two README
 statements.
+
+D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
+the unconfigured page links to Settings. After saving Prowlarr settings, a
+keyboard search with Japanese and quotes gave a bookmarkable URL and three
+results, newest first. HTML in titles and a `javascript:` magnet were
+neutralised, and the API key was absent from the page and the log. Empty and
+HTTP 500 states were shown. `/settings` answered in 7 ms during a 6 s search,
+and the late answer to an abandoned search did not replace the newer page. There
+was no horizontal overflow at 320, 390 or 768 px.
+
+D2 browser check (integrator, headless Chrome, fake Prowlarr, at
+`16146d7917`): four searches abandoned by closing their tabs freed their slots in
+under 0.1 s, with all four provider requests cancelled. Links from another site
+to `/latest` and `/search` made no provider call and showed no jobs panel until
+Refresh or Search was pressed, which then worked. The jobs marker and HTML in a
+title were shown as text, and the API JSON parsed. An API key placed in a category
+name was absent from the results page and the logs. Sizes and indexer names
+stayed whole at 1200 px, with no horizontal overflow at 320, 390, 768 or 900 px.
+This check did not look at descriptors.
 
 ### Wave 0 baseline
 

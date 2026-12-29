@@ -1,0 +1,224 @@
+namespace inkpipe.web.shell
+
+/// Which provider page is rendered.
+@derive(Copy)
+pub enum Listing {
+    Search,
+    Latest,
+}
+
+/// What a search or Latest page has to show.
+pub enum ListingState {
+    /// The search form before any query.
+    Idle,
+    /// Reached by a link from another site, so nothing was asked of the provider.
+    Linked,
+    /// `now_ms` dates the ages.
+    Results { items: Vec<inkpipe.domain.ProwlarrResult>, now_ms: i64 },
+    Unconfigured,
+    Failed { message: str },
+}
+
+/// A button that sends the ticked releases to `path`. With no action there is
+/// nothing to select, so no checkboxes are drawn.
+pub struct SelectionAction {
+    pub label: str,
+    pub path: str,
+}
+
+/// `query` is the trimmed search text and is ignored by the Latest page.
+pub fn listing_page(
+    status: u16,
+    listing: Listing,
+    query: str,
+    move state: ListingState,
+    actions: [SelectionAction],
+) -> http.Response {
+    let page = match listing {
+        .Search => Page.Search,
+        .Latest => Page.Latest,
+    }
+    let heading = match listing {
+        .Search => "Search",
+        .Latest => "Latest releases",
+    }
+    let again = match listing {
+        .Search => "/search?q=${encoded(query)}",
+        .Latest => "/latest",
+    }
+    let controls = match listing {
+        .Search => search_form(query),
+        .Latest => "<p class=\"page-intro\">Recent comic releases from your indexers. They can take up to 30 seconds to answer.</p><p class=\"toolbar\"><a class=\"button\" href=\"/latest\">Refresh</a></p>",
+    }
+    let body = match move state {
+        .Idle => "<p class=\"page-intro\">Search for a book or comic to get started.</p>",
+        .Linked => match listing {
+            .Search => "<p class=\"page-intro\">You followed a link from another site, so nothing has been searched yet. Press Search to run it.</p>",
+            .Latest => "<p class=\"page-intro\">You followed a link from another site, so your indexers have not been asked yet. Press Refresh to load the latest releases.</p>",
+        },
+        .Unconfigured => """
+        <section class="panel" role="alert" aria-labelledby="setup-title">
+          <h2 id="setup-title">Prowlarr is not configured</h2>
+          <p class="hint">Add its address and API key to search your indexers.</p>
+          <a class="button" href="/settings#prowlarr">Open Settings</a>
+        </section>
+        """,
+        .Failed { message } => """
+        <div class="form-error" role="alert"><p>${html_escape(message)}</p></div>
+        <p class="toolbar"><a class="button" href="${html_escape(again)}">Try again</a></p>
+        """,
+        .Results { items, now_ms } => if items.len() == 0 {
+            let empty = match listing {
+                .Search => "No results for \"${html_escape(query)}\".",
+                .Latest => "No recent releases found.",
+            }
+            "<p class=\"page-intro\" role=\"status\">${empty}</p>"
+        } else {
+            release_table(items.view_of(), now_ms, actions)
+        },
+    }
+    page_response(status, document(page, heading, "${controls}${body}"))
+}
+
+priv fn encoded(value: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, value)
+    out
+}
+
+priv fn search_form(query: str) -> str {
+    """
+    <form class="search" method="get" action="/search" role="search">
+      <label class="field" for="q">Search for a book or comic</label>
+      <div class="search-row">
+        <input type="text" id="q" name="q" value="${html_escape(query)}" placeholder="Search for a book or comic..." required autofocus>
+        <button class="button" type="submit">Search</button>
+      </div>
+      <p class="hint">Indexers can take up to 30 seconds. Your browser shows the page as loading until they answer.</p>
+    </form>
+    """
+}
+
+priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actions: [SelectionAction]) -> str {
+    let selectable = actions.len > 0
+    let rows = ""
+    for i in 0..items.len {
+        rows.push(release_row(items[i], i, now_ms, selectable))
+    }
+    let count = if items.len == 1 { "1 result" } else { "${items.len} results" }
+    let pick = if selectable { "<th scope=\"col\" role=\"columnheader\">Select</th>" } else { "" }
+    let table = """
+    <p class="announce" role="status">${count}, newest first</p>
+    <table class="releases" role="table">
+      <caption>${count}, newest first</caption>
+      <thead role="rowgroup"><tr role="row">
+        ${pick}<th scope="col" role="columnheader">Title</th>
+        <th scope="col" role="columnheader" aria-sort="descending">Date</th>
+        <th scope="col" role="columnheader">Size</th>
+        <th scope="col" role="columnheader">Seeders</th>
+        <th scope="col" role="columnheader">Indexer</th>
+      </tr></thead>
+      <tbody role="rowgroup">${rows}</tbody>
+    </table>
+    """
+    if !selectable { return table }
+    let buttons = ""
+    for i in 0..actions.len {
+        buttons.push("<button class=\"button\" type=\"submit\" formaction=\"${html_escape(actions[i].path)}\">${html_escape(actions[i].label)}</button> ")
+    }
+    """
+    <form method="post">
+      <label class="settings-checkbox"><input type="checkbox" name="all" value="1">Select all ${count}</label>
+      ${table}
+      <p class="form-actions">${buttons}</p>
+    </form>
+    """
+}
+
+priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64, selectable: bool) -> str {
+    let title = html_escape(item.title)
+    let pick = if selectable {
+        "<td role=\"cell\" data-label=\"Select\"><input type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${html_escape(item.guid)}\" aria-label=\"Select ${title}\"></td>"
+    } else { "" }
+    let detail = ""
+    let categories = std.text.join(item.categories, ", ")
+    if categories != "" { detail.push("<span class=\"hint\">${html_escape(categories)}</span>") }
+    // Only magnet links are offered: web addresses from the indexer proxy can carry the API key.
+    if item.magnet_url is .Some(link) && link.starts_with("magnet:") {
+        detail.push(" <a href=\"${html_escape(link)}\" aria-label=\"Magnet link for ${title}\">Magnet link</a>")
+    }
+    let age = match release_age(now_ms, item.publish_date) {
+        .Some(found) => "<time datetime=\"${found.full}\">${found.relative}</time> <span class=\"hint\">${found.full}</span>",
+        .None => "—",
+    }
+    """
+    <tr role="row">${pick}
+      <td role="cell" class="release-title">${title}<div>${detail}</div></td>
+      <td role="cell" data-label="Date">${age}</td>
+      <td role="cell" class="size" data-label="Size">${format_size(item.size)}</td>
+      <td role="cell" data-label="Seeders">${item.seeders}</td>
+      <td role="cell" data-label="Indexer"><span class="indexer">${html_escape(item.indexer)}</span></td>
+    </tr>
+    """
+}
+
+/// Bytes with one decimal, rounded half up as `toFixed(1)` does. Stops at GB.
+pub fn format_size(bytes: i64) -> str {
+    if bytes <= 0 { return "0 B" }
+    let value = bytes.to_u64()
+    let unit = 1u64
+    let name = "B"
+    for larger in ["KB", "MB", "GB"] {
+        if value / unit < 1024 { break }
+        unit = unit * 1024
+        name = larger.clone()
+    }
+    let tenths = (value % unit * 10 + unit / 2) / unit
+    "${value / unit + tenths / 10}.${tenths % 10} ${name}"
+}
+
+pub struct ReleaseAge {
+    pub relative: str,
+    /// The UTC date, `YYYY-MM-DD`.
+    pub full: str,
+}
+
+priv fn published(date: str) -> Option<std.time.Timestamp> {
+    try { .Some(std.time.parse_rfc3339(date)?) } catch {
+        std.Malformed { .. } => try { .Some(std.time.parse_rfc3339("${date}Z")?) } catch {
+            std.Malformed { .. } => .None,
+        },
+    }
+}
+
+/// "just now" to "2y ago", or `None` for a missing or unreadable date.
+pub fn release_age(now_ms: i64, date: Option<str>) -> Option<ReleaseAge> {
+    let .Some(text) = date else { return .None }
+    let .Some(stamp) = published(text) else { return .None }
+    let utc = std.time.format_rfc3339(stamp)
+    let day = utc[0..10]
+    // A date in the future gives a negative count, which reads "just now".
+    let seconds = (now_ms - stamp.ns / 1_000_000) / 1000
+    let minutes = seconds / 60
+    let hours = minutes / 60
+    let days = hours / 24
+    let weeks = days / 7
+    let months = days / 30
+    let relative = if seconds < 60 {
+        "just now"
+    } else if minutes < 60 {
+        "${minutes}m ago"
+    } else if hours < 24 {
+        "${hours}h ago"
+    } else if days < 7 {
+        "${days}d ago"
+    } else if weeks < 5 {
+        "${weeks}w ago"
+    } else if months < 12 {
+        "${months}mo ago"
+    } else {
+        let years = if days < 365 { 1 } else { days / 365 }
+        "${years}y ago"
+    }
+    .Some(ReleaseAge { relative, full: day.clone() })
+}

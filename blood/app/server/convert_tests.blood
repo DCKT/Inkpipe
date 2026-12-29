@@ -108,7 +108,7 @@ test "the composed server converts with saved and chosen options and never chang
 
                 assert fetch(port, "/api/settings")? == before
                 assert fetch(port, "/settings")?.starts_with("HTTP/1.1 200 ")
-                assert fetch(port, "/")?.contains("Book conversion")
+                assert fetch(port, "/")?.contains("action=\"/search\"")
                 assert fetch(port, "/api/convert/unknown")?.starts_with("HTTP/1.1 404 ")
             }
         }

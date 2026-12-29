@@ -13,7 +13,8 @@ port and generates a temporary certificate. Run from `blood/`:
 ```sh
 blood pkg fetch
 blood --frozen check
-blood --frozen test inkpipe.platform.http
+blood --frozen test -k inkpipe.platform.http
+blood --frozen test -k inkpipe.fetch
 blood --frozen lint
 blood --frozen build inkpipe.platform.http.main -o /tmp/inkpipe-http-proof
 upload_dir="$(mktemp -d)"
@@ -51,6 +52,30 @@ curl -fsS -H 'Expect: 100-continue' \
 curl -fsS "http://127.0.0.1:${port}/file" -o "${download}"
 cmp "$fixture" "$download"
 ```
+
+## Outbound requests
+
+`inkpipe.fetch.http_send` in [client/](client/client.blood) is the bounded client features use. It
+sends a GET over `http` or `https` with request headers, verifies certificates,
+follows no redirect, and limits time (60 s at most) and body (16 MiB at most).
+`HttpError` says whether the host was unresolved or refused, the request timed out
+or was cancelled, the certificate was untrusted, or the reply was too large or
+malformed. No variant carries the address or a header.
+
+The address and headers reach curl as a configuration on stdin, so credentials
+never appear in its arguments or environment. Control characters are refused and
+quotes and backslashes escaped. The child is killed on a deadline and when the
+calling task scope is cancelled. `HttpMethod` has only `Get`; a body and other
+methods belong there when a feature needs them.
+
+The native `http.Client` was not used: its TLS is pre-alpha and unaudited, and
+curl gives one verified path for both schemes.
+
+The client is its own package, `inkpipe.fetch`, which needs only `Clock` and
+`Process`. Blood 0.0.25 also fails to build the proof's `main` with "unsupported
+generics" when another package depends on `inkpipe.platform.http`.
+
+## Transport proof
 
 Outbound HTTPS goes through the system curl over a bounded child pipe.
 Blood 0.0.25's C variadic call ABI was unsuitable for `curl_easy_setopt`.
