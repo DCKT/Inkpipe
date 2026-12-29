@@ -1,0 +1,22 @@
+namespace inkpipe.convert
+
+/// Lets another feature hold connections open and fill in the pages this server renders.
+pub service Live {
+    /// Asked for every ordinary request. `path` has no query. Claimed connections are
+    /// served outside the application lock, at most `Limits.live` together.
+    fn claims(path: str) -> bool
+    /// Owns the connection until it returns the status it answered with, for the log.
+    /// `pending` holds bytes that arrived after the head. Shutdown cancels its socket waits.
+    fn serve(mut socket: http.Socket, move request: http.Request, pending: [u8]) -> u16 fails { std.sys.IoError }
+    /// Last step for every page. Other responses must come back unchanged.
+    fn decorate(req: http.Request, move response: http.Response) -> http.Response
+}
+
+pub layer NoLive: Live {
+    fn claims(_path: str) -> bool { false }
+    fn serve(mut _socket: http.Socket, move request: http.Request, _pending: [u8]) -> u16 fails { std.sys.IoError } {
+        let _ = move request
+        404
+    }
+    fn decorate(_req: http.Request, move response: http.Response) -> http.Response { move response }
+}

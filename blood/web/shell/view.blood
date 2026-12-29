@@ -1,7 +1,7 @@
 namespace inkpipe.web.shell
 
 @derive(Copy)
-priv enum Page { Home, Convert, Settings, Missing }
+priv enum Page { Home, Convert, Settings, Jobs, Missing }
 
 priv const STYLE: str = """
 :root {
@@ -112,10 +112,8 @@ input::file-selector-button {
 """
 
 priv fn sidebar_slot(page: Page) -> str {
-    match page {
-        .Convert => "<div class=\"sidebar-slot\">Book conversion</div>",
-        _ => "",
-    }
+    // The jobs page carries the panel in its main column instead.
+    if page is .Jobs { "" } else { "<div class=\"sidebar-slot\">${SIDEBAR_MARK}</div>" }
 }
 
 priv fn current(active: bool) -> str {
@@ -135,7 +133,7 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>${heading} · ${name}</title>
-      <style>${STYLE}</style>
+      <style>${STYLE}${JOBS_STYLE}</style>
       ${head}
     </head>
     <body>

@@ -8,6 +8,7 @@ struct Hub {
     /// Serialises buffered application requests and settings reads, as one reactor did.
     gate: std.sync.Mutex<u64>,
     unlocked: std.sync.Atomic<u64>,
+    open_live: std.sync.Atomic<u64>,
     queue: inkpipe.kcc.Queue,
     converter: str,
     input_root: str,
@@ -105,16 +106,17 @@ fn reject_upload(
     browser: bool,
     chosen: inkpipe.settings.ConverterPatch,
     problem: Refusal,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings }
+) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
     log_event(if browser { "/convert" } else { "/api/convert/start" }, problem.status, "", problem.message)
     let response = refusal_response(hub, browser, chosen, problem)
+    let response = Live.decorate(request_of(start, b""), move response)
     send(mut socket, move response, hub.limits)?
     linger(mut socket, start)?
 }
 
 fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings }
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
     let request = request_of(start, b"")
     let none = inkpipe.settings.ConverterPatch {}
@@ -162,6 +164,7 @@ fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
     if staged.problem is .Some(reason) {
         log_event(if browser { "/convert" } else { "/api/convert/start" }, reason.status, id, reason.message)
         let response = refusal_response(hub, browser, staged.chosen, reason.clone())
+        let response = Live.decorate(request, move response)
         send(mut socket, move response, hub.limits)?
         return
     }
@@ -385,7 +388,7 @@ fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
 }
 
 fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings }
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
     let method = start.head.method
     if method is .Post {
@@ -420,12 +423,13 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
         }
     }
     log_event("/convert", response.status)
+    let response = Live.decorate(request, move response)
     send(mut socket, move response, hub.limits, mode)?
 }
 
 /// Every other request: bounded buffered body, then the application's routes.
 fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, path: str, router: http.Router)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.App, Unlocked }
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.App, Unlocked, Live }
     fails { std.sys.IoError } {
     let body = std.bytes.Bytes.new()
     let until = std.sys.Clock.now() + hub.limits.body_timeout_ns
@@ -447,11 +451,25 @@ fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, path: str
         log_event(path, 503)
         Unlocked.busy(request)
     }
+    let response = Live.decorate(request, move response)
     send(mut socket, move response, hub.limits, body_mode(start))?
 }
 
+fn long_lived(hub: Hub, mut socket: http.Socket, start: RequestStart, path: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, Live } fails { std.sys.IoError } {
+    if !take_slot(hub.open_live, hub.limits.live) {
+        log_event(path, 503)
+        send(mut socket, http.Response.status(503).with_header("Retry-After", "2"), hub.limits)?
+        return
+    }
+    defer free_slot(hub.open_live)
+    let pending = start.rx.view_range(start.end, start.rx.len())
+    let status = Live.serve(mut socket, request_of(start, b""), pending)?
+    log_event(path, status)
+}
+
 fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings, Unlocked }
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings, Unlocked, Live }
     fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(move peer)?
     defer socket.close()
@@ -473,6 +491,10 @@ fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
         "/convert/events" => events(hub, mut socket, start, true)?,
         "/api/convert/download" => download(hub, mut socket, start)?,
         "/convert" => convert_browser(hub, mut socket, start)?,
-        _ => application(hub, mut socket, start, path, router)?,
+        _ => if Live.claims(path) {
+            long_lived(hub, mut socket, start, path)?
+        } else {
+            application(hub, mut socket, start, path, router)?
+        },
     }
 }

@@ -15,13 +15,16 @@ pub struct Limits {
     pub job_ttl_ns: u64 = 600_000_000_000,
     pub keepalive_ns: u64 = 5_000_000_000,
     /// Connection handlers. Streaming routes hold at most `uploads + event_streams + downloads`,
-    /// and `Unlocked` routes `unlocked`.
+    /// `Unlocked` routes `unlocked`
+    /// and `Live` connections `live`.
     pub workers: u64 = 48,
     pub uploads: u64 = 3,
     pub event_streams: u64 = 12,
     pub downloads: u64 = 6,
     /// Requests answered outside the application lock at once.
     pub unlocked: u64 = 4,
+    /// Connections held by `Live` at once, one per open page.
+    pub live: u64 = 12,
     /// Deadline for a request head, and the longest stall in a buffered body.
     pub head_timeout_ns: u64 = 2_000_000_000,
     /// Deadline for a whole buffered body, on routes other than the upload.

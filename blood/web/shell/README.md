@@ -2,7 +2,7 @@
 
 The Blood server renders Overview at `/` and Book conversion at `/convert`.
 Navigation, history, file selection and form submission use native browser
-controls. The layout includes the navigation and page sidebar slots, a skip
+controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
 link, an in-page status toast and a 404 view. Errors appear inside their form.
 
 ## Book conversion
@@ -30,8 +30,8 @@ document. `RequestState` provides typed idle, pending, success and failure
 phases. It accepts a typed result only for the current pending ticket, once.
 The browser controls committed navigation, so a response from an abandoned
 navigation cannot replace the current page. No POST result is stored on the
-server. Only the conversion status page can load scripts, and only the two pinned
-htmx files.
+server. Scripts are limited to the pinned htmx files, on the conversion status
+page and, when the jobs panel is live, on every page.
 
 The [B2 standalone proof](../host/README.md) retains the pinned Wasm host. Its
 controls and transport demonstration run separately from this form. Live

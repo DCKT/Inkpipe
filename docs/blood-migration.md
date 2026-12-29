@@ -131,6 +131,12 @@ Open limitations:
 - Every response closes its connection. Non-conversion routes are serialized.
 - A local program holding 64 or more connections makes new requests get 503.
 
+### Wave 3 progress
+
+| Assignment | Evidence                                                                                                                                                                  | Review  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6. | pending |
+
 ### Wave 0 baseline
 
 | Assignment | Evidence                                                                                                                        | Review                                                                                                           |

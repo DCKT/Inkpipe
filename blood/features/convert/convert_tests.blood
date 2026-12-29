@@ -231,7 +231,7 @@ fn await_file(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoE
 }
 
 fn run_server(listener: std.os.Fd, data: str, converter: str, limits: Limits, asset_dir: str)
-    needs { Stop, Unlocked, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let assets: Option<str> = if asset_dir == "" { .None } else { .Some(asset_dir.clone()) }
     let config = Config { data_dir: data.clone(), converter: converter.clone(), asset_dir: move assets, limits }
     try { serve(listener, config)? } catch {
@@ -257,7 +257,7 @@ test "rejected uploads answer clearly and leave nothing behind" {
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.upload_bytes = 100_000
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -357,7 +357,7 @@ test "a running job replays on reconnect, ends once and is downloaded by exactly
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.queue_capacity = 1
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -440,7 +440,7 @@ test "a failed job reports one error, keeps no files and lets the next job succe
         let limits = test_limits()
         // Room for a cold child to start. Only `timeout.cbz` is meant to reach it.
         limits.job_timeout_ns = 5_000_000_000
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -474,7 +474,7 @@ test "finished jobs expire with their files" {
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.job_ttl_ns = 1_500_000_000
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -503,7 +503,7 @@ test "slow and aborted uploads stay bounded, and other requests are still served
         let limits = test_limits()
         limits.uploads = 1
         limits.event_streams = 1
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -560,7 +560,7 @@ test "a disconnected download still removes the book" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -600,7 +600,7 @@ test "shutdown during a conversion kills the converter and strands no files" {
         std.sys.write_text("${data}/convert/input/11111111-2222-4333-8444-555555555555/old.cbz", "old")?
         std.sys.Fs.create_dir("${data}/convert/output/kcc-01a2c2a9-08f5-7194-a7da-9d8e32074412")?
         std.sys.write_text("${data}/convert/input/keep.txt", "not ours")?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -648,7 +648,7 @@ test "the browser form redirects to a status page that keeps choices and reports
         std.sys.write_text("${data}/htmx.min.js", "changed")?
         std.sys.write_text("${data}/sse.js", "changed")?
         let saved = inkpipe.domain.KccConfig { profile: "KoBO", format: .Cbz }
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(saved), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(saved), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, test_limits(), data) }
                 defer std.tasks.Task.join_ok(move server)
@@ -723,7 +723,7 @@ test "a missing converter or a second server on the same storage refuses uploads
         let other = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
         defer std.sys.Net.close_quiet(move other)
         let other_port = std.sys.Net.local_port(other)?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, "${data}/no-such-kcc", test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -755,7 +755,7 @@ test "the pinned converter produces KEPUB, EPUB and CBZ through the server" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(inkpipe.domain.KccConfig { profile: "kobo-libra-colour" }), NoUnlocked } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(inkpipe.domain.KccConfig { profile: "kobo-libra-colour" }), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, binary, test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)

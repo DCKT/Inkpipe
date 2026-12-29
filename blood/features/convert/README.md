@@ -52,6 +52,7 @@ ends with the job's real result even if another client takes the book first.
 | Connections             | 48 handlers, 16 more waiting, then 503                          |
 | Of those handlers       | 3 uploads, 12 event streams, 6 downloads                        |
 | `Unlocked` requests     | 4 running                                                       |
+| `Live` connections      | 12 open                                                         |
 | Request head            | 32 KiB within 2 s                                               |
 | Other request bodies    | 64 KiB within 5 s, 2 s between reads                            |
 
@@ -95,6 +96,13 @@ lock differs:
 
 There is one provider per server. A second feature adds its paths to the same
 layer.
+
+## Long-lived connections and page panels
+
+`Live` ([live.blood](live.blood)) lets a feature own claimed connections, at most
+`Limits.live` (12) together, outside the lock. It also gets the last word on
+every page, which [jobs](../jobs/README.md) uses to fill in its panel. There is
+one provider per server.
 
 ## Files and cleanup
 

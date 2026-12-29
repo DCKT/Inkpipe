@@ -46,7 +46,7 @@ test "a slow unlocked route delays nothing else and has its own limit" {
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.unlocked = 1
-        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), SlowRoutes } {
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), SlowRoutes, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, "", limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -83,7 +83,7 @@ test "shutdown does not wait for an unlocked route stalled on the network" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), SlowPages(data, silent), FixedSettings(cbz_settings()), SlowRoutes } {
+        provide { FileStop("${data}/stop"), SlowPages(data, silent), FixedSettings(cbz_settings()), SlowRoutes, NoLive } {
             scope {
                 let server = fork { run_and_mark(listener, data, "", test_limits()) }
                 defer std.tasks.Task.join_ok(move server)
