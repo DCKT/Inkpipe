@@ -4,6 +4,7 @@ namespace inkpipe.store
 pub enum MigrationFailure {
     UnrecognizedSchema
     MalformedHistory
+    MigrationRequired
     FutureHistory(i64)
 }
 
@@ -24,9 +25,23 @@ pub fn migrate(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, std.Uns
         let history = validate(mut tx)?
         if !history.has_ledger { tx.execute(LEDGER_SQL)? }
         apply(mut tx, history.version, LATEST_VERSION)?
+        if history.version == 0 {
+            tx.execute("UPDATE kcc_config SET profile = 'kobo-libra-colour', engine = 'kcc-rust' WHERE id = 1")?
+        }
     }?
 }
 
+/// Configures another process's connection once the migration owner has finished.
+/// A caller opening a fresh or outdated database receives MigrationRequired.
+pub fn prepare_current(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.transaction(.Deferred) { tx =>
+        if validate(mut tx)?.version != LATEST_VERSION { fail MigrationFailure.MigrationRequired }
+    }?
+    db.enable_wal()?
+    db.execute("PRAGMA foreign_keys = ON")?
+}
+
+@derive(Copy)
 priv struct History {
     has_ledger: bool,
     version: u64,

@@ -1,0 +1,135 @@
+namespace inkpipe.store
+
+@derive(Copy, Eq)
+pub enum JobStage { Uploading, DebridProcessing, Downloading, Converting, UploadingCopyparty, Done, Failed }
+
+pub struct Job {
+    pub id: inkpipe.domain.JobId,
+    pub title: str,
+    pub stage: JobStage,
+    pub progress: f64,
+    pub error: Option<str>,
+    pub started_at: i64,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+pub struct JobUpdate {
+    pub stage: Option<JobStage> = .None,
+    pub progress: Option<f64> = .None,
+    pub error: Option<Option<str>> = .None,
+    pub started_at: Option<i64> = .None,
+}
+
+priv const JOB_COLUMNS: str = "id, title, stage, progress, error, started_at, created_at, updated_at"
+
+pub fn create_job(mut db: inkpipe.db.Connection, title: str, started_at: i64) -> Job
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let created = job_row(mut db, "INSERT INTO jobs (title, started_at) VALUES (?1, ?2) RETURNING $JOB_COLUMNS",
+        [.Text(title.clone()), .Integer(started_at)])?
+    let .Some(job) = created else { fail RowFailure.MissingRow }
+    job
+}
+
+pub fn get_job(mut db: inkpipe.db.Connection, id: inkpipe.domain.JobId) -> Option<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    job_row(mut db, "SELECT $JOB_COLUMNS FROM jobs WHERE id = ?1", [.Integer(id.value)])?
+}
+
+pub fn list_jobs(mut db: inkpipe.db.Connection) -> Vec<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    job_rows(mut db, "SELECT $JOB_COLUMNS FROM jobs ORDER BY started_at DESC, id DESC", [])?
+}
+
+pub fn update_job(mut db: inkpipe.db.Connection, id: inkpipe.domain.JobId, change: JobUpdate) -> Option<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.transaction(.Immediate) { tx =>
+        let stage = match change.stage {
+            .Some(stage) => inkpipe.db.Value.Text(stage_name(stage))
+            .None => inkpipe.db.Value.Null
+        }
+        let progress = match change.progress {
+            .Some(value) => bind_number(value)?
+            .None => inkpipe.db.Value.Null
+        }
+        let started_at = match change.started_at {
+            .Some(value) => inkpipe.db.Value.Integer(value)
+            .None => inkpipe.db.Value.Null
+        }
+        job_row(mut tx, "UPDATE jobs SET
+            stage = COALESCE(?2, stage), progress = COALESCE(?3, progress),
+            error = CASE WHEN ?4 THEN ?5 ELSE error END, started_at = COALESCE(?6, started_at)
+            WHERE id = ?1 RETURNING $JOB_COLUMNS",
+            [.Integer(id.value), move stage, move progress, bind_bool(change.error is .Some(_)),
+             bind_optional_text(change.error ?? .None), move started_at])?
+    }?
+}
+
+pub fn delete_completed_jobs(mut db: inkpipe.db.Connection) -> i64
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    count_rows(mut db, "DELETE FROM jobs WHERE stage IN ('DONE', 'FAILED') RETURNING id")?
+}
+
+pub fn delete_active_jobs(mut db: inkpipe.db.Connection) -> i64
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    count_rows(mut db, "DELETE FROM jobs WHERE stage NOT IN ('DONE', 'FAILED') RETURNING id")?
+}
+
+pub fn fail_active_jobs(mut db: inkpipe.db.Connection, reason: str) -> Vec<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.transaction(.Immediate) { tx =>
+        job_rows(mut tx, "UPDATE jobs SET stage = 'FAILED', error = ?1, updated_at = datetime('now')
+            WHERE stage NOT IN ('DONE', 'FAILED') RETURNING $JOB_COLUMNS", [.Text(reason.clone())])?
+    }?
+}
+
+priv fn job_row(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> Option<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement(sql, values) { stmt =>
+        if stmt.step()? == .Done { return .None }
+        let job = decode_job(stmt)?
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        .Some(job)
+    }?
+}
+
+priv fn job_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> Vec<Job>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement(sql, values) { stmt =>
+        let rows = Vec<Job>.new()
+        while stmt.step()? == .Row { rows.push(decode_job(stmt)?) }
+        rows
+    }?
+}
+
+priv fn decode_job(stmt: inkpipe.db.Statement) -> Job
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let stage = match text(stmt, 2)? {
+        "UPLOADING" => JobStage.Uploading
+        "DEBRID_PROCESSING" => JobStage.DebridProcessing
+        "DOWNLOADING" => JobStage.Downloading
+        "CONVERTING" => JobStage.Converting
+        "UPLOADING_COPYPARTY" => JobStage.UploadingCopyparty
+        "DONE" => JobStage.Done
+        "FAILED" => JobStage.Failed
+        _ => fail RowFailure.UnexpectedType(2)
+    }
+    Job {
+        id: inkpipe.domain.JobId { value: integer(stmt, 0)? },
+        title: text(stmt, 1)?, stage, progress: number(stmt, 3)?,
+        error: optional_text(stmt, 4)?, started_at: integer(stmt, 5)?,
+        created_at: text(stmt, 6)?, updated_at: text(stmt, 7)?,
+    }
+}
+
+priv fn stage_name(stage: JobStage) -> str {
+    match stage {
+        .Uploading => "UPLOADING"
+        .DebridProcessing => "DEBRID_PROCESSING"
+        .Downloading => "DOWNLOADING"
+        .Converting => "CONVERTING"
+        .UploadingCopyparty => "UPLOADING_COPYPARTY"
+        .Done => "DONE"
+        .Failed => "FAILED"
+    }
+}
