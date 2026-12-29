@@ -83,3 +83,17 @@ test "HTTPS validates a TLS certificate and bounds response bytes" {
         assert too_large
     }
 }
+
+test "a request that could not run is an I/O failure, not a bad reply" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            std.tasks.scope_token().cancel()
+            let outcome = try { let _ = https_get("https://127.0.0.1:1/")?; "answered" } catch {
+                std.sys.IoError { .. } => "io",
+                HttpsError.InvalidResponse => "bad reply",
+                _ => "other",
+            }
+            assert outcome == "io"
+        }
+    }
+}

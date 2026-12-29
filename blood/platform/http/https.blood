@@ -23,13 +23,15 @@ pub struct HttpsOptions {
 
 /// An HTTPS-only GET with no extra headers, through [[http_send]].
 pub fn https_get(url: str, options: HttpsOptions = HttpsOptions {}) -> HttpsResponse
-    needs { std.sys.Process, std.sys.Clock } fails { HttpsError } {
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, HttpsError } {
     if !url.starts_with("https://") { fail HttpsError.InvalidOptions }
     let reply = try {
         inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest { url: url.clone(), headers: Vec<inkpipe.fetch.HttpHeader>.new() }, inkpipe.fetch.HttpOptions {
             timeout_ms: options.timeout_ms, max_body: options.max_body, ca_file: options.ca_file.clone(),
         })?
     } catch {
+        inkpipe.fetch.HttpError.Unavailable => fail std.sys.io(.Other { code: std.os.EIO }, "/usr/bin/curl could not be run"),
+        inkpipe.fetch.HttpError.Cancelled => fail std.sys.io(.Other { code: std.os.EINTR }, "HTTPS request cancelled"),
         error => fail match error {
             .InvalidRequest => HttpsError.InvalidOptions,
             .Timeout => HttpsError.Timeout,
@@ -38,7 +40,7 @@ pub fn https_get(url: str, options: HttpsOptions = HttpsOptions {}) -> HttpsResp
             .Unresolved => HttpsError.Transport { code: 6 },
             .Refused => HttpsError.Transport { code: 7 },
             .Transport { code } => HttpsError.Transport { code },
-            .InvalidResponse | .Cancelled | .Unavailable => HttpsError.InvalidResponse,
+            _ => HttpsError.InvalidResponse,
         },
     }
     HttpsResponse { status: reply.status, body: reply.body.clone() }
