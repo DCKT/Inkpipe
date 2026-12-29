@@ -30,33 +30,30 @@ pub fn convert_page(
     message: str = "",
 ) -> str {
     let error = if message == "" { "" } else {
-        "<p id=\"form-error\" class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(message)}</p>"
+        "<p id=\"form-error\" class=\"shout rev\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(message)}</p>"
     }
     let compatibility = if inkpipe.settings.compatibility(config).supported { "" } else {
         converter_compatibility(config)
     }
     let controls = converter_controls(config, .Idle, chosen)
-    document(.Convert, "Conversion", """
-    <p class="page-intro">Upload a CBZ and convert it for your Kobo. Choices apply to this conversion only and leave your settings unchanged.</p>
-    <dialog open class="panel" aria-labelledby="convert-title">
-      <div class="panel-header">
-        <h2 id="convert-title">Convert a book</h2>
-        <a class="button close" href="/">Close</a>
+    document(.Convert, "Convert", """
+    ${PAGE_ART}
+    <p class="lede">Upload a CBZ and convert it for your Kobo. Choices apply to this conversion only and leave your settings unchanged.</p>
+    ${error}
+    <form class="convert" method="post" action="/convert" enctype="multipart/form-data">
+      <div class="drop">
+        <label for="file"><span class="want">Add your CBZ</span><span class="got">Ready to convert</span></label>
+        <div class="ramp" aria-hidden="true"></div>
+        ${DROP_PILE}
+        <input id="file" name="file" type="file" accept=".cbz" required aria-describedby="file-hint">
       </div>
-      <form method="post" action="/convert" enctype="multipart/form-data">
-        ${error}
+      <div class="choices">
+        <p class="hint" id="file-hint">Choose a CBZ file up to 1 GiB. Choose it again after an error.</p>
         ${compatibility}
         ${controls}
-        <div class="fields">
-          <div>
-            <label class="field" for="file">Comic archive</label>
-            <input id="file" name="file" type="file" accept=".cbz" required aria-describedby="file-hint">
-            <p class="hint" id="file-hint">Choose a CBZ file up to 1 GiB. Choose it again after an error.</p>
-          </div>
-        </div>
-        <button class="button" type="submit">Convert</button>
-      </form>
-    </dialog>
+        <div class="actions"><button class="button big" type="submit">Convert</button></div>
+      </div>
+    </form>
     """)
 }
 
@@ -64,39 +61,61 @@ priv fn form_link(retry: str) -> str {
     if retry == "" { "/convert" } else { "/convert?${html_escape(retry)}" }
 }
 
-/// One line, so it can travel as a single server-sent event.
+/// The book's name without the converter's endings, for the finished page.
+priv fn book_title(filename: str) -> str {
+    for ending in [".kobo.kepub.epub", ".kobo.epub", ".kobo.cbz", ".kepub.epub", ".epub", ".cbz"] {
+        if filename.len() > ending.len() && filename.ends_with(ending) {
+            return filename[0..filename.len() - ending.len()].clone()
+        }
+    }
+    filename.clone()
+}
+
+priv fn glyph(kanji: str) -> str {
+    "<span class=\"glyph\" lang=\"ja\" aria-hidden=\"true\">${kanji}</span>"
+}
+
+/// One line, so it can travel as a single server-sent event. `data-state` drives the
+/// press and the paper around it. Nothing here claims progress the converter did not report.
 pub fn convert_fragment(id: str, job: JobView, messages: Vec<str>, retry: str) -> str {
     let lines = ""
     for message in messages { lines.push("<li>${html_escape(message)}</li>") }
-    let history = if lines == "" { "" } else { "<ol class=\"progress\">${lines}</ol>" }
+    let history = if lines == "" { "" } else { "<ol class=\"log\">${lines}</ol>" }
     let body = match job {
-        .Queued => "<p role=\"status\">Waiting for the converter.</p>${history}",
-        .Running => "<p role=\"status\">Converting. The converter reports no page progress while it runs.</p>${history}",
+        .Queued => "<div data-state=\"queued\">${glyph("待")}<p class=\"state\">Waiting its turn</p><p role=\"status\">Waiting for the converter.</p>${history}</div>",
+        .Running => "<div data-state=\"running\">${glyph("刷")}<p class=\"state\">Converting</p><p role=\"status\">Converting. The converter reports no page progress while it runs.</p>${history}</div>",
         .Done { filename } => {
             let name = html_escape(filename)
-            "<p class=\"toast\" role=\"status\">Your book is ready.</p>${history}<p><a class=\"button\" href=\"/api/convert/download?id=${html_escape(id)}\">Download ${name}</a></p><p class=\"hint\">The download works once and is removed after ten minutes.</p><p><a href=\"${form_link(retry)}\">Convert another book</a></p>"
+            let title = html_escape(book_title(filename))
+            "<div data-state=\"done\"><div class=\"print\" aria-hidden=\"true\"><b>${title}</b><div class=\"ramp\"></div><span class=\"kan\" lang=\"ja\">完</span></div><p class=\"state\" role=\"status\">Your book is ready.</p><p class=\"file\">${name}</p><div class=\"actions\"><a class=\"button big\" href=\"/api/convert/download?id=${html_escape(id)}\" aria-label=\"Download ${name}\">Download</a><a class=\"button line\" href=\"${form_link(retry)}\">Convert another book</a></div><p class=\"hint\">The download works once and is removed after ten minutes.</p>${history}</div>"
         },
-        .Failed { message } => "<p class=\"form-error\" role=\"alert\">${html_escape(message)}</p>${history}<p><a class=\"button\" href=\"${form_link(retry)}\">Try again with the same choices</a></p>",
-        .Gone => "<p class=\"form-error\" role=\"alert\">This conversion is no longer available. It was downloaded, it expired or the server restarted.</p><p><a class=\"button\" href=\"${form_link(retry)}\">Convert a book</a></p>",
+        .Failed { message } => "<div data-state=\"failed\">${glyph("没")}<p class=\"state\">This book did not convert</p><p class=\"shout rev\" role=\"alert\">${html_escape(message)}</p><div class=\"actions\"><a class=\"button\" href=\"${form_link(retry)}\">Try again with the same choices</a></div>${history}</div>",
+        .Gone => "<div data-state=\"gone\" class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">落丁</span><h2>This conversion is no longer available</h2><p class=\"lede\" role=\"alert\">This conversion is no longer available. It was downloaded, it expired or the server restarted.</p><p><a class=\"button\" href=\"${form_link(retry)}\">Convert a book</a></p></div>",
     }
     body.replace("\r", " ").replace("\n", " ")
 }
 
 /// The bookmarkable page of one conversion. With `live`, htmx replaces the fragment from
-/// the event stream. Otherwise, or without scripts, the page reloads itself.
+/// the event stream and the press around it stays. Otherwise, or without scripts, the page
+/// reloads itself, so the press holds still.
 pub fn convert_status_page(id: str, job: JobView, messages: Vec<str>, retry: str, live: bool) -> str {
     let pending = job is .Queued || job is .Running
+    let still = "<link rel=\"stylesheet\" href=\"${STILL_URL}\">"
     let head = if !pending { "" }
-        else if live { "${HTMX_CORE_TAGS}${SSE_TAG}<noscript><meta http-equiv=\"refresh\" content=\"3\"></noscript>" }
-        else { "<meta http-equiv=\"refresh\" content=\"2\">" }
+        else if live { "${HTMX_CORE_TAGS}${SSE_TAG}<noscript><meta http-equiv=\"refresh\" content=\"3\">${still}</noscript>" }
+        else { "<meta http-equiv=\"refresh\" content=\"2\">${still}" }
     let stream = if pending && live {
         " hx-ext=\"sse\" sse-connect=\"/convert/events?id=${html_escape(id)}\" sse-swap=\"status\" sse-close=\"close\""
     } else { "" }
     let fragment = convert_fragment(id, job, messages, retry)
-    document(.Convert, "Conversion", """
-    <section class="panel" aria-labelledby="status-title">
-      <h2 id="status-title">Conversion status</h2>
-      <div aria-live="polite"${stream}>${fragment}</div>
-    </section>
+    // Nothing is left to press once a conversion is gone.
+    if job is .Gone { return document(.Convert, "Convert", move fragment) }
+    document(.Convert, "Convert", """
+    <h2 class="vh">Conversion status</h2>
+    ${PAGE_ART}
+    <div class="presswrap"><div class="press">
+      ${PRESS_BED}
+      <div class="verdict" aria-live="polite"${stream}>${fragment}</div>
+    </div></div>
     """, "", head)
 }
