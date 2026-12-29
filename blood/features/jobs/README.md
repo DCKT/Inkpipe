@@ -17,8 +17,12 @@ Persisted pipeline jobs, their live updates and the jobs panel. Conversions from
 
 All of them require a loopback `Host` and, when a browser says where it is, the
 same origin. The forms require it to say so. Socket messages omit an absent
-`error`. Storage failures answer 500 on the API and pages, close the JSON socket's
-updates until a retry succeeds, and show "Jobs could not be loaded" in the panel.
+`error`. Storage failures answer 500 on the API and pages, or 503 when the
+database stayed locked for 250 ms or another server owns the jobs. Sockets stay
+open and try again after a second: the JSON socket sends nothing meanwhile, and
+the panel says "Jobs could not be loaded". A row that cannot be decoded (an
+unknown stage, a column of another type) is left out of every list; the delete
+operations still match it by stage.
 
 ## Producing jobs
 
@@ -30,10 +34,14 @@ Force-clear deletes records and **stops nothing**, as the legacy server did.
 `update` then answers `false`: the producer must abandon its work and clean up.
 IDs are never reused.
 
-At startup the server marks every unfinished job `FAILED` with `Interrupted by a
-server restart`. It does so only while holding `<data>/jobs.lock`, so a second
-server on the same directory leaves the first one's jobs alone. That second
-server's sockets do not hear about the first one's changes.
+Only one server per data directory changes jobs: the one holding
+`<data>/jobs.lock`. When it first takes the lock it marks every unfinished job
+`FAILED` with `Interrupted by a server restart`. A server without the lock still
+starts and lists jobs, but its panel says they are read-only, its delete routes
+answer 503 and `create` and `update` fail with `JobFailure.NotOwner`, which a
+producer must report. It tries the lock again on every job operation and while a
+socket is open, then recovers once. Its sockets do not hear about the owner's
+changes until then. Two servers must use this version: an older one ignores this.
 
 ## Delivery
 
@@ -67,8 +75,10 @@ opening a disclosure, with no script.
 
 It updates live when `INKPIPE_ASSET_DIR` holds `htmx.min.js` (htmx 2.0.11) and
 `ws.js` (htmx-ext-ws 2.0.4) with the checksums in the
-[browser host](../../web/host/README.md). A live update replaces only the counts
-and the list, so forms and open confirmations stay. The server repeats a status
+[browser host](../../web/host/README.md). A live update replaces only the contents
+of the counts and the list, so forms, open confirmations, focus and the list's
+scroll position stay. Nothing is sent when nothing visible changed. The page's
+script policy names each script file. The server repeats a status
 line every five seconds; if none arrives for 16 seconds, CSS alone replaces it
 with "Updates disconnected". Without the two files the panel is as of page load
 and has a "Refresh jobs" link. Ages are rounded and refresh every 15 seconds on a
