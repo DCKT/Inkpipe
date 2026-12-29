@@ -306,6 +306,8 @@ summary { cursor: pointer; }
 .k-search .button { padding-inline: clamp(.8rem, 4cqi, 1.75rem); font: 900 1.125rem var(--display); }
 .k-search input { flex: 1; min-height: 3.75rem; font-size: 1.125rem; font-weight: 700; border-width: 3px; border-inline-end: 0; }
 .k-convert .ramp { position: absolute; z-index: -1; inset: auto 0 0; }
+/* The dots are the colour of the ink, so words keep a patch of paper over them. */
+.k-convert h2 + p { width: fit-content; background: var(--paper); box-shadow: 0 0 0 .25rem var(--paper); }
 .k-latest { display: flex; flex-direction: column; align-items: flex-start; }
 .k-latest h2 { align-self: stretch; padding-bottom: .5rem; border-bottom: 1px solid var(--ink); }
 .k-latest .huge { align-self: flex-end; margin-top: auto; padding-top: 1rem; font-size: clamp(4rem, 14cqi, 8rem); }
