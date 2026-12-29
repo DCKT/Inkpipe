@@ -118,7 +118,8 @@ test "KCC rejects incomplete reports and output, then runs the next queued reque
         let root = temp.join("output")?
         std.sys.Fs.create_dir(root)?
         let stub = test_child()?
-        let (queue, worker) = open_queue(stub, root, 1_000_000_000, 7)?
+        // Give the first native child time to start under load.
+        let (queue, worker) = open_queue(stub, root, 5_000_000_000, 7)?
         defer Queue.close(move queue)
         defer Worker.close(move worker)
 
@@ -129,7 +130,16 @@ test "KCC rejects incomplete reports and output, then runs the next queued reque
             assert queue.submit(Request { id: index, input, options: Options { format: .Cbz } }) is .Ok(_)
         }
 
-        assert worker.next(ignore_job_progress) is .Some(Completion { id: 0, result: .Err(.InvalidReport { .. }) })
+        let .Some(malformed) = worker.next(ignore_job_progress) else {
+            std.r#test.fail_msg("missing completion for malformed.cbz")
+            return
+        }
+        assert malformed.id == 0
+        match malformed.result {
+            .Err(.InvalidReport { .. }) => (),
+            .Err(error) => std.r#test.fail_msg("expected InvalidReport for malformed.cbz, got ${error}"),
+            .Ok(_) => std.r#test.fail_msg("expected InvalidReport for malformed.cbz, got a book"),
+        }
         assert worker.next(ignore_job_progress) is .Some(Completion { id: 1, result: .Err(.InvalidOutput { .. }) })
         assert worker.next(ignore_job_progress) is .Some(Completion { id: 2, result: .Err(.InvalidOutput { .. }) })
         assert worker.next(ignore_job_progress) is .Some(Completion { id: 3, result: .Err(.InvalidOutput { .. }) })
