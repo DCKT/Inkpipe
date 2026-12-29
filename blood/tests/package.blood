@@ -1,0 +1,5 @@
+Package {
+    name: "inkpipe.tests"
+    caps: []
+    test_deps: [Dep { name: "inkpipe.domain", caps: [] }]
+}

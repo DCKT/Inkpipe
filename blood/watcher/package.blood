@@ -1,0 +1,6 @@
+Package {
+    name: "inkpipe.watcher"
+    entry: "inkpipe.watcher.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "inkpipe.domain", caps: [] }]
+}

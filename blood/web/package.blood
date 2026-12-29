@@ -1,0 +1,8 @@
+Package {
+    name: "inkpipe.web"
+    caps: []
+    deps: [Dep { name: "inkpipe.domain", caps: [] }]
+    ffi: Ffi {
+        symbols: ["inkpipe_name"]
+    }
+}

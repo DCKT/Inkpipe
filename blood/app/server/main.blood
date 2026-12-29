@@ -1,0 +1,6 @@
+namespace inkpipe.server
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let name = inkpipe.domain.name()
+    std.sys.Stdio.write_out("$name server\n")?
+}

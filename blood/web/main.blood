@@ -1,0 +1,14 @@
+namespace inkpipe.web
+
+// Returns the UTF-8 byte count. Writes the name only if the buffer fits it.
+@export("inkpipe_name")
+pub fn name(mut out: [u8]) -> u32 {
+    let name = inkpipe.domain.name()
+    let bytes = std.bytes.of_str(name)
+    if out.len() >= bytes.len() {
+        for i in 0..bytes.len() {
+            out[i] = bytes[i]
+        }
+    }
+    bytes.len().to_u32()
+}

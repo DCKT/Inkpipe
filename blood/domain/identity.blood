@@ -1,0 +1,5 @@
+namespace inkpipe.domain
+
+pub fn name() -> str {
+    "Inkpipe"
+}

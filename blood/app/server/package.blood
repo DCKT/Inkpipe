@@ -1,0 +1,6 @@
+Package {
+    name: "inkpipe.server"
+    entry: "inkpipe.server.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "inkpipe.domain", caps: [] }]
+}
