@@ -79,6 +79,10 @@ priv fn point_at(port: u16, provider: u16) needs { std.sys.Clock, std.sys.Net, s
     assert saved.starts_with("HTTP/1.1 200 ")
 }
 
+priv fn followed(port: u16, target: str, site: str, mode: str, dest: str) -> str {
+    "GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nSec-Fetch-Site: ${site}\r\nSec-Fetch-Mode: ${mode}\r\nSec-Fetch-Dest: ${dest}\r\n\r\n"
+}
+
 test "a slow search delays nothing and a late answer stays in its own response" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-app")?
@@ -121,6 +125,23 @@ test "a slow search delays nothing and a late answer stays in its own response" 
                 let head = raw_reply(port, "HEAD /latest HTTP/1.1\r\nHost: rebinding.invalid\r\n\r\n")
                 assert head.starts_with("HTTP/1.1 403 ") && head.ends_with("\r\n\r\n")
                 assert page_of(port, "/api/%73earch?q=x").starts_with("HTTP/1.1 404 ")
+                // A link on another site opens the page, but spends nothing until the user acts.
+                let typed = raw_reply(port, followed(port, "/search?q=%3Cx%3E", "cross-site", "navigate", "document"))
+                assert typed.starts_with("HTTP/1.1 200 ") && typed.contains("value=\"&lt;x&gt;\"")
+                assert typed.contains("followed a link from another site") && !typed.contains("queued book")
+                let latest = raw_reply(port, followed(port, "/latest", "same-site", "navigate", "document"))
+                assert latest.starts_with("HTTP/1.1 200 ") && latest.contains("href=\"/latest\">Refresh</a>")
+                assert latest.contains("followed a link from another site") && !latest.contains("queued book")
+                for refused in [
+                    followed(port, "/api/search?q=x", "cross-site", "navigate", "document"),
+                    followed(port, "/api/latest", "same-site", "navigate", "document"),
+                    followed(port, "/latest", "cross-site", "navigate", "iframe"),
+                    followed(port, "/search?q=x", "cross-site", "no-cors", "image"),
+                    followed(port, "/search?q=x", "cross-site", "cors", "empty"),
+                    followed(port, "/latest", "cross-site", "navigate", "document").replace("127.0.0.1", "rebinding.invalid"),
+                ] {
+                    assert raw_reply(port, refused).starts_with("HTTP/1.1 403 ")
+                }
             }
         }
     }

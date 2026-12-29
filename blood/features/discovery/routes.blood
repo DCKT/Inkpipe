@@ -39,7 +39,10 @@ pub layer App(limits: ProviderLimits): http.App
         let route = req.route_id()
         if route < API_SEARCH || route > PAGE_LATEST { return http.App.handle(mut req) }
         // A search spends the saved key, so another site must not be able to start one.
-        if !inkpipe.settings.local_request(req) { return secured(http.Response.status(403)) }
+        if !inkpipe.settings.local_request(req) {
+            if route >= PAGE_SEARCH && inkpipe.settings.linked_navigation(req) { return linked(req) }
+            return secured(http.Response.status(403))
+        }
         match route {
             API_SEARCH => api_search(limits, req),
             API_LATEST => api(limits, .Latest),
@@ -51,6 +54,13 @@ pub layer App(limits: ProviderLimits): http.App
 
 priv fn secured(move response: http.Response) -> http.Response {
     inkpipe.settings.no_store(move response)
+}
+
+/// What a link from another site gets: the page, with Prowlarr not asked.
+priv fn linked(req: http.Request) -> http.Response {
+    let which = if req.route_id() == PAGE_LATEST { inkpipe.web.shell.Listing.Latest } else { inkpipe.web.shell.Listing.Search }
+    let query = search_text(req) ?? ""
+    page(200, which, query.trim(), .Linked)
 }
 
 /// The first `q`, empty when absent, or `None` when the query string is badly encoded.

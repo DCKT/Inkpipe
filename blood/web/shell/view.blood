@@ -82,8 +82,10 @@ main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw
 .releases { width: 100%; border-collapse: collapse; margin-top: 1.5rem; font-size: .92rem; }
 .releases caption { text-align: start; color: var(--muted); padding-bottom: .5rem; }
 .releases th, .releases td { padding: .6rem .5rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
-.releases td { overflow-wrap: anywhere; }
-.releases .release-title { font-weight: 650; }
+.releases .release-title { font-weight: 650; overflow-wrap: anywhere; }
+.releases .size { white-space: nowrap; }
+.releases .indexer { display: inline-block; max-width: 9rem; overflow-wrap: break-word; vertical-align: top; }
+.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .releases .hint { display: block; font-weight: 400; }
 .releases time, .releases time + .hint { white-space: nowrap; }
 @media (max-width: 55rem) {

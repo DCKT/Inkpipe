@@ -110,6 +110,16 @@ pub fn local_request(req: http.Request) -> bool {
     true
 }
 
+/// A top-level link from another site to this server. It may be shown a page that does
+/// nothing until the user acts, never data or an effect.
+pub fn linked_navigation(req: http.Request) -> bool {
+    let site = req.header("Sec-Fetch-Site") ?? ""
+    loopback_host(std.text.ascii_lower_str(req.header("Host") ?? ""))
+        && (site == "cross-site" || site == "same-site")
+        && req.header("Sec-Fetch-Mode") == .Some("navigate")
+        && req.header("Sec-Fetch-Dest") == .Some("document")
+}
+
 priv fn loopback_host(host: str) -> bool {
     let separator = std.text.find_byte_in(host, 0, host.len(), ':')
     let name = host[0..separator]

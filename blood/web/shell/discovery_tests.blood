@@ -61,7 +61,10 @@ test "result rows escape provider text, link only magnets and state their order"
     let none = Vec<SelectionAction>.new()
     let response = listing_page(200, .Search, "a\"b", results(), none.view_of())
     let page = markup(response)
-    assert page.contains("2 results, newest first") && page.contains("aria-sort=\"descending\"")
+    // The caption names the table, so the live region that announces the count is its own element.
+    assert page.contains("<caption>2 results, newest first</caption>") && page.contains("aria-sort=\"descending\"")
+    assert page.contains("role=\"status\">2 results, newest first</p>")
+    assert page.contains("<span class=\"indexer\">A&amp;B</span>")
     assert page.contains("&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;") && !page.contains("<img")
     assert page.contains("&lt;b&gt;Comics&lt;/b&gt;") && page.contains("A&amp;B") && page.contains("1.5 KB")
     assert page.contains("href=\"magnet:?xt=a&amp;dn=&quot;x&quot;\"")

@@ -11,6 +11,8 @@ pub enum Listing {
 pub enum ListingState {
     /// The search form before any query.
     Idle,
+    /// Reached by a link from another site, so nothing was asked of the provider.
+    Linked,
     /// `now_ms` dates the ages.
     Results { items: Vec<inkpipe.domain.ProwlarrResult>, now_ms: i64 },
     Unconfigured,
@@ -50,6 +52,10 @@ pub fn listing_page(
     }
     let body = match move state {
         .Idle => "<p class=\"page-intro\">Search for a book or comic to get started.</p>",
+        .Linked => match listing {
+            .Search => "<p class=\"page-intro\">You followed a link from another site, so nothing has been searched yet. Press Search to run it.</p>",
+            .Latest => "<p class=\"page-intro\">You followed a link from another site, so your indexers have not been asked yet. Press Refresh to load the latest releases.</p>",
+        },
         .Unconfigured => """
         <section class="panel" role="alert" aria-labelledby="setup-title">
           <h2 id="setup-title">Prowlarr is not configured</h2>
@@ -102,8 +108,9 @@ priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actio
     let count = if items.len == 1 { "1 result" } else { "${items.len} results" }
     let pick = if selectable { "<th scope=\"col\" role=\"columnheader\">Select</th>" } else { "" }
     let table = """
+    <p class="announce" role="status">${count}, newest first</p>
     <table class="releases" role="table">
-      <caption role="status">${count}, newest first</caption>
+      <caption>${count}, newest first</caption>
       <thead role="rowgroup"><tr role="row">
         ${pick}<th scope="col" role="columnheader">Title</th>
         <th scope="col" role="columnheader" aria-sort="descending">Date</th>
@@ -148,9 +155,9 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
     <tr role="row">${pick}
       <td role="cell" class="release-title">${title}<div>${detail}</div></td>
       <td role="cell" data-label="Date">${age}</td>
-      <td role="cell" data-label="Size">${format_size(item.size)}</td>
+      <td role="cell" class="size" data-label="Size">${format_size(item.size)}</td>
       <td role="cell" data-label="Seeders">${item.seeders}</td>
-      <td role="cell" data-label="Indexer">${html_escape(item.indexer)}</td>
+      <td role="cell" data-label="Indexer"><span class="indexer">${html_escape(item.indexer)}</span></td>
     </tr>
     """
 }

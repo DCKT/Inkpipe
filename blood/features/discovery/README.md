@@ -19,11 +19,16 @@ Search and Latest against the saved Prowlarr. Title matching lives in
 | Prowlarr status, timeout, bad reply   | 502, `ProwlarrHttpError`        |
 | 4 provider requests already running   | 503, `ProwlarrHttpError`        |
 | Badly encoded query                   | 400, `RequestValidationError`   |
-| Cross-origin or non-loopback `Host`   | 403                             |
+| Cross-origin or non-loopback `Host`   | 403, except a followed link     |
 
 Pages answer with the same status, an explanation and a retry link. A request
 waits at most 30 seconds for up to 16 MiB. The four provider routes run outside
 the application lock, four at a time, and shutdown kills their curl children.
+
+A top-level link from another site to `/search` or `/latest` (loopback `Host`,
+`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) gets a 200 page with the
+query filled in or a Refresh button. Prowlarr is not asked until the user acts,
+and the jobs panel is left out.
 
 The address comes only from saved settings. Private and loopback hosts are
 allowed. The API key reaches curl on stdin. It appears in no argument,
