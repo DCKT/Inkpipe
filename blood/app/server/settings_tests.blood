@@ -146,7 +146,10 @@ test "settings returns a retryable failure while another connection holds the wr
             let holder = inkpipe.db.Connection.open("${root}/inkpipe.db")?
             defer inkpipe.db.Connection.close(move holder)
             holder.transaction(.Immediate) { _tx =>
+                let asked = std.sys.Clock.now()
                 assert http.call(.Post, "/api/settings", JSON_HEADER, SAMPLE).status == 503
+                // It waited for the other writer before giving up.
+                assert std.sys.Clock.now() - asked >= 900_000_000
                 assert http.call(.Get, "/api/settings").status == 200
             }?
             assert http.call(.Post, "/api/settings", JSON_HEADER, SAMPLE).status == 200

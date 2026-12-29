@@ -28,6 +28,8 @@ pub struct JobsPanel {
     /// Jobs left out of `lines`.
     pub hidden: u64 = 0,
     pub unavailable: bool = false,
+    /// Why this server's jobs cannot change, if they cannot.
+    pub notice: str = "",
 }
 
 priv const JOBS_STYLE: str = """
@@ -53,11 +55,10 @@ main .jobs-list { max-height: none; }
 """
 
 priv fn counts(panel: JobsPanel) -> str {
-    let text = if panel.unavailable { "unavailable" }
-        else if panel.active == 0 && panel.finished == 0 { "none" }
-        else if panel.failed == 0 { "${panel.active} active, ${panel.finished} finished" }
-        else { "${panel.active} active, ${panel.finished} finished, ${panel.failed} failed" }
-    "<span id=\"jobs-counts\" role=\"status\">${text}</span>"
+    if panel.unavailable { "unavailable" }
+    else if panel.active == 0 && panel.finished == 0 { "none" }
+    else if panel.failed == 0 { "${panel.active} active, ${panel.finished} finished" }
+    else { "${panel.active} active, ${panel.finished} finished, ${panel.failed} failed" }
 }
 
 priv fn job_line(line: JobLine) -> str {
@@ -76,6 +77,7 @@ priv fn job_line(line: JobLine) -> str {
 }
 
 priv fn listing(panel: JobsPanel) -> str {
+    let notice = if panel.notice == "" { "" } else { "<p class=\"form-error\">${html_escape(panel.notice)}</p>" }
     let body = if panel.unavailable {
         "<p class=\"form-error\" role=\"alert\">Jobs could not be loaded.</p>"
     } else if panel.lines.len() == 0 {
@@ -86,12 +88,13 @@ priv fn listing(panel: JobsPanel) -> str {
         let more = if panel.hidden == 0 { "" } else { "<p>${panel.hidden} older jobs are not shown.</p>" }
         "<ul>${items}</ul>${more}"
     }
-    "<div id=\"jobs-list\" class=\"jobs-list\" tabindex=\"0\" role=\"region\" aria-label=\"Job list\">${body}</div>"
+    "${notice}${body}"
 }
 
-/// What the page socket sends when the jobs change. htmx swaps each element by its ID.
+/// What the page socket sends when the jobs change. htmx replaces only the contents of the
+/// elements with these IDs, so the list keeps its focus and scroll position.
 pub fn jobs_fragment(panel: JobsPanel) -> str {
-    "${counts(panel)}${listing(panel)}"
+    "<span id=\"jobs-counts\" hx-swap-oob=\"innerHTML\">${counts(panel)}</span><div id=\"jobs-list\" hx-swap-oob=\"innerHTML\">${listing(panel)}</div>"
 }
 
 priv fn liveness(connected: bool) -> str {
@@ -119,7 +122,7 @@ priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
         "/jobs/clear-active",
     )
     let more = if on_page { "" } else { "<p><a href=\"/jobs\">Open the jobs page</a></p>" }
-    "<div${socket}><details class=\"jobs\"${open}><summary><strong>Jobs</strong> ${counts(panel)}</summary>${listing(panel)}<div class=\"jobs-actions\">${clear}${force}</div>${more}</details>${status}</div>"
+    "<div${socket}><details class=\"jobs\"${open}><summary><strong>Jobs</strong> <span id=\"jobs-counts\" role=\"status\">${counts(panel)}</span></summary><div id=\"jobs-list\" class=\"jobs-list\" tabindex=\"0\" role=\"region\" aria-label=\"Job list\">${listing(panel)}</div><div class=\"jobs-actions\">${clear}${force}</div>${more}</details>${status}</div>"
 }
 
 /// The `/jobs` page: the panel in the main column, usable without scripts.
@@ -130,6 +133,8 @@ pub fn jobs_page(status: u16, message: str) -> http.Response {
 
 /// Whether the response is a page with room for the panel.
 pub fn wants_jobs(response: http.Response) -> bool {
+    // Only the shell's pages escape their content. Anything else may hold a marker's text.
+    if !response.content_type.starts_with("text/html") { return false }
     if response.body is .Text(markup) { return markup.contains(SIDEBAR_MARK) || markup.contains(PAGE_MARK) }
     false
 }
@@ -150,13 +155,18 @@ pub fn without_jobs(move response: http.Response) -> http.Response {
 }
 
 /// Put the panel in its place. `live` needs both pinned htmx files to be served.
-pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool) -> http.Response {
+/// `origin` is the validated origin the page was asked from, for its script policy.
+pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool, origin: str) -> http.Response {
     let scripted = if response.body is .Text(markup) { markup.contains("src=\"/htmx.min.js\"") } else { false }
+    let streams = if response.body is .Text(markup) { markup.contains("src=\"/sse.js\"") } else { false }
     let head = if !live { "" }
         else if scripted { WS_TAG.clone() }
         else { "${HTMX_CORE_TAGS}${WS_TAG}" }
     let page = panel_markup(panel, live, true)
     let filled_page = filled(move response, panel_markup(panel, live, false), page, head)
     if !live { return move filled_page }
-    filled_page.with_header("Content-Security-Policy", SCRIPT_CSP)
+    let sse = if streams { " ${origin}/sse.js" } else { "" }
+    // Exact files, so that no other same-origin response can be loaded as a script.
+    let scripts = "${origin}/htmx.min.js ${origin}/ws.js${sse}"
+    filled_page.with_header("Content-Security-Policy", "default-src 'none'; script-src ${scripts}; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }

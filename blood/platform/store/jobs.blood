@@ -97,7 +97,15 @@ priv fn job_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Va
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
     db.with_statement(sql, values) { stmt =>
         let rows = Vec<Job>.new()
-        while stmt.step()? == .Row { rows.push(decode_job(stmt)?) }
+        // One unreadable row is left out rather than hiding every job. Deleting by stage
+        // still removes it.
+        while stmt.step()? == .Row {
+            try { rows.push(decode_job(stmt)?) } catch {
+                RowFailure.UnexpectedType(_) => (),
+                std.Malformed { .. } => (),
+                error => fail error,
+            }
+        }
         rows
     }?
 }

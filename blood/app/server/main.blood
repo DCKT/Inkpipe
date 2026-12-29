@@ -22,19 +22,6 @@ layer SignalStop(signals: std.sys.SignalWatcher): inkpipe.convert.Stop needs { s
     }
 }
 
-priv fn recover_jobs(lock: std.os.Fd, database: str)
-    needs { std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError } {
-    let owned = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch {
-        std.sys.IoError { kind: .WouldBlock, .. } => false,
-        error => fail error,
-    }
-    if !owned { return }
-    let count = try { inkpipe.jobs.fail_interrupted(database)? } catch {
-        inkpipe.jobs.JobFailure.Unavailable => fail std.sys.io(.Invalid, "Could not recover interrupted jobs"),
-    }
-    if count > 0 { std.sys.Stdio.eprintln("Marked ${count} interrupted job(s) as FAILED") }
-}
-
 pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
@@ -49,14 +36,12 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.s
     defer { std.sys.Signals.close(move signals) ?? () }
     provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         init_settings(data)?
-        // Held while running: a second server must not fail the first one's jobs.
-        let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
-        defer std.sys.Fs.close_quiet(move lock)
-        let database = "${data}/inkpipe.db"
-        recover_jobs(lock, database)?
+        // Held while running: only one server at a time changes the jobs.
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
         let live = inkpipe.jobs.live_assets(root.clone())
         provide {
-            LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(root.clone(), false),
             inkpipe.convert.NoUnlocked, inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
         } {
@@ -64,6 +49,8 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.s
             defer std.sys.Net.close_quiet(move listener)
             let bound = std.sys.Net.local_port(listener)?
             std.sys.Stdio.write_out("${bound}\n")?
+            // Fails what a previous run left active, before anyone can see it.
+            if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
             let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
             provide { SignalStop(signals) } {
                 inkpipe.convert.serve(listener, config)?
