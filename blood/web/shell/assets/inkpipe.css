@@ -165,6 +165,10 @@ input[type="checkbox"]:checked::before { visibility: visible; }
 .note { padding: .9rem 1rem; border: var(--rule) solid var(--ink); }
 .note ul { list-style: square; padding-inline-start: 1.25rem; margin-block: .4rem; }
 
+/* ---------- Errors on forms ---------- */
+.form-error { margin-top: .5rem; padding: .5rem .75rem; background: var(--ink); color: var(--paper); font-weight: 700; overflow-wrap: anywhere; }
+.form-error:focus-visible { outline-color: var(--ink); }
+
 /* ---------- Releases ---------- */
 .releases { width: 100%; border-collapse: collapse; }
 .releases caption { text-align: start; font-weight: 800; padding-block: .25rem .75rem; }

@@ -40,7 +40,7 @@ priv fn url_field(id: str, label: str, value: str, phase: SettingsPhase, hint: s
     if !url_has_credentials(value) { return text_field(id, label, value, phase, hint, true) }
     """
     ${text_field(id, label, "", phase, "The saved address contains credentials. Enter a replacement address or remove it.", true)}
-    <label class="settings-checkbox">
+    <label class="check">
       <input type="checkbox" name="${id}-clear" value="yes">
       Remove saved address
     </label>
@@ -55,7 +55,7 @@ priv fn secret_field(id: str, label: str, configured: bool, phase: SettingsPhase
     }
     let clear = if configured {
         """
-        <label class="settings-checkbox">
+        <label class="check">
           <input type="checkbox" name="${id}-clear" value="yes">
           Remove saved value
         </label>
@@ -81,13 +81,13 @@ priv struct SettingsPanel {
 priv fn settings_panel(move panel: SettingsPanel, move fields: str) -> str {
     let SettingsPanel { id, title, description } = move panel
     """
-    <section class="panel" id="${id}" aria-labelledby="${id}-title">
+    <section class="section" id="${id}" aria-labelledby="${id}-title">
       <h2 id="${id}-title">${title}</h2>
       <p class="hint">${description}</p>
-      <form class="settings-form" method="post" action="/settings">
+      <form method="post" action="/settings">
         <input type="hidden" name="section" value="${id}">
         <div class="fields">${fields}</div>
-        <button class="button" type="submit">Save ${title}</button>
+        <div class="actions"><button class="button" type="submit">Save ${title}</button></div>
       </form>
     </section>
     """
@@ -96,36 +96,45 @@ priv fn settings_panel(move panel: SettingsPanel, move fields: str) -> str {
 priv fn settings_status(phase: SettingsPhase) -> str {
     match phase {
         .Idle => "",
-        .Saved => "<p class=\"toast\" role=\"status\">Settings saved.</p>",
-        .Imported => "<p class=\"toast\" role=\"status\">Settings imported. Review converter compatibility below.</p>",
+        .Saved => "<p class=\"say\" role=\"status\">Settings saved.</p>",
+        .Imported => "<p class=\"say\" role=\"status\">Settings imported. Review converter compatibility below.</p>",
         .Invalid(error) => {
             if error.field != "" { return "" }
-            "<p class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(error.message)}</p>"
+            "<div class=\"shout rev\" role=\"alert\" tabindex=\"-1\" autofocus><p>${html_escape(error.message)}</p></div>"
         },
     }
 }
 
 priv fn settings_transfer(phase: SettingsPhase) -> str {
     """
-    <section class="panel" id="backup" aria-labelledby="backup-title">
+    <section class="section" id="backup" aria-labelledby="backup-title">
       <h2 id="backup-title">Import and export</h2>
       <p class="hint">Importing replaces all settings. A backup includes credentials, so store the downloaded file securely.</p>
-      <form class="settings-form" method="post" action="/settings" enctype="multipart/form-data">
+      <form method="post" action="/settings" enctype="multipart/form-data">
         <div class="fields">
-          <div>
+          <div class="wide">
             <label class="field" for="${SETTINGS_FILE_FIELD}">Settings JSON</label>
             <input id="${SETTINGS_FILE_FIELD}" name="file" type="file" accept=".json,application/json" required${field_attributes(phase, SETTINGS_FILE_FIELD, true)}>
             <p class="hint" id="${SETTINGS_FILE_FIELD}-hint">Choose a legacy or Inkpipe JSON backup up to 60 KiB.</p>
             ${field_error(phase, SETTINGS_FILE_FIELD)}
           </div>
         </div>
-        <div class="form-actions">
+        <div class="actions">
           <button class="button" type="submit">Import settings</button>
-          <a class="button close" href="/api/settings/export">Download backup</a>
+          <a class="button line" href="/api/settings/export">Download backup</a>
         </div>
       </form>
     </section>
     """
+}
+
+/// An entry of the section index, marked only when something is missing.
+priv fn index_entry(id: str, title: str, mark: str = "") -> str {
+    "<a href=\"#${id}\">${title}<span>${mark}</span></a>"
+}
+
+priv fn lacking(value: str, mark: str) -> str {
+    if value == "" { mark.clone() } else { "" }
 }
 
 priv fn settings_view(config: inkpipe.domain.AppConfig, phase: SettingsPhase) -> str {
@@ -155,27 +164,34 @@ priv fn settings_view(config: inkpipe.domain.AppConfig, phase: SettingsPhase) ->
     let telegram = settings_panel(SettingsPanel { id: "telegram", title: "Telegram", description: "Choose which bot and chat receive notifications." },
         "${secret_field("telegram-token", "Bot token", config.telegram.bot_token != "", phase)}
          ${text_field("telegram-chat", "Chat ID", config.telegram.chat_id, phase)}")
+    let converter = if inkpipe.settings.compatibility(config.kcc).supported { "" } else { "Check" }
+    let entries: Vec<str> = [
+        index_entry("general", "General"),
+        index_entry("kcc", "Converter", converter),
+        index_entry("prowlarr", "Prowlarr", lacking(config.prowlarr.api_key, "No key")),
+        index_entry("alldebrid", "AllDebrid", lacking(config.alldebrid.api_key, "No key")),
+        index_entry("copyparty", "Copyparty", lacking(config.copyparty.url, "Not set")),
+        index_entry("komga", "Komga", lacking(config.komga.api_key, "No key")),
+        index_entry("annas-archive", "Anna’s Archive", lacking(config.annas_archive.api_key, "No key")),
+        index_entry("telegram", "Telegram", lacking(config.telegram.bot_token, "Not set")),
+        index_entry("backup", "Import and export"),
+    ]
+    let index = std.text.join(entries, "")
     document(.Settings, "Settings", """
-    <nav class="settings-nav" aria-label="Settings sections">
-      <a href="#general">General</a>
-      <a href="#kcc">Converter</a>
-      <a href="#prowlarr">Prowlarr</a>
-      <a href="#alldebrid">AllDebrid</a>
-      <a href="#copyparty">Copyparty</a>
-      <a href="#komga">Komga</a>
-      <a href="#annas-archive">Anna’s Archive</a>
-      <a href="#telegram">Telegram</a>
-      <a href="#backup">Import and export</a>
-    </nav>
-    ${general}
-    ${kcc}
-    ${prowlarr}
-    ${alldebrid}
-    ${copyparty}
-    ${komga}
-    ${annas}
-    ${telegram}
-    ${settings_transfer(phase)}
+    <div class="set">
+      <nav aria-label="Settings sections">${index}</nav>
+      <div>
+        ${general}
+        ${kcc}
+        ${prowlarr}
+        ${alldebrid}
+        ${copyparty}
+        ${komga}
+        ${annas}
+        ${telegram}
+        ${settings_transfer(phase)}
+      </div>
+    </div>
     """, settings_status(phase))
 }
 
