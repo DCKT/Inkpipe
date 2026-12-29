@@ -1,0 +1,28 @@
+namespace inkpipe.server
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LogContext {
+    pub subsystem: str,
+    @std.Json(omit_empty: true)
+    pub job_id: Option<inkpipe.domain.JobId> = .None,
+}
+
+@derive(std.Json)
+struct RequestLog {
+    route: str,
+    status: u16,
+    elapsed_ms: u64,
+}
+
+@derive(std.Json)
+struct LogEntry<T> {
+    context: LogContext,
+    event: T,
+}
+
+/// Emits one JSON line on stderr so startup consumers can read the port from stdout.
+pub fn log<T: std.Json>(move context: LogContext, move event: T) needs { std.sys.Stdio } {
+    let line = std.json.encode(LogEntry<T> { context, event })
+    std.sys.Stdio.eprintln(line)
+}

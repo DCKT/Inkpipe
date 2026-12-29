@@ -1,6 +1,32 @@
 namespace inkpipe.server
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let name = inkpipe.domain.name()
-    std.sys.Stdio.write_out("$name server\n")?
+pub fn parse_port(raw: str) -> u16 fails { std.sys.IoError } {
+    let bad = "PORT must be an integer from 0 to 65535"
+    let port = try { std.text.parse_u64(raw)? } catch {
+        _ => fail std.sys.io(.Invalid, bad),
+    }
+    if port > 65_535 { fail std.sys.io(.Invalid, bad) }
+    port.to_u16()
+}
+
+/// Runs the loopback HTTP listener with the caller's composed application.
+pub fn serve(port: u16) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let bound = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.write_out("${bound}\n")?
+    http.serve_on(listener, http.ServeOptions {
+        max_conns: 64,
+        config: http.Config { max_body: 65_536, idle_ms: 15_000, read_progress_ms: 5_000 },
+    }, { _ => http.TickAction.Continue })?
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
+    let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
+    provide { EmptyApi, StaticBrowser(root), Site(root, false) } {
+        serve(port)?
+    }
 }

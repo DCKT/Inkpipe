@@ -13,7 +13,7 @@ pub struct AlldebridConfig {
     pub api_key: str = "",
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub enum KccFormat {
     Auto,
     @std.Json(rename: "MOBI")
@@ -28,7 +28,7 @@ pub enum KccFormat {
     Pdf,
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub enum KccMode {
     @std.Json(rename: "0")
     Zero,
@@ -38,7 +38,7 @@ pub enum KccMode {
     Two,
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub enum LegacyKccEngine {
     @std.Json(rename: "kcc")
     Container,
