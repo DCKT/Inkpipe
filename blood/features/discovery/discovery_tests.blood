@@ -266,6 +266,17 @@ priv fn guids(picked: Vec<inkpipe.domain.ProwlarrResult>) -> str {
     out
 }
 
+test "the key is redacted from indexer and category names" {
+    let item = release("a")
+    item.indexer = "index ${KEY}"
+    item.categories.push("Comics ${KEY}")
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(move item)
+    let shown = presented(move items, KEY)
+    assert shown[0].indexer == "index …"
+    assert shown[0].categories.len() == 1 && shown[0].categories[0] == "Comics …"
+}
+
 test "pages drop repeated identities and redact the key, and selections follow list order" {
     let items = Vec<inkpipe.domain.ProwlarrResult>.new()
     for guid in ["a", "b", "a", "c d&e"] { items.push(release(guid)) }

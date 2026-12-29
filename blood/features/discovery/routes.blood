@@ -152,6 +152,9 @@ pub fn presented(move items: Vec<inkpipe.domain.ProwlarrResult>, api_key: str) -
             item.guid = item.guid.replace(api_key, "…")
             item.title = item.title.replace(api_key, "…")
             item.indexer = item.indexer.replace(api_key, "…")
+            let categories = Vec<str>.new()
+            for name in item.categories.view_of() { categories.push(name.replace(api_key, "…")) }
+            item.categories = move categories
             if item.magnet_url is .Some(link) && link.contains(api_key) { item.magnet_url = .None }
         }
         out.push(move item)

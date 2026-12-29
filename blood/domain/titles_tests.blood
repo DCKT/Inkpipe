@@ -45,3 +45,12 @@ test "a megabyte of unclosed brackets is handled once" {
     let title = std.text.repeat("[(", 500_000)
     assert clean_title(title).len() == title.len()
 }
+
+test "a score of exactly the threshold matches and one above it does not" {
+    // Four shared trigrams of ten.
+    assert trigram_score("abcdef", "abcd") == MATCH_THRESHOLD
+    let series = Vec<SeriesName>.new()
+    series.push(SeriesName { id: "s", name: "abcd", title: "", books_count: 1 })
+    assert find_best_match("abcdef", series.view_of()) is .Some(_)
+    assert find_best_match("abcdef", series.view_of(), 0.400001) is .None
+}

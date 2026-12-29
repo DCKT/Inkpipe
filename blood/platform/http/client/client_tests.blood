@@ -161,8 +161,50 @@ test "a header value never reaches the arguments or environment of the child" {
             let split = std.text.find_byte_in(seen, 0, seen.len(), 0)
             assert seen[0..split].contains(secret)
             let processes = seen[split..seen.len()]
-            assert processes.contains("--max-filesize") && processes.contains("--config")
+            assert processes.contains("curl -q --silent --globoff") && processes.contains("--max-filesize") && processes.contains("--config")
             assert !processes.contains(secret)
+        }
+    }
+}
+
+/// `cat` stands in for curl and returns what it was given, with no limit of its own.
+priv fn echoed(length: u64, max_body: u64) -> Result<u64, HttpError>
+    needs { std.sys.Process, std.sys.Clock, std.test.Asserts } {
+    let cmd = std.sys.command("/bin/cat")
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    } catch { std.sys.IoError { .. } => { assert false; return .Ok(0) } }
+    let found = try {
+        .Ok(exchange(mut child, std.text.repeat("x", length), HttpOptions { max_body })?.len())
+    } catch { error => .Err(error) }
+    child.abort()
+    found
+}
+
+test "the reply limit holds without curl enforcing one" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        // The limit covers the body and the three digits of the status after it.
+        assert echoed(35, 32) is .Ok(35)
+        assert echoed(36, 32) is .Err(.BodyTooLarge)
+        assert echoed(40_000, 32) is .Err(.BodyTooLarge)
+    }
+}
+
+test "braces and brackets reach the server as written" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork {
+                try {
+                    answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+                } catch { _ => { assert false; "" } }
+            }
+            // Without --globoff curl would expand this into several requests.
+            let reply = replied("http://127.0.0.1:${port}/a{b,c}[1-2]", "X-Api-Key", "k")
+            assert reply.map({ move answer => answer.status }) == .Some(200)
+            assert std.tasks.Task.join_ok(move server).starts_with("GET /a{b,c}[1-2] HTTP/1.1")
         }
     }
 }
