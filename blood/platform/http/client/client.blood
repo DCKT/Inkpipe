@@ -156,6 +156,8 @@ pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) ->
     }
     cmd.args.push("--config")
     cmd.args.push("-")
+    // Also bounds the wait for the exit status.
+    cmd.timeout_ns = (options.timeout_ms + 1000) * 1_000_000
     let child = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions {
             stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
