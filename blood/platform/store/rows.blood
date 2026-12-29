@@ -1,0 +1,60 @@
+namespace inkpipe.store
+
+@derive(Copy, Show)
+pub enum RowFailure {
+    UnexpectedType(i32)
+    NonFiniteNumber
+    MissingRow
+    MultipleRows
+}
+
+priv fn text(stmt: inkpipe.db.Statement, column: i32) -> str needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let .Text(value) = stmt.column(column)? else { fail RowFailure.UnexpectedType(column) }
+    value
+}
+
+priv fn optional_text(stmt: inkpipe.db.Statement, column: i32) -> Option<str> needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    match stmt.column(column)? {
+        .Null => .None,
+        .Text(value) => .Some(value),
+        _ => fail RowFailure.UnexpectedType(column),
+    }
+}
+
+priv fn integer(stmt: inkpipe.db.Statement, column: i32) -> i64 needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let .Integer(value) = stmt.column(column)? else { fail RowFailure.UnexpectedType(column) }
+    value
+}
+
+priv fn bind_optional_text(value: Option<str>) -> inkpipe.db.Value {
+    match value {
+        .Some(text) => .Text(text.clone()),
+        .None => .Null,
+    }
+}
+
+priv fn bind_bool(value: bool) -> inkpipe.db.Value {
+    .Integer(if value { 1 } else { 0 })
+}
+
+priv fn number(stmt: inkpipe.db.Statement, column: i32) -> f64 needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    match stmt.column(column)? {
+        .Integer(value) => value.to_f64(),
+        .Real(value) if std.f64.is_finite(value) => value,
+        _ => fail RowFailure.UnexpectedType(column),
+    }
+}
+
+priv fn count_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value] = []) -> i64
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    db.with_statement(sql, values) { stmt =>
+        let count = 0i64
+        while stmt.step()? == .Row { count += 1 }
+        count
+    }?
+}
+
+priv fn bind_number(value: f64) -> inkpipe.db.Value fails { RowFailure } {
+    if !std.f64.is_finite(value) { fail RowFailure.NonFiniteNumber }
+    .Real(value)
+}

@@ -1,0 +1,177 @@
+namespace inkpipe.store
+
+test "writes and reloads all legacy settings sections with a consistent snapshot" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = temp.join("inkpipe.db")?
+        let db = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move db)
+        let needs_migration = try { prepare_current(mut db)?; false } catch {
+            MigrationFailure.MigrationRequired => true
+            _ => ?
+        }
+        assert needs_migration
+        migrate(mut db)?
+        let fresh = load_config(mut db)?
+        assert fresh.kcc.profile == "kobo-libra-colour" && fresh.kcc.engine is .Rust
+        let config = std.json.decode<inkpipe.domain.AppConfig>(r#"{
+          "prowlarr":{"url":"https://index.invalid","apiKey":"test-1"},
+          "alldebrid":{"apiKey":"test-2"},
+          "kcc":{"dockerImage":"synthetic","profile":"KoBO","format":"EPUB","mangaStyle":true,
+            "webtoon":true,"twoPanel":true,"upscale":false,"stretch":true,"hq":true,"gamma":1.25,
+            "cropping":"2","croppingPower":0.8,"forceColor":false,"forcePng":true,"noAutoContrast":true,
+            "blackBorders":true,"whiteBorders":true,"splitter":"2","noProcessing":true,
+            "eraseRainbow":false,"coverFill":true,"batchSplit":"1","targetSize":24.5,"customWidth":1000,
+            "customHeight":1200,"noKepub":true,"engine":"kcc","rustBinaryPath":"test/kcc"},
+          "copyparty":{"url":"https://copy.invalid","uploadPath":"/Manga","password":"test-3"},
+          "komga":{"url":"https://komga.invalid","apiKey":"test-4","defaultLibraryId":"library"},
+          "annasArchive":{"apiKey":"test-5","baseUrl":"https://archive.invalid"},
+          "telegram":{"botToken":"test-6","chatId":"chat"},
+          "general":{"publicUrl":"https://inkpipe.invalid"}
+        }"#)?
+        db.execute("DELETE FROM telegram_config WHERE id = 1")?
+        save_config(mut db, config)?
+        let second = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move second)
+        prepare_current(mut second)?
+        let loaded = load_config(mut second)?
+        assert std.json.encode(loaded) == std.json.encode(config)
+        assert scalar(mut second, "SELECT count(*) FROM kcc_config WHERE profile = 'KoBO' AND engine = 'kcc' AND typeof(manga_style) = 'integer'")? == 1
+
+        let next = update_config(mut second) { config =>
+            config.general.public_url = "https://new.invalid"
+        }?
+        assert next.general.public_url == "https://new.invalid"
+        assert next.kcc.profile == "KoBO" && next.prowlarr.api_key == "test-1"
+
+        db.execute("CREATE TRIGGER refuse_general BEFORE UPDATE ON general_config BEGIN SELECT RAISE(ABORT, 'fixture'); END")?
+        let failed = try {
+            save_config(mut db, fresh)?
+            false
+        } catch { inkpipe.db.SqliteFailure { code } => code == 19, _ => ? }
+        assert failed
+        assert std.json.encode(load_config(mut second)?) == std.json.encode(next)
+    }
+}
+
+test "an unrelated settings edit preserves the full precision of legacy KCC values" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let db = inkpipe.db.Connection.open(temp.join("inkpipe.db")?)?
+        defer inkpipe.db.Connection.close(move db)
+        migrate(mut db)?
+        let gamma = 1.2345678901234567
+        let cropping_power = 0.9876543210987654
+        let target_size = 24.567890123456789
+        let custom_width = 1000.1234567890123
+        let custom_height = 1200.9876543210987
+        db.execute(
+            "UPDATE kcc_config SET gamma = ?1, cropping_power = ?2, target_size = ?3,
+             custom_width = ?4, custom_height = ?5 WHERE id = 1",
+            [.Real(gamma), .Real(cropping_power), .Real(target_size), .Real(custom_width), .Real(custom_height)],
+        )?
+
+        let edited = update_config(mut db) { config =>
+            config.general.public_url = "https://new.invalid"
+        }?
+        assert edited.general.public_url == "https://new.invalid"
+        assert edited.kcc.gamma == gamma
+        assert edited.kcc.cropping_power == cropping_power
+        assert edited.kcc.target_size == target_size
+        assert edited.kcc.custom_width == custom_width
+        assert edited.kcc.custom_height == custom_height
+        let preserved = count_rows(mut db,
+            "SELECT id FROM kcc_config WHERE id = 1 AND gamma = ?1 AND cropping_power = ?2
+             AND target_size = ?3 AND custom_width = ?4 AND custom_height = ?5",
+            [.Real(gamma), .Real(cropping_power), .Real(target_size), .Real(custom_width), .Real(custom_height)],
+        )?
+        assert preserved == 1
+    }
+}
+
+test "job operations preserve legacy stages, nullability and counters" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let db = inkpipe.db.Connection.open(temp.join("inkpipe.db")?)?
+        defer inkpipe.db.Connection.close(move db)
+        migrate(mut db)?
+        let title = "The reader's guide"
+        let first = create_job(mut db, title, 123)?
+        assert first.id.value == 1 && first.stage == .Uploading && first.progress == 0.0
+        let second = create_job(mut db, "Second", 456)?
+        let changed = update_job(mut db, first.id, JobUpdate { progress: .Some(32.5), error: .Some(.Some("transient")) })?
+        let .Some(changed_job) = changed else { assert false; return }
+        assert changed_job.progress == 32.5 && changed_job.error == .Some("transient")
+        let updated = update_job(mut db, first.id, JobUpdate { stage: .Some(.Done), error: .Some(.None) })?
+        let .Some(done) = updated else { assert false; return }
+        assert done.stage == .Done && done.error is .None && done.title == title
+        let jobs = list_jobs(mut db)?
+        assert jobs.len() == 2 && jobs[0].id == second.id
+        assert scalar(mut db, "SELECT count(*) FROM jobs WHERE stage = 'DONE' AND error IS NULL AND progress = 32.5 AND started_at = 123")? == 1
+
+        let interrupted = fail_active_jobs(mut db, "interrupted")?
+        assert interrupted.len() == 1 && interrupted[0].stage == .Failed
+        assert delete_completed_jobs(mut db)? == 2
+        assert get_job(mut db, first.id)? is .None
+        let next = create_job(mut db, "Next", 789)?
+        assert next.id.value == 3 && delete_active_jobs(mut db)? == 1
+    }
+}
+
+test "watches and alerts round-trip legacy JSON and isolate scoped IDs and GUIDs" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let db = inkpipe.db.Connection.open(temp.join("inkpipe.db")?)?
+        defer inkpipe.db.Connection.close(move db)
+        migrate(mut db)?
+        let filters = std.json.decode<Vec<FilterGroup>>(r#"[{"mode":"OR","substrings":["é","cbz"]}]"#)?
+        let first = create_watch(mut db, WatchFields {
+            name: "Books", enabled: true, query: "manga", interval_seconds: 300.5,
+            filter_groups: filters.clone(), subfolder: .Some("Manga"),
+        })?
+        let second = create_watch(mut db, WatchFields {
+            name: "Comics", enabled: false, query: "comics", interval_seconds: 600.0,
+            filter_groups: Vec<FilterGroup>.new(),
+        })?
+        assert list_enabled_watches(mut db)?.len() == 1
+        let update = update_watch(mut db, first.id, WatchUpdate { subfolder: .Some(.None) })?
+        let .Some(updated) = update else { assert false; return }
+        assert updated.fields.subfolder is .None
+        assert std.json.encode(updated.fields.filter_groups) == std.json.encode(filters)
+        assert updated.fields.interval_seconds == 300.5
+
+        let one = insert_alert(mut db, AlertFields {
+            watch_id: first.id, guid: "same-guid", title: "First result", matched_at: 234,
+            download_url: .Some("https://index.invalid/dl"), size: 12.5, seeders: 2.0,
+        })?
+        let duplicate = insert_alert(mut db, AlertFields {
+            watch_id: first.id, guid: "same-guid", title: "Duplicate", matched_at: 567,
+        })?
+        let two = insert_alert(mut db, AlertFields {
+            watch_id: second.id, guid: "same-guid", title: "Second result", matched_at: 345,
+        })?
+        assert one.inserted && two.inserted && !duplicate.inserted
+        assert duplicate.id == one.id && two.id.value == one.id.value + 1
+        assert has_alert_for_guid(mut db, first.id, "same-guid")?
+        assert get_alert(mut db, second.id, one.id)? is .None
+        assert !acknowledge_alert(mut db, second.id, one.id)?
+        assert unread_count(mut db)? == 2
+        let with_unread = list_watches(mut db)?
+        assert with_unread.len() == 2 && with_unread[0].unread_count == 1
+        let alerts = list_alerts(mut db, first.id)?
+        assert alerts.len() == 1 && alerts[0].fields.title == "First result"
+        assert alerts[0].fields.download_url == .Some("https://index.invalid/dl")
+        assert alerts[0].fields.size == 12.5 && alerts[0].fields.matched_at == 234
+        assert acknowledge_alert(mut db, first.id, one.id)?
+        assert acknowledge_all_alerts(mut db, second.id)? == 1
+        assert unread_count(mut db)? == 0
+        assert delete_watch(mut db, first.id)?
+        assert list_alerts(mut db, first.id)?.len() == 0
+        assert list_alerts(mut db, second.id)?.len() == 1
+        assert get_watch(mut db, first.id)? is .None
+    }
+}

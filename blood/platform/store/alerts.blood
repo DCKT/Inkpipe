@@ -1,0 +1,117 @@
+namespace inkpipe.store
+
+pub struct AlertFields {
+    pub watch_id: inkpipe.domain.WatchId,
+    pub guid: str,
+    pub title: str,
+    pub magnet_url: Option<str> = .None,
+    pub download_url: Option<str> = .None,
+    pub size: f64 = 0.0,
+    pub seeders: f64 = 0.0,
+    pub indexer: str = "",
+    pub matched_at: i64,
+    pub acknowledged: bool = false,
+}
+
+pub struct Alert {
+    pub id: inkpipe.domain.AlertId,
+    pub fields: AlertFields,
+}
+
+@derive(Copy)
+pub struct AlertInsertion {
+    pub id: inkpipe.domain.AlertId,
+    pub inserted: bool,
+}
+
+priv const ALERT_COLUMNS: str = "id, watch_id, guid, title, magnet_url, download_url, size, seeders, indexer, matched_at, acknowledged"
+
+/// Checks and inserts under one write lock so only the process that inserts the
+/// row should dispatch a notification. A duplicate keeps the original row.
+pub fn insert_alert(mut db: inkpipe.db.Connection, fields: AlertFields) -> AlertInsertion
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.transaction(.Immediate) { tx =>
+        let existing = alert_id(mut tx, "SELECT id FROM watch_alerts WHERE watch_id = ?1 AND guid = ?2",
+            [.Integer(fields.watch_id.value), .Text(fields.guid.clone())])?
+        if existing is .Some(id) { return AlertInsertion { id, inserted: false } }
+        let created = alert_id(mut tx, "INSERT INTO watch_alerts
+            (watch_id, guid, title, magnet_url, download_url, size, seeders, indexer, matched_at, acknowledged)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+            [.Integer(fields.watch_id.value), .Text(fields.guid.clone()), .Text(fields.title.clone()),
+             bind_optional_text(fields.magnet_url), bind_optional_text(fields.download_url), bind_number(fields.size)?,
+             bind_number(fields.seeders)?, .Text(fields.indexer.clone()), .Integer(fields.matched_at), bind_bool(fields.acknowledged)])?
+        let .Some(id) = created else { fail RowFailure.MissingRow }
+        AlertInsertion { id, inserted: true }
+    }?
+}
+
+pub fn has_alert_for_guid(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId, guid: str) -> bool
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    alert_id(mut db, "SELECT id FROM watch_alerts WHERE watch_id = ?1 AND guid = ?2",
+        [.Integer(watch_id.value), .Text(guid.clone())])? is .Some(_)
+}
+
+pub fn list_alerts(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId) -> Vec<Alert>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement("SELECT $ALERT_COLUMNS FROM watch_alerts WHERE watch_id = ?1 ORDER BY matched_at DESC, id DESC",
+        [.Integer(watch_id.value)]) { stmt =>
+        let rows = Vec<Alert>.new()
+        while stmt.step()? == .Row { rows.push(decode_alert(stmt)?) }
+        rows
+    }?
+}
+
+pub fn get_alert(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId, id: inkpipe.domain.AlertId) -> Option<Alert>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement("SELECT $ALERT_COLUMNS FROM watch_alerts WHERE watch_id = ?1 AND id = ?2",
+        [.Integer(watch_id.value), .Integer(id.value)]) { stmt =>
+        if stmt.step()? == .Done { return .None }
+        let row = decode_alert(stmt)?
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        .Some(row)
+    }?
+}
+
+pub fn acknowledge_alert(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId, id: inkpipe.domain.AlertId) -> bool
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    count_rows(mut db, "UPDATE watch_alerts SET acknowledged = 1 WHERE watch_id = ?1 AND id = ?2 RETURNING id",
+        [.Integer(watch_id.value), .Integer(id.value)])? == 1
+}
+
+pub fn acknowledge_all_alerts(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId) -> i64
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    count_rows(mut db, "UPDATE watch_alerts SET acknowledged = 1 WHERE watch_id = ?1 AND acknowledged = 0 RETURNING id",
+        [.Integer(watch_id.value)])?
+}
+
+pub fn unread_count(mut db: inkpipe.db.Connection) -> i64
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement("SELECT count(*) FROM watch_alerts WHERE acknowledged = 0", []) { stmt =>
+        if stmt.step()? != .Row { fail RowFailure.MissingRow }
+        integer(stmt, 0)?
+    }?
+}
+
+priv fn alert_id(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> Option<inkpipe.domain.AlertId>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.with_statement(sql, values) { stmt =>
+        if stmt.step()? == .Done { return .None }
+        let id = inkpipe.domain.AlertId { value: integer(stmt, 0)? }
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        .Some(id)
+    }?
+}
+
+priv fn decode_alert(stmt: inkpipe.db.Statement) -> Alert
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    Alert {
+        id: inkpipe.domain.AlertId { value: integer(stmt, 0)? },
+        fields: AlertFields {
+            watch_id: inkpipe.domain.WatchId { value: integer(stmt, 1)? },
+            guid: text(stmt, 2)?, title: text(stmt, 3)?,
+            magnet_url: optional_text(stmt, 4)?, download_url: optional_text(stmt, 5)?,
+            size: number(stmt, 6)?, seeders: number(stmt, 7)?, indexer: text(stmt, 8)?,
+            matched_at: integer(stmt, 9)?, acknowledged: integer(stmt, 10)? != 0,
+        },
+    }
+}

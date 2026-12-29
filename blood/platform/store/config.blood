@@ -1,0 +1,234 @@
+namespace inkpipe.store
+
+/// Reads every settings section from one SQLite snapshot.
+pub fn load_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.AppConfig
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    db.transaction(.Deferred) { tx => read_config(mut tx)? }?
+}
+
+/// Saves every section in a single transaction.
+pub fn save_config(mut db: inkpipe.db.Connection, config: inkpipe.domain.AppConfig)
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.transaction(.Immediate) { tx => write_config(mut tx, config)? }?
+}
+
+/// Applies a settings edit under the same lock as its read, preserving concurrent edits to other sections.
+pub fn update_config(mut db: inkpipe.db.Connection, edit: (mut inkpipe.domain.AppConfig) -> () fails E) -> inkpipe.domain.AppConfig
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad, E } {
+    db.transaction(.Immediate) { tx =>
+        let config = read_config(mut tx)?
+        edit(mut config)?
+        write_config(mut tx, config)?
+        config
+    }?
+}
+
+priv fn read_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.AppConfig
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    inkpipe.domain.AppConfig {
+        prowlarr: read_section(mut db,
+            "SELECT json_object('url', url, 'apiKey', api_key) FROM prowlarr_config WHERE id = 1",
+            move inkpipe.domain.ProwlarrConfig {},
+        )?,
+        alldebrid: read_section(mut db,
+            "SELECT json_object('apiKey', api_key) FROM alldebrid_config WHERE id = 1",
+            move inkpipe.domain.AlldebridConfig {},
+        )?,
+        kcc: read_kcc_config(mut db)?,
+        copyparty: read_section(mut db,
+            "SELECT json_object('url', url, 'uploadPath', upload_path, 'password', password) FROM copyparty_config WHERE id = 1",
+            move inkpipe.domain.CopypartyConfig {},
+        )?,
+        komga: read_section(mut db,
+            "SELECT json_object('url', url, 'apiKey', api_key, 'defaultLibraryId', default_library_id) FROM komga_config WHERE id = 1",
+            move inkpipe.domain.KomgaConfig {},
+        )?,
+        annas_archive: read_section(mut db,
+            "SELECT json_object('apiKey', api_key, 'baseUrl', base_url) FROM annas_archive_config WHERE id = 1",
+            move inkpipe.domain.AnnasArchiveConfig {},
+        )?,
+        telegram: read_section(mut db,
+            "SELECT json_object('botToken', bot_token, 'chatId', chat_id) FROM telegram_config WHERE id = 1",
+            move inkpipe.domain.TelegramConfig {},
+        )?,
+        general: read_section(mut db,
+            "SELECT json_object('publicUrl', public_url) FROM general_config WHERE id = 1",
+            move inkpipe.domain.GeneralConfig {},
+        )?,
+    }
+}
+
+priv fn read_kcc_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.KccConfig
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    // SQLite's JSON serializer rounds reals. Read numeric values from their native columns.
+    db.with_statement(
+        "SELECT json_object(
+                'dockerImage', docker_image,
+                'profile', profile,
+                'format', format,
+                'mangaStyle', json(CASE WHEN manga_style <> 0 THEN 'true' ELSE 'false' END),
+                'webtoon', json(CASE WHEN webtoon <> 0 THEN 'true' ELSE 'false' END),
+                'twoPanel', json(CASE WHEN two_panel <> 0 THEN 'true' ELSE 'false' END),
+                'upscale', json(CASE WHEN upscale <> 0 THEN 'true' ELSE 'false' END),
+                'stretch', json(CASE WHEN stretch <> 0 THEN 'true' ELSE 'false' END),
+                'hq', json(CASE WHEN hq <> 0 THEN 'true' ELSE 'false' END),
+                'cropping', cropping,
+                'forceColor', json(CASE WHEN force_color <> 0 THEN 'true' ELSE 'false' END),
+                'forcePng', json(CASE WHEN force_png <> 0 THEN 'true' ELSE 'false' END),
+                'noAutoContrast', json(CASE WHEN no_auto_contrast <> 0 THEN 'true' ELSE 'false' END),
+                'blackBorders', json(CASE WHEN black_borders <> 0 THEN 'true' ELSE 'false' END),
+                'whiteBorders', json(CASE WHEN white_borders <> 0 THEN 'true' ELSE 'false' END),
+                'splitter', splitter,
+                'noProcessing', json(CASE WHEN no_processing <> 0 THEN 'true' ELSE 'false' END),
+                'eraseRainbow', json(CASE WHEN erase_rainbow <> 0 THEN 'true' ELSE 'false' END),
+                'coverFill', json(CASE WHEN cover_fill <> 0 THEN 'true' ELSE 'false' END),
+                'batchSplit', batch_split,
+                'noKepub', json(CASE WHEN no_kepub <> 0 THEN 'true' ELSE 'false' END),
+                'engine', engine,
+                'rustBinaryPath', rust_binary_path
+            ), gamma, cropping_power, target_size, custom_width, custom_height FROM kcc_config WHERE id = 1",
+        [],
+    ) { stmt =>
+        if stmt.step()? == .Done { return inkpipe.domain.KccConfig {} }
+        let config = std.json.decode<inkpipe.domain.KccConfig>(text(stmt, 0)?)?
+        config.gamma = number(stmt, 1)?
+        config.cropping_power = number(stmt, 2)?
+        config.target_size = number(stmt, 3)?
+        config.custom_width = number(stmt, 4)?
+        config.custom_height = number(stmt, 5)?
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        config
+    }?
+}
+
+priv fn read_section<T: std.Json>(mut db: inkpipe.db.Connection, sql: str, move defaults: T) -> T
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    let row: Option<str> = db.with_statement(sql, []) { stmt =>
+        if stmt.step()? == .Done { return .None }
+        let document = text(stmt, 0)?
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        .Some(document)
+    }?
+    if row is .Some(document) { return std.json.decode<T>(document)? }
+    defaults
+}
+
+priv fn write_config(mut db: inkpipe.db.Connection, config: inkpipe.domain.AppConfig)
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.execute(
+        "INSERT INTO prowlarr_config (id, url, api_key)
+         VALUES (1, json_extract(?1, '$$.url'), json_extract(?1, '$$.apiKey'))
+         ON CONFLICT(id) DO UPDATE SET url = excluded.url, api_key = excluded.api_key",
+        [.Text(std.json.encode(config.prowlarr))],
+    )?
+    db.execute(
+        "INSERT INTO alldebrid_config (id, api_key)
+         VALUES (1, json_extract(?1, '$$.apiKey'))
+         ON CONFLICT(id) DO UPDATE SET api_key = excluded.api_key",
+        [.Text(std.json.encode(config.alldebrid))],
+    )?
+    db.execute(
+        "INSERT INTO kcc_config (
+            id, docker_image, profile, format, manga_style, webtoon, two_panel, upscale,
+            stretch, hq, gamma, cropping, cropping_power, force_color, force_png,
+            no_auto_contrast, black_borders, white_borders, splitter, no_processing,
+            erase_rainbow, cover_fill, batch_split, target_size, custom_width, custom_height,
+            no_kepub, engine, rust_binary_path
+        ) VALUES (1,
+            json_extract(?6, '$$.dockerImage'),
+            json_extract(?6, '$$.profile'),
+            json_extract(?6, '$$.format'),
+            json_extract(?6, '$$.mangaStyle'),
+            json_extract(?6, '$$.webtoon'),
+            json_extract(?6, '$$.twoPanel'),
+            json_extract(?6, '$$.upscale'),
+            json_extract(?6, '$$.stretch'),
+            json_extract(?6, '$$.hq'),
+            ?1,
+            json_extract(?6, '$$.cropping'),
+            ?2,
+            json_extract(?6, '$$.forceColor'),
+            json_extract(?6, '$$.forcePng'),
+            json_extract(?6, '$$.noAutoContrast'),
+            json_extract(?6, '$$.blackBorders'),
+            json_extract(?6, '$$.whiteBorders'),
+            json_extract(?6, '$$.splitter'),
+            json_extract(?6, '$$.noProcessing'),
+            json_extract(?6, '$$.eraseRainbow'),
+            json_extract(?6, '$$.coverFill'),
+            json_extract(?6, '$$.batchSplit'),
+            ?3,
+            ?4,
+            ?5,
+            json_extract(?6, '$$.noKepub'),
+            json_extract(?6, '$$.engine'),
+            json_extract(?6, '$$.rustBinaryPath')
+        ) ON CONFLICT(id) DO UPDATE SET
+            docker_image = excluded.docker_image,
+            profile = excluded.profile,
+            format = excluded.format,
+            manga_style = excluded.manga_style,
+            webtoon = excluded.webtoon,
+            two_panel = excluded.two_panel,
+            upscale = excluded.upscale,
+            stretch = excluded.stretch,
+            hq = excluded.hq,
+            gamma = excluded.gamma,
+            cropping = excluded.cropping,
+            cropping_power = excluded.cropping_power,
+            force_color = excluded.force_color,
+            force_png = excluded.force_png,
+            no_auto_contrast = excluded.no_auto_contrast,
+            black_borders = excluded.black_borders,
+            white_borders = excluded.white_borders,
+            splitter = excluded.splitter,
+            no_processing = excluded.no_processing,
+            erase_rainbow = excluded.erase_rainbow,
+            cover_fill = excluded.cover_fill,
+            batch_split = excluded.batch_split,
+            target_size = excluded.target_size,
+            custom_width = excluded.custom_width,
+            custom_height = excluded.custom_height,
+            no_kepub = excluded.no_kepub,
+            engine = excluded.engine,
+            rust_binary_path = excluded.rust_binary_path",
+        [
+            bind_number(config.kcc.gamma)?,
+            bind_number(config.kcc.cropping_power)?,
+            bind_number(config.kcc.target_size)?,
+            bind_number(config.kcc.custom_width)?,
+            bind_number(config.kcc.custom_height)?,
+            .Text(std.json.encode(config.kcc)),
+        ],
+    )?
+    db.execute(
+        "INSERT INTO copyparty_config (id, url, upload_path, password)
+         VALUES (1, json_extract(?1, '$$.url'), json_extract(?1, '$$.uploadPath'), json_extract(?1, '$$.password'))
+         ON CONFLICT(id) DO UPDATE SET url = excluded.url, upload_path = excluded.upload_path, password = excluded.password",
+        [.Text(std.json.encode(config.copyparty))],
+    )?
+    db.execute(
+        "INSERT INTO komga_config (id, url, api_key, default_library_id)
+         VALUES (1, json_extract(?1, '$$.url'), json_extract(?1, '$$.apiKey'), json_extract(?1, '$$.defaultLibraryId'))
+         ON CONFLICT(id) DO UPDATE SET url = excluded.url, api_key = excluded.api_key, default_library_id = excluded.default_library_id",
+        [.Text(std.json.encode(config.komga))],
+    )?
+    db.execute(
+        "INSERT INTO annas_archive_config (id, api_key, base_url)
+         VALUES (1, json_extract(?1, '$$.apiKey'), json_extract(?1, '$$.baseUrl'))
+         ON CONFLICT(id) DO UPDATE SET api_key = excluded.api_key, base_url = excluded.base_url",
+        [.Text(std.json.encode(config.annas_archive))],
+    )?
+    db.execute(
+        "INSERT INTO telegram_config (id, bot_token, chat_id)
+         VALUES (1, json_extract(?1, '$$.botToken'), json_extract(?1, '$$.chatId'))
+         ON CONFLICT(id) DO UPDATE SET bot_token = excluded.bot_token, chat_id = excluded.chat_id",
+        [.Text(std.json.encode(config.telegram))],
+    )?
+    db.execute(
+        "INSERT INTO general_config (id, public_url)
+         VALUES (1, json_extract(?1, '$$.publicUrl'))
+         ON CONFLICT(id) DO UPDATE SET public_url = excluded.public_url",
+        [.Text(std.json.encode(config.general))],
+    )?
+}

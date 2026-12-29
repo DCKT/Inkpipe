@@ -1,0 +1,41 @@
+namespace inkpipe.store.probe
+
+@derive(Copy, Show)
+priv enum ProbeFailure { Usage, InvalidPath }
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { ProbeFailure, std.sys.IoError, inkpipe.store.MigrationFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let args = std.os.args()
+    if args.len() != 2 || (args[0] != "--disposable" && args[0] != "--write-disposable") { fail ProbeFailure.Usage }
+    let path = std.sys.Fs.resolve(args[1])?
+    if !(path.starts_with("/private/tmp/") || path.starts_with("/tmp/")) || !path.ends_with("/inkpipe.db") {
+        fail ProbeFailure.InvalidPath
+    }
+    let info = std.sys.Fs.lstat(path)?
+    if !(info.kind is .File) { fail ProbeFailure.InvalidPath }
+    provide { inkpipe.db.Native, std.Unsafe } {
+        let db = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.migrate(mut db)?
+        inkpipe.store.migrate(mut db)?
+        if args[0] == "--write-disposable" { write_fixture(mut db)? }
+    }
+    std.sys.Stdio.write_out("Inkpipe migration and second pass succeeded\n")?
+}
+
+priv fn write_fixture(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, std.Unsafe }
+    fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let _ = inkpipe.store.update_config(mut db) { config =>
+        config.general.public_url = "https://blood-fixture.invalid"
+    }?
+    let job = inkpipe.store.create_job(mut db, "Blood fixture job", 1700000000000)?
+    let _ = inkpipe.store.update_job(mut db, job.id, inkpipe.store.JobUpdate { stage: .Some(.Done), progress: .Some(100.0) })?
+    let watch = inkpipe.store.create_watch(mut db, inkpipe.store.WatchFields {
+        name: "Blood fixture watch", enabled: false, query: "fixture", interval_seconds: 300.0,
+        filter_groups: std.json.decode<Vec<inkpipe.store.FilterGroup>>(r#"[{"mode":"AND","substrings":["cbz"]}]"#)?,
+        subfolder: .Some("Synthetic"),
+    })?
+    let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+        watch_id: watch.id, guid: "blood-fixture", title: "Blood fixture alert", matched_at: 1700000000000,
+        download_url: .Some("https://index.invalid/fixture"),
+    })?
+}

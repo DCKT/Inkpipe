@@ -1,0 +1,140 @@
+namespace inkpipe.store
+
+@derive(Copy, Show)
+pub enum MigrationFailure {
+    UnrecognizedSchema
+    MalformedHistory
+    MigrationRequired
+    FutureHistory(i64)
+}
+
+priv const LEDGER_SQL: str = "CREATE TABLE effect_sql_migrations (
+    migration_id INTEGER PRIMARY KEY NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    name TEXT NOT NULL
+)"
+
+/// Validates the database before enabling WAL, then rechecks under the write lock.
+/// Every pending migration and its ledger entry commit as one unit. Run from the
+/// migration owner before serving work.
+pub fn migrate(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.transaction(.Deferred) { tx => let _ = validate(mut tx)? }?
+    db.enable_wal()?
+    db.execute("PRAGMA foreign_keys = ON")?
+    db.transaction(.Immediate) { tx =>
+        let history = validate(mut tx)?
+        if !history.has_ledger { tx.execute(LEDGER_SQL)? }
+        apply(mut tx, history.version, LATEST_VERSION)?
+        if history.version == 0 {
+            tx.execute("UPDATE kcc_config SET profile = 'kobo-libra-colour', engine = 'kcc-rust' WHERE id = 1")?
+        }
+    }?
+}
+
+/// Configures another process's connection once the migration owner has finished.
+/// A caller opening a fresh or outdated database receives MigrationRequired.
+pub fn prepare_current(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.transaction(.Deferred) { tx =>
+        if validate(mut tx)?.version != LATEST_VERSION { fail MigrationFailure.MigrationRequired }
+    }?
+    db.enable_wal()?
+    db.execute("PRAGMA foreign_keys = ON")?
+}
+
+@derive(Copy)
+priv struct History {
+    has_ledger: bool,
+    version: u64,
+}
+
+priv fn validate(mut db: inkpipe.db.Connection) -> History needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    let actual = schema(mut db)?
+    let ledger = normalize_ddl(LEDGER_SQL)?
+    let has_ledger = false
+    for sql in actual {
+        if sql == ledger { has_ledger = true }
+    }
+    if !has_ledger {
+        if actual.len() != 0 { fail MigrationFailure.UnrecognizedSchema }
+        return History { has_ledger: false, version: 0 }
+    }
+
+    let version = read_history(mut db)?
+    let reference = inkpipe.db.Connection.open(":memory:")?
+    defer inkpipe.db.Connection.close(move reference)
+    reference.execute(LEDGER_SQL)?
+    apply(mut reference, 0, version)?
+    let expected = schema(mut reference)?
+    if actual.len() != expected.len() { fail MigrationFailure.UnrecognizedSchema }
+    for i in 0u64..actual.len() {
+        if actual[i] != expected[i] { fail MigrationFailure.UnrecognizedSchema }
+    }
+    History { has_ledger: true, version }
+}
+
+priv fn schema(mut db: inkpipe.db.Connection) -> Vec<str> needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.with_statement("SELECT sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name", []) { stmt =>
+        let definitions = Vec<str>.new()
+        while stmt.step()? == .Row {
+            let .Text(sql) = stmt.column(0)? else { fail MigrationFailure.UnrecognizedSchema }
+            definitions.push(normalize_ddl(sql)?)
+        }
+        definitions
+    }?
+}
+
+// SQLite stores the SQL used to create each object. Compare the definitions from
+// the same SQLite library while allowing indentation differences between clients.
+priv fn normalize_ddl(sql: str) -> str fails { std.Malformed } {
+    let result = Vec<u8>.with_capacity(sql.len())
+    let quoted = false
+    let gap = false
+    let previous: u8 = 0
+    for i in 0u64..sql.len() {
+        let byte = std.text.byte(sql, i)
+        if !quoted && (byte == 32 || (byte >= 9 && byte <= 13)) {
+            gap = true
+        } else {
+            if gap && previous != 0 && !punctuation(previous) && !punctuation(byte) {
+                result.push(32)
+            }
+            result.push(byte)
+            if byte == 39 { quoted = !quoted }
+            gap = false
+            previous = byte
+        }
+    }
+    std.text.from_utf8(result)?
+}
+
+priv fn punctuation(byte: u8) -> bool {
+    byte == 40 || byte == 41 || byte == 44
+}
+
+priv fn read_history(mut db: inkpipe.db.Connection) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.with_statement("SELECT migration_id, name, datetime(created_at) FROM effect_sql_migrations ORDER BY migration_id", []) { stmt =>
+        let count = 0u64
+        while stmt.step()? == .Row {
+            let .Integer(id) = stmt.column(0)? else { fail MigrationFailure.MalformedHistory }
+            if id > LATEST_VERSION.to_i64() { fail MigrationFailure.FutureHistory(id) }
+            if id != (count + 1).to_i64() { fail MigrationFailure.MalformedHistory }
+            let .Text(name) = stmt.column(1)? else { fail MigrationFailure.MalformedHistory }
+            if name != migration_name(count + 1) || stmt.column(2)? is .Null {
+                fail MigrationFailure.MalformedHistory
+            }
+            count += 1
+        }
+        count
+    }?
+}
+
+priv fn apply(mut db: inkpipe.db.Connection, from: u64, through: u64) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    for index in from..through {
+        let version = index + 1
+        apply_one(mut db, version)?
+        db.execute(
+            "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?1, ?2)",
+            [.Integer(version.to_i64()), .Text(migration_name(version))],
+        )?
+    }
+}
