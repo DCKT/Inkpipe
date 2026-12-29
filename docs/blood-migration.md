@@ -163,10 +163,13 @@ failed because it looked for a sidebar label that D1 replaced. It now looks for
 the conversion page's own heading and passes locally. Hosted CI and Linux have
 yet to run.
 
-Open from the D1 review, all minor and in progress on `blood/d1`: slow requests
-while recovery is blocked by another writer; a database deleted at runtime comes
-back empty and with mode 0644; lock errors reported as another server; two README
-statements.
+The D1 follow-up on `blood/d1` fixed the review's minor findings, and Opus approved
+it at `d63fcd192a`: requests answer at once while recovery is blocked, a database
+deleted at runtime stays deleted, startup makes the database files private (0600)
+or refuses to start, and lock errors are named truthfully. On a synthetic
+database, the Bun app kept working beside the Blood server after the change.
+Still open, all minor: a refused startup names neither the file nor the cause,
+and two guards lack a test.
 
 D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
 the unconfigured page links to Settings. After saving Prowlarr settings, a

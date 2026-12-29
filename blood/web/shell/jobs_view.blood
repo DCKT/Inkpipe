@@ -164,9 +164,10 @@ pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool, ori
         else { "${HTMX_CORE_TAGS}${WS_TAG}" }
     let page = panel_markup(panel, live, true)
     let filled_page = filled(move response, panel_markup(panel, live, false), page, head)
-    if !live { return move filled_page }
+    if !live && !streams { return move filled_page }
+    let socket = if live { " ${origin}/ws.js" } else { "" }
     let sse = if streams { " ${origin}/sse.js" } else { "" }
     // Exact files, so that no other same-origin response can be loaded as a script.
-    let scripts = "${origin}/htmx.min.js ${origin}/ws.js${sse}"
+    let scripts = "${origin}/htmx.min.js${socket}${sse}"
     filled_page.with_header("Content-Security-Policy", "default-src 'none'; script-src ${scripts}; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }

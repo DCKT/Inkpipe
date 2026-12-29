@@ -60,7 +60,9 @@ defaults to the Rust Kobo Libra Colour profile. Backups preserve the legacy
 engine, executable path and converter values. These settings never select a
 program to run. A save waits up to one
 second for another writer of the database, holding the application lock, so other
-pages can be delayed that long. The native settings responses disable caching and require a
+pages can be delayed that long. Startup creates the database with mode `0600` and
+narrows an existing database, `-wal`, `-shm` or `-journal` file that others can
+access; it stops if it cannot. The running server never creates the database. The native settings responses disable caching and require a
 loopback host and same-origin browser requests. Browser forms edit one section
 at a time. Leave a credential field blank to keep its stored value. Startup
 disables wildcard CORS.

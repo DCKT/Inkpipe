@@ -38,6 +38,13 @@ pub fn get_job(mut db: inkpipe.db.Connection, id: inkpipe.domain.JobId) -> Optio
 
 pub fn list_jobs(mut db: inkpipe.db.Connection) -> Vec<Job>
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let (jobs, _) = list_jobs_counting(mut db)?
+    jobs
+}
+
+/// The jobs, and how many rows were left out as unreadable.
+pub fn list_jobs_counting(mut db: inkpipe.db.Connection) -> (Vec<Job>, u64)
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
     job_rows(mut db, "SELECT $JOB_COLUMNS FROM jobs ORDER BY started_at DESC, id DESC", [])?
 }
 
@@ -78,8 +85,9 @@ pub fn delete_active_jobs(mut db: inkpipe.db.Connection) -> i64
 pub fn fail_active_jobs(mut db: inkpipe.db.Connection, reason: str) -> Vec<Job>
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
     db.transaction(.Immediate) { tx =>
-        job_rows(mut tx, "UPDATE jobs SET stage = 'FAILED', error = ?1, updated_at = datetime('now')
+        let (jobs, _) = job_rows(mut tx, "UPDATE jobs SET stage = 'FAILED', error = ?1, updated_at = datetime('now')
             WHERE stage NOT IN ('DONE', 'FAILED') RETURNING $JOB_COLUMNS", [.Text(reason.clone())])?
+        jobs
     }?
 }
 
@@ -93,16 +101,17 @@ priv fn job_row(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Val
     }?
 }
 
-priv fn job_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> Vec<Job>
+priv fn job_rows(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> (Vec<Job>, u64)
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
     db.with_statement(sql, values) { stmt =>
         let rows = Vec<Job>.new()
         // One unreadable row is left out rather than hiding every job. Deleting by stage
         // still removes it.
+        let skipped = 0u64
         while stmt.step()? == .Row {
-            if readable_job(stmt)? is .Some(job) { rows.push(move job) }
+            if readable_job(stmt)? is .Some(job) { rows.push(move job) } else { skipped += 1 }
         }
-        rows
+        (rows, skipped)
     }?
 }
 

@@ -54,13 +54,31 @@ priv fn settings_path(root: str, create: bool) -> str needs { std.sys.Fs } fails
     path
 }
 
+/// Take away any access by others. Runs before this process opens the database, because
+/// closing a descriptor drops the process's SQLite locks on the file.
+priv fn make_private(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let info = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        error => fail error,
+    }
+    if info.mode & 0o077 == 0 { return }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteNoFollow, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // Fails for a file of another user, which stops the server rather than use it.
+    try { std.os.fchmod(fd.borrow().raw_fd(), 0o600u32)? } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
 /// Validate before starting the listener, with C2 as the single migration owner.
-pub fn init_settings(root: str) needs { std.sys.Fs, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError } {
+pub fn init_settings(root: str) needs { std.sys.Fs, inkpipe.db.Native, std.os.Libc, std.Unsafe } fails { std.sys.IoError } {
     let path = try { settings_path(root, true)? } catch {
         _ => fail std.sys.io(.Invalid, "Invalid INKPIPE_DATA_DIR or SQLite file"),
     }
+    // The database holds credentials. SQLite gives new sidecars the database's mode.
+    for suffix in ["", "-wal", "-shm", "-journal"] { make_private("${path}${suffix}")? }
     try {
-        let db = inkpipe.db.Connection.open(path)?
+        let db = inkpipe.db.Connection.open_existing(path)?
         defer inkpipe.db.Connection.close(move db)
         inkpipe.store.migrate(mut db)?
     } catch {
@@ -117,7 +135,7 @@ priv fn with_settings_db<R>(
     run: (mut inkpipe.db.Connection) -> R fails E,
 ) -> R needs { std.sys.Fs, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError, inkpipe.db.SqliteFailure, std.Malformed, E } {
     let path = settings_path(root, false)?
-    let db = inkpipe.db.Connection.open(path, 1000)?
+    let db = inkpipe.db.Connection.open_existing(path, 1000)?
     defer inkpipe.db.Connection.close(move db)
     run(mut db)?
 }

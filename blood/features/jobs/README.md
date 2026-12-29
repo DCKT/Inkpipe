@@ -18,11 +18,14 @@ Persisted pipeline jobs, their live updates and the jobs panel. Conversions from
 All of them require a loopback `Host` and, when a browser says where it is, the
 same origin. The forms require it to say so. Socket messages omit an absent
 `error`. Storage failures answer 500 on the API and pages, or 503 when the
-database stayed locked for 250 ms or another server owns the jobs. Sockets stay
+database stayed locked for 250 ms (also while that blocks startup recovery) or
+another server owns the jobs. A missing database file is a failure: nothing here
+creates it. Sockets stay
 open and try again after a second: the JSON socket sends nothing meanwhile, and
 the panel says "Jobs could not be loaded". A row that cannot be decoded (an
 unknown stage, a column of another type) is left out of every list; the delete
-operations still match it by stage.
+operations still match it by stage. The server logs how many rows it left out,
+once each time that number changes, without their content.
 
 ## Producing jobs
 
@@ -34,6 +37,9 @@ Force-clear deletes records and **stops nothing**, as the legacy server did.
 `update` then answers `false`: the producer must abandon its work and clean up.
 IDs are never reused.
 
+A producer thread must be joined before `close_lock` runs: the service holds only
+the lock's descriptor number, which the system may reuse once it is closed.
+
 Only one server per data directory changes jobs: the one holding
 `<data>/jobs.lock`. When it first takes the lock it marks every unfinished job
 `FAILED` with `Interrupted by a server restart`. A server without the lock still
@@ -42,6 +48,12 @@ answer 503 and `create` and `update` fail with `JobFailure.NotOwner`, which a
 producer must report. It tries the lock again on every job operation and while a
 socket is open, then recovers once. Its sockets do not hear about the owner's
 changes until then. Two servers must use this version: an older one ignores this.
+
+If recovery fails (the database is locked or broken), that answer is shared for
+one second and then one caller tries again, so requests do not queue behind each
+other's attempts. If `jobs.lock` cannot be locked for a reason other than another
+server holding it, the jobs are read-only, the panel says so and the log has the
+error.
 
 ## Delivery
 

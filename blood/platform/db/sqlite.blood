@@ -75,11 +75,22 @@ priv fn terminated(text: str) -> Vec<u8> fails { std.Malformed } {
     bytes
 }
 
-/// Opens a read/write connection and applies the supplied busy timeout in milliseconds.
+/// Opens a read/write connection, creating a missing database, and applies the supplied
+/// busy timeout in milliseconds. A running server uses `open_existing`: a file created here
+/// gets the umask's mode, which may let others read the credentials put in it.
 pub fn Connection.open(path: str, busy_ms: i32 = 1000) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
+    connect(path, busy_ms, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)?
+}
+
+/// Like `open`, but a missing database is a failure.
+pub fn Connection.open_existing(path: str, busy_ms: i32 = 1000) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
+    connect(path, busy_ms, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX)?
+}
+
+priv fn connect(path: str, busy_ms: i32, flags: i32) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
     let filename = terminated(path)?
     let db = PointerSlot { address: 0 }
-    let code = Native.open(filename.view_of(), mut db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, .None)
+    let code = Native.open(filename.view_of(), mut db, flags, .None)
     if code != SQLITE_OK {
         if db.address != 0 { let _ = Native.close(DbHandle { raw: db.address }) }
         fail SqliteFailure { code }

@@ -14,7 +14,7 @@ priv const SAMPLE: str = "{
 }"
 
 test "settings import, typed section edit, restart and export preserve every unrelated value" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -82,7 +82,7 @@ test "settings import, typed section edit, restart and export preserve every unr
 }
 
 test "settings update keeps legacy replacement defaults and rejects cross-origin requests" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -116,7 +116,7 @@ test "settings update keeps legacy replacement defaults and rejects cross-origin
 }
 
 test "settings rejects linked directories, database files and sidecars" {
-    provide { std.sys.SystemFs, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -137,7 +137,7 @@ test "settings rejects linked directories, database files and sidecars" {
 }
 
 test "settings returns a retryable failure while another connection holds the write lock" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -158,7 +158,7 @@ test "settings returns a retryable failure while another connection holds the wr
 }
 
 test "settings enforce the full backup limit after defaults and section edits" {
-    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -204,7 +204,7 @@ test "settings enforce the full backup limit after defaults and section edits" {
 }
 
 test "native settings forms use the same persistent settings as the JSON API" {
-    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -242,5 +242,33 @@ test "native settings forms use the same persistent settings as the JSON API" {
             assert std.bytes.to_str(completed.body.as_bytes())?.contains("Settings imported.")
             assert inkpipe.settings.Settings.load()?.general.public_url == ""
         }
+    }
+}
+
+test "startup makes an existing database and its sidecars private" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let database = "${root}/inkpipe.db"
+        assert std.sys.Fs.lstat(database)?.mode & 0o777 == 0o600
+        // A writer that is still open keeps its -wal and -shm files in place.
+        let holder = inkpipe.db.Connection.open(database)?
+        defer inkpipe.db.Connection.close(move holder)
+        holder.enable_wal()?
+        holder.execute("INSERT INTO jobs (title, started_at) VALUES ('open', 1)")?
+        let files = [database.clone(), "${database}-wal", "${database}-shm"]
+        for path in files { set_mode(path, 0o644u32)? }
+        init_settings(root)?
+        for path in files { assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 }
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteNoFollow, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    try { std.os.fchmod(fd.borrow().raw_fd(), mode)? } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
     }
 }

@@ -86,3 +86,10 @@ test "a multipart delimiter counts only when a line ends or the body does" {
     }
     assert next_part(body.view_of(), 0, marker.view_of()) == body.len()
 }
+
+test "a streaming page names its script files even without the panel socket" {
+    let markup = "<head></head><body><script src=\"/htmx.min.js\"></script><script src=\"/sse.js\"></script></body>"
+    let page = with_jobs(convert_response(200, markup, true), JobsPanel {}, false, "http://localhost")
+    let policy = page.header("Content-Security-Policy") ?? ""
+    assert policy.contains("script-src http://localhost/htmx.min.js http://localhost/sse.js;")
+}
