@@ -6,7 +6,7 @@ priv const UPDATE: u32 = 101
 priv const EXPORT: u32 = 102
 priv const IMPORT: u32 = 103
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Saved { success: bool = true }
 
 pub layer Api: http.App needs { Settings, std.sys.Clock } {
@@ -56,7 +56,7 @@ priv fn write(req: http.Request, importing: bool) -> http.Response needs { Setti
         return http.Response.status(415)
     }
     let document = try { std.bytes.to_str(req.body_bytes())? } catch {
-        _ => return bad_document(importing, .BadShape),
+        std.Malformed { .. } => return bad_document(importing, .BadShape),
     }
     let config = try { decode_document(document)? } catch {
         error => return bad_document(importing, error),

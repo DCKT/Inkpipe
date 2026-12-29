@@ -46,6 +46,12 @@ test "settings import, typed section edit, restart and export preserve every unr
             inkpipe.settings.Settings.edit(.General(inkpipe.domain.GeneralConfig { public_url: "https://new.invalid" }), false)?
             saved.general.public_url = "https://new.invalid"
             assert std.json.encode(inkpipe.settings.Settings.load()?) == std.json.encode(saved)
+            inkpipe.settings.Settings.edit(.Prowlarr(inkpipe.domain.ProwlarrConfig {
+                url: "https://new-prowlarr.invalid",
+                api_key: "fixture-from-an-older-read",
+            }), true)?
+            saved.prowlarr.url = "https://new-prowlarr.invalid"
+            assert std.json.encode(inkpipe.settings.Settings.load()?) == std.json.encode(saved)
             inkpipe.settings.Settings.edit(.Kcc(inkpipe.settings.ConverterPatch {
                 profile: .Some(.Clara),
                 format: .Some(.Cbz),
@@ -117,15 +123,15 @@ test "settings rejects linked directories, database files and sidecars" {
         let data = "${root}/data"
         init_settings(data)?
         std.sys.Fs.symlink(data, "${root}/dir-link")?
-        let directory = try { init_settings("${root}/dir-link/extra")?; false } catch { _ => true }
+        let directory = try { init_settings("${root}/dir-link/extra")?; false } catch { std.sys.IoError { kind, .. } => kind is .Invalid }
         assert directory
         assert !std.sys.Fs.exists("${data}/extra")?
         std.sys.Fs.create_dir_mode("${root}/linked-db", 0o700)?
         std.sys.Fs.symlink("${data}/inkpipe.db", "${root}/linked-db/inkpipe.db")?
-        let linked_db = try { init_settings("${root}/linked-db")?; false } catch { _ => true }
+        let linked_db = try { init_settings("${root}/linked-db")?; false } catch { std.sys.IoError { kind, .. } => kind is .Invalid }
         assert linked_db
-        std.sys.Fs.symlink("${root}/missing", "${data}/inkpipe.db-wal")?
-        let sidecar = try { init_settings(data)?; false } catch { _ => true }
+        std.sys.Fs.symlink("${root}/missing", "${data}/inkpipe.db-journal")?
+        let sidecar = try { init_settings(data)?; false } catch { std.sys.IoError { kind, .. } => kind is .Invalid }
         assert sidecar
     }
 }
