@@ -40,7 +40,7 @@ pub fn listing_page(
     }
     let heading = match listing {
         .Search => "Search",
-        .Latest => "Latest releases",
+        .Latest => "Latest",
     }
     let again = match listing {
         .Search => "/search?q=${encoded(query)}",
@@ -48,31 +48,31 @@ pub fn listing_page(
     }
     let controls = match listing {
         .Search => search_form(query),
-        .Latest => "<p class=\"page-intro\">Recent comic releases from your indexers. They can take up to 30 seconds to answer.</p><p class=\"toolbar\"><a class=\"button\" href=\"/latest\">Refresh</a></p>",
+        .Latest => "<div class=\"bar\"><p>Recent comic releases from your indexers. They can take up to 30 seconds to answer.</p><a class=\"button line small end\" href=\"/latest\">Refresh</a></div>",
     }
     let body = match move state {
-        .Idle => "<p class=\"page-intro\">Search for a book or comic to get started.</p>",
+        .Idle => "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">検索</span><p class=\"lede\">Search for a book or comic to get started.</p></div>",
         .Linked => match listing {
-            .Search => "<p class=\"page-intro\">You followed a link from another site, so nothing has been searched yet. Press Search to run it.</p>",
-            .Latest => "<p class=\"page-intro\">You followed a link from another site, so your indexers have not been asked yet. Press Refresh to load the latest releases.</p>",
+            .Search => "<p class=\"say\">You followed a link from another site, so nothing has been searched yet. Press Search to run it.</p>",
+            .Latest => "<p class=\"say\">You followed a link from another site, so your indexers have not been asked yet. Press Refresh to load the latest releases.</p>",
         },
         .Unconfigured => """
-        <section class="panel" role="alert" aria-labelledby="setup-title">
+        <section class="shout rev" role="alert" aria-labelledby="setup-title">
           <h2 id="setup-title">Prowlarr is not configured</h2>
-          <p class="hint">Add its address and API key to search your indexers.</p>
-          <a class="button" href="/settings#prowlarr">Open Settings</a>
+          <p>Add its address and API key to search your indexers.</p>
+          <p><a class="button" href="/settings#prowlarr">Open Settings</a></p>
         </section>
         """,
         .Failed { message } => """
-        <div class="form-error" role="alert"><p>${html_escape(message)}</p></div>
-        <p class="toolbar"><a class="button" href="${html_escape(again)}">Try again</a></p>
+        <div class="shout rev" role="alert"><p>${html_escape(message)}</p></div>
+        <p class="actions"><a class="button" href="${html_escape(again)}">Try again</a></p>
         """,
         .Results { items, now_ms } => if items.len() == 0 {
             let empty = match listing {
                 .Search => "No results for \"${html_escape(query)}\".",
                 .Latest => "No recent releases found.",
             }
-            "<p class=\"page-intro\" role=\"status\">${empty}</p>"
+            "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2 role=\"status\">${empty}</h2></div>"
         } else {
             release_table(items.view_of(), now_ms, actions)
         },
@@ -88,14 +88,14 @@ priv fn encoded(value: str) -> str {
 
 priv fn search_form(query: str) -> str {
     """
-    <form class="search" method="get" action="/search" role="search">
-      <label class="field" for="q">Search for a book or comic</label>
-      <div class="search-row">
-        <input type="text" id="q" name="q" value="${html_escape(query)}" placeholder="Search for a book or comic..." required autofocus>
-        <button class="button" type="submit">Search</button>
+    <form class="bar" method="get" action="/search" role="search">
+      <div class="grow">
+        <label for="q">Book or comic</label>
+        <input type="search" id="q" name="q" value="${html_escape(query)}" placeholder="Search for a book or comic..." required autofocus>
       </div>
-      <p class="hint">Indexers can take up to 30 seconds. Your browser shows the page as loading until they answer.</p>
+      <button class="button" type="submit">Search</button>
     </form>
+    <p class="hint">Indexers can take up to 30 seconds. Your browser shows the page as loading until they answer.</p>
     """
 }
 
@@ -108,15 +108,15 @@ priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actio
     let count = if items.len == 1 { "1 result" } else { "${items.len} results" }
     let pick = if selectable { "<th scope=\"col\" role=\"columnheader\">Select</th>" } else { "" }
     let table = """
-    <p class="announce" role="status">${count}, newest first</p>
+    <p class="vh" role="status">${count}, newest first</p>
     <table class="releases" role="table">
       <caption>${count}, newest first</caption>
       <thead role="rowgroup"><tr role="row">
         ${pick}<th scope="col" role="columnheader">Title</th>
-        <th scope="col" role="columnheader" aria-sort="descending">Date</th>
-        <th scope="col" role="columnheader">Size</th>
-        <th scope="col" role="columnheader">Seeders</th>
+        <th scope="col" role="columnheader" class="right">Size</th>
+        <th scope="col" role="columnheader" class="right">Seeders</th>
         <th scope="col" role="columnheader">Indexer</th>
+        <th scope="col" role="columnheader" class="right" aria-sort="descending">Age</th>
       </tr></thead>
       <tbody role="rowgroup">${rows}</tbody>
     </table>
@@ -127,18 +127,27 @@ priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actio
         buttons.push("<button class=\"button\" type=\"submit\" formaction=\"${html_escape(actions[i].path)}\">${html_escape(actions[i].label)}</button> ")
     }
     """
-    <form method="post">
-      <label class="settings-checkbox"><input type="checkbox" name="all" value="1">Select all ${count}</label>
+    <form class="picks" method="post">
+      <label class="check"><input type="checkbox" name="all" value="1">Select all ${count}</label>
       ${table}
-      <p class="form-actions">${buttons}</p>
+      <div class="tray rev"><p class="picked">selected</p><div class="actions">${buttons}</div></div>
     </form>
     """
+}
+
+/// Halftone density stands for how many seeders a release has.
+priv fn seeder_tone(seeders: i64) -> str {
+    if seeders >= 100 { "t4" }
+    else if seeders >= 25 { "t3" }
+    else if seeders >= 5 { "t2" }
+    else if seeders >= 1 { "t1" }
+    else { "t0" }
 }
 
 priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64, selectable: bool) -> str {
     let title = html_escape(item.title)
     let pick = if selectable {
-        "<td role=\"cell\" data-label=\"Select\"><input type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${html_escape(item.guid)}\" aria-label=\"Select ${title}\"></td>"
+        "<td role=\"cell\" class=\"pickcell\"><label><input class=\"pick\" type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${html_escape(item.guid)}\" aria-label=\"Select ${title}\"></label></td>"
     } else { "" }
     let detail = ""
     let categories = std.text.join(item.categories, ", ")
@@ -148,16 +157,16 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
         detail.push(" <a href=\"${html_escape(link)}\" aria-label=\"Magnet link for ${title}\">Magnet link</a>")
     }
     let age = match release_age(now_ms, item.publish_date) {
-        .Some(found) => "<time datetime=\"${found.full}\">${found.relative}</time> <span class=\"hint\">${found.full}</span>",
+        .Some(found) => "<time datetime=\"${found.full}\">${found.relative}</time><span class=\"hint\">${found.full}</span>",
         .None => "—",
     }
     """
     <tr role="row">${pick}
       <td role="cell" class="release-title">${title}<div>${detail}</div></td>
-      <td role="cell" data-label="Date">${age}</td>
-      <td role="cell" class="size" data-label="Size">${format_size(item.size)}</td>
-      <td role="cell" data-label="Seeders">${item.seeders}</td>
+      <td role="cell" class="right num" data-label="Size">${format_size(item.size)}</td>
+      <td role="cell" class="right num" data-label="Seeders">${item.seeders}<span class="level tone ${seeder_tone(item.seeders)}" aria-hidden="true"></span></td>
       <td role="cell" data-label="Indexer"><span class="indexer">${html_escape(item.indexer)}</span></td>
+      <td role="cell" class="right num" data-label="Age">${age}</td>
     </tr>
     """
 }
