@@ -9,7 +9,7 @@ after the new server and watcher can take over a copy of the existing data and r
 
 ## Current handoff
 
-The [development server](../blood/README.md) serves Overview, persistent
+The [development server](../blood/README.md) serves Search, Latest, persistent
 settings at `/settings` and [book conversion](../blood/features/convert/README.md)
 at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 `INKPIPE_KCC_BINARY` to the built converter. The server validates and upgrades
@@ -130,6 +130,12 @@ Open limitations:
 - Live status needs the two htmx files. Without them the page reloads itself.
 - Every response closes its connection. Non-conversion routes are serialized.
 - A local program holding 64 or more connections makes new requests get 503.
+
+### Wave 3 progress
+
+| Assignment | Evidence                                                                                                                                                                                                                                                                                    | Review  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency and shutdown. Selection has no action until D5. | pending |
 
 ### Wave 0 baseline
 
