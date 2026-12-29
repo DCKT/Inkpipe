@@ -1,0 +1,206 @@
+[
+  {
+    "method": "GET",
+    "url": "https://prowlarr.example.invalid/api/v1/search?query=synthetic&type=search",
+    "headers": {
+      "x-api-key": "fixture-prowlarr"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://prowlarr.example.invalid/api/v1/search?type=search&categories=8010&categories=7030",
+    "headers": {
+      "x-api-key": "fixture-prowlarr"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://api.alldebrid.com/v4/magnet/upload?agent=inkpipe&magnets=magnet%3A%3Fxt%3Durn%3Abtih%3A0000000000000000000000000000000000000000",
+    "headers": {
+      "authorization": "Bearer fixture-alldebrid"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://komga.example.invalid/api/v1/libraries",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "fixture-komga"
+    }
+  },
+  {
+    "method": "POST",
+    "url": "https://komga.example.invalid/api/v1/series/list?page=0&size=500&sort=metadata.titleSort%2Casc",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "fixture-komga"
+    },
+    "body": {
+      "condition": {
+        "libraryId": {
+          "operator": "is",
+          "value": "lib-fixture"
+        }
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "url": "https://komga.example.invalid/api/v1/series/list?page=1&size=500&sort=metadata.titleSort%2Casc",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "fixture-komga"
+    },
+    "body": {
+      "condition": {
+        "libraryId": {
+          "operator": "is",
+          "value": "lib-fixture"
+        }
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://komga.example.invalid/api/v1/series/series-fixture/thumbnail",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "fixture-komga"
+    }
+  },
+  {
+    "method": "POST",
+    "url": "https://komga.example.invalid/api/v1/books/list?page=0&size=500&sort=metadata.numberSort%2Cdesc",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "fixture-komga"
+    },
+    "body": {
+      "condition": {
+        "seriesId": {
+          "operator": "is",
+          "value": "series-fixture"
+        }
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://copyparty.example.invalid/books/?ls=",
+    "headers": {}
+  },
+  {
+    "method": "POST",
+    "url": "https://copyparty.example.invalid/books/",
+    "headers": {},
+    "body": {
+      "act": "mkdir",
+      "name": "Synthetic"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://copyparty.example.invalid/books/?scan=",
+    "headers": {}
+  },
+  {
+    "method": "POST",
+    "url": "https://copyparty.example.invalid/books/Synthetic/?delete=",
+    "headers": {}
+  },
+  {
+    "method": "POST",
+    "url": "https://api.telegram.org/botfixture-token/sendMessage",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "chat_id": "100",
+      "text": "✅ Inkpipe test notification",
+      "parse_mode": "HTML"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://prowlarr.example.invalid/api/v1/search?query=synthetic&type=search",
+    "headers": {
+      "x-api-key": "fixture-prowlarr"
+    }
+  },
+  {
+    "method": "POST",
+    "url": "https://api.telegram.org/botfixture-token/sendMessage",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "chat_id": "100",
+      "text": "➖➖➖➖➖➖➖➖➖➖\n<b>Watch: Synthetic watch</b>\nSynthetic Sequence v01 CBZ\n\nSynthetic Index · 12 seeders",
+      "parse_mode": "HTML",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "⬇️ Download",
+              "callback_data": "dl:1:1"
+            }
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://prowlarr.example.invalid/api/v1/search?query=synthetic&type=search",
+    "headers": {
+      "x-api-key": "fixture-prowlarr"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://api.alldebrid.com/v4/magnet/upload?agent=inkpipe&magnets=magnet%3A%3Fxt%3Durn%3Abtih%3A0000000000000000000000000000000000000000",
+    "headers": {
+      "authorization": "Bearer fixture-alldebrid"
+    }
+  },
+  {
+    "method": "POST",
+    "url": "https://api.alldebrid.com/v4/magnet/files?agent=inkpipe",
+    "headers": {
+      "authorization": "Bearer fixture-alldebrid"
+    },
+    "body": {
+      "id[]": "42"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://api.alldebrid.com/v4/magnet/delete?agent=inkpipe&id=42",
+    "headers": {
+      "authorization": "Bearer fixture-alldebrid"
+    }
+  },
+  {
+    "method": "GET",
+    "url": "https://annas.example.invalid/search?q=synthetic",
+    "headers": {}
+  },
+  {
+    "method": "GET",
+    "url": "https://annas.example.invalid/dyn/api/fast_download.json?md5=00000000000000000000000000000000&path_index=0&domain_index=0&key=fixture-annas",
+    "headers": {}
+  },
+  {
+    "method": "GET",
+    "url": "https://download.example.invalid/synthetic.epub",
+    "headers": {}
+  },
+  {
+    "method": "PUT",
+    "url": "https://copyparty.example.invalid/books/Manga/Synthetic%20Sequence.epub",
+    "headers": {},
+    "body": {
+      "byteLength": 201073
+    }
+  }
+]

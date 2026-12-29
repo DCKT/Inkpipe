@@ -1,0 +1,8 @@
+mimetype
+META-INF/container.xml
+OEBPS/style.css
+OEBPS/Images/00001.jpg
+OEBPS/Text/00001.xhtml
+OEBPS/nav.xhtml
+OEBPS/toc.ncx
+OEBPS/content.opf

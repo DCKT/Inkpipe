@@ -1,0 +1,194 @@
+{
+  "journalMode": {
+    "journal_mode": "wal"
+  },
+  "schema": [
+    {
+      "type": "table",
+      "name": "alldebrid_config",
+      "tbl_name": "alldebrid_config",
+      "sql": "CREATE TABLE alldebrid_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      api_key TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "annas_archive_config",
+      "tbl_name": "annas_archive_config",
+      "sql": "CREATE TABLE annas_archive_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      api_key TEXT NOT NULL DEFAULT '',\n      base_url TEXT NOT NULL DEFAULT 'https://annas-archive.gl'\n    )"
+    },
+    {
+      "type": "table",
+      "name": "copyparty_config",
+      "tbl_name": "copyparty_config",
+      "sql": "CREATE TABLE copyparty_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      url TEXT NOT NULL DEFAULT '',\n      upload_path TEXT NOT NULL DEFAULT '/',\n      password TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "effect_sql_migrations",
+      "tbl_name": "effect_sql_migrations",
+      "sql": "CREATE TABLE effect_sql_migrations (\n      migration_id INTEGER PRIMARY KEY NOT NULL,\n      created_at TEXT NOT NULL DEFAULT (datetime('now')),\n      name TEXT NOT NULL\n    )"
+    },
+    {
+      "type": "table",
+      "name": "general_config",
+      "tbl_name": "general_config",
+      "sql": "CREATE TABLE general_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      public_url TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "jobs",
+      "tbl_name": "jobs",
+      "sql": "CREATE TABLE jobs (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      title TEXT NOT NULL,\n      stage TEXT NOT NULL DEFAULT 'UPLOADING',\n      progress INTEGER NOT NULL DEFAULT 0,\n      error TEXT,\n      started_at INTEGER NOT NULL,\n      created_at TEXT NOT NULL DEFAULT (datetime('now')),\n      updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n    )"
+    },
+    {
+      "type": "table",
+      "name": "kcc_config",
+      "tbl_name": "kcc_config",
+      "sql": "CREATE TABLE kcc_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      docker_image TEXT NOT NULL DEFAULT 'ghcr.io/ciromattia/kcc:latest',\n      profile TEXT NOT NULL DEFAULT 'KoBO',\n      format TEXT NOT NULL DEFAULT 'Auto',\n      manga_style INTEGER NOT NULL DEFAULT 0,\n      webtoon INTEGER NOT NULL DEFAULT 0,\n      two_panel INTEGER NOT NULL DEFAULT 0,\n      upscale INTEGER NOT NULL DEFAULT 1,\n      stretch INTEGER NOT NULL DEFAULT 0,\n      hq INTEGER NOT NULL DEFAULT 0,\n      gamma REAL NOT NULL DEFAULT 1.0,\n      cropping TEXT NOT NULL DEFAULT '1',\n      cropping_power REAL NOT NULL DEFAULT 1.0,\n      force_color INTEGER NOT NULL DEFAULT 1,\n      force_png INTEGER NOT NULL DEFAULT 0,\n      no_auto_contrast INTEGER NOT NULL DEFAULT 0,\n      black_borders INTEGER NOT NULL DEFAULT 0,\n      white_borders INTEGER NOT NULL DEFAULT 0,\n      splitter TEXT NOT NULL DEFAULT '0',\n      no_processing INTEGER NOT NULL DEFAULT 0,\n      erase_rainbow INTEGER NOT NULL DEFAULT 1,\n      cover_fill INTEGER NOT NULL DEFAULT 0,\n      batch_split TEXT NOT NULL DEFAULT '0',\n      target_size INTEGER NOT NULL DEFAULT 0,\n      custom_width INTEGER NOT NULL DEFAULT 0,\n      custom_height INTEGER NOT NULL DEFAULT 0,\n      no_kepub INTEGER NOT NULL DEFAULT 0\n    , engine TEXT NOT NULL DEFAULT 'kcc', rust_binary_path TEXT NOT NULL DEFAULT 'bin/kcc-rust')"
+    },
+    {
+      "type": "table",
+      "name": "komga_config",
+      "tbl_name": "komga_config",
+      "sql": "CREATE TABLE komga_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      url TEXT NOT NULL DEFAULT '',\n      api_key TEXT NOT NULL DEFAULT '',\n      default_library_id TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "prowlarr_config",
+      "tbl_name": "prowlarr_config",
+      "sql": "CREATE TABLE prowlarr_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      url TEXT NOT NULL DEFAULT '',\n      api_key TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_config",
+      "tbl_name": "telegram_config",
+      "sql": "CREATE TABLE telegram_config (\n      id INTEGER PRIMARY KEY DEFAULT 1,\n      bot_token TEXT NOT NULL DEFAULT '',\n      chat_id TEXT NOT NULL DEFAULT ''\n    )"
+    },
+    {
+      "type": "table",
+      "name": "watch_alerts",
+      "tbl_name": "watch_alerts",
+      "sql": "CREATE TABLE watch_alerts (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      watch_id INTEGER NOT NULL REFERENCES watches(id) ON DELETE CASCADE,\n      guid TEXT NOT NULL,\n      title TEXT NOT NULL,\n      magnet_url TEXT,\n      size INTEGER NOT NULL DEFAULT 0,\n      seeders INTEGER NOT NULL DEFAULT 0,\n      indexer TEXT NOT NULL DEFAULT '',\n      matched_at INTEGER NOT NULL,\n      acknowledged INTEGER NOT NULL DEFAULT 0, download_url TEXT,\n      UNIQUE(watch_id, guid)\n    )"
+    },
+    {
+      "type": "table",
+      "name": "watches",
+      "tbl_name": "watches",
+      "sql": "CREATE TABLE watches (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      name TEXT NOT NULL,\n      enabled INTEGER NOT NULL DEFAULT 1,\n      query TEXT NOT NULL,\n      interval_seconds INTEGER NOT NULL,\n      filter_groups TEXT NOT NULL DEFAULT '[]',\n      created_at TEXT NOT NULL DEFAULT (datetime('now')),\n      updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n    , subfolder TEXT)"
+    }
+  ],
+  "migrations": [
+    {
+      "migration_id": 1,
+      "created_at": "<sqlite-utc>",
+      "name": "0001_initial"
+    },
+    {
+      "migration_id": 2,
+      "created_at": "<sqlite-utc>",
+      "name": "0002_annas_archive"
+    },
+    {
+      "migration_id": 3,
+      "created_at": "<sqlite-utc>",
+      "name": "0003_telegram"
+    },
+    {
+      "migration_id": 4,
+      "created_at": "<sqlite-utc>",
+      "name": "0004_watch_subfolder"
+    },
+    {
+      "migration_id": 5,
+      "created_at": "<sqlite-utc>",
+      "name": "0005_watch_alert_download_url"
+    },
+    {
+      "migration_id": 6,
+      "created_at": "<sqlite-utc>",
+      "name": "0006_general_config"
+    },
+    {
+      "migration_id": 7,
+      "created_at": "<sqlite-utc>",
+      "name": "0007_kcc_engine"
+    }
+  ],
+  "watches": [
+    {
+      "id": 1,
+      "name": "Synthetic watch",
+      "enabled": 0,
+      "query": "synthetic",
+      "interval_seconds": 300,
+      "filter_groups": "[{\"mode\":\"OR\",\"substrings\":[\"synthetic\",\"other\"]},{\"mode\":\"AND\",\"substrings\":[\"cbz\"]}]",
+      "created_at": "<sqlite-utc>",
+      "updated_at": "<sqlite-utc>",
+      "subfolder": "Manga"
+    }
+  ],
+  "alerts": [
+    {
+      "id": 1,
+      "watch_id": 1,
+      "guid": "fixture-guid-1",
+      "title": "Synthetic Sequence v01 CBZ",
+      "magnet_url": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+      "size": 512,
+      "seeders": 12,
+      "indexer": "Synthetic Index",
+      "matched_at": "<unix-ms>",
+      "acknowledged": 1,
+      "download_url": null
+    }
+  ],
+  "jobs": [
+    {
+      "id": 1,
+      "title": "Synthetic Sequence v01 CBZ",
+      "stage": "FAILED",
+      "progress": 50,
+      "error": "No files returned from AllDebrid",
+      "started_at": "<unix-ms>",
+      "created_at": "<sqlite-utc>",
+      "updated_at": "<sqlite-utc>"
+    },
+    {
+      "id": 2,
+      "title": "Synthetic Sequence",
+      "stage": "DONE",
+      "progress": 100,
+      "error": null,
+      "started_at": "<unix-ms>",
+      "created_at": "<sqlite-utc>",
+      "updated_at": "<sqlite-utc>"
+    }
+  ],
+  "counters": [
+    {
+      "name": "jobs",
+      "seq": 2
+    },
+    {
+      "name": "watch_alerts",
+      "seq": 1
+    },
+    {
+      "name": "watches",
+      "seq": 1
+    }
+  ],
+  "pushSubscriptionsAfterSubscribe": [
+    {
+      "endpoint": "https://push.example.invalid/subscription",
+      "keys": {
+        "p256dh": "synthetic-placeholder",
+        "auth": "synthetic-placeholder"
+      }
+    }
+  ],
+  "vapidFileKeyNames": [
+    "publicKey",
+    "privateKey"
+  ],
+  "alertsAfterDelete": []
+}

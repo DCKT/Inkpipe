@@ -1,0 +1,57 @@
+{
+  "GET prowlarr.example.invalid/api/v1/search": {
+    "json": [
+      {
+        "guid": "fixture-guid-1",
+        "title": "Synthetic Sequence v01 CBZ",
+        "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+        "size": 512,
+        "seeders": 12,
+        "indexer": "Synthetic Index",
+        "categories": [{"id": 7030, "name": "Comics"}],
+        "publishDate": "2020-01-02T03:04:05Z"
+      },
+      {
+        "guid": "fixture-guid-2",
+        "title": "Unrelated Sample",
+        "downloadUrl": "https://download.example.invalid/example.torrent",
+        "size": 128,
+        "seeders": 3,
+        "indexer": "Synthetic Index",
+        "categories": []
+      }
+    ]
+  },
+  "GET api.alldebrid.com/v4/magnet/upload": {
+    "json": {"status":"success","data":{"magnets":[{"id":42,"ready":true}]}}
+  },
+  "POST api.alldebrid.com/v4/magnet/files": {
+    "json": {"status":"success","data":{"magnets":[{"id":42,"files":[]}]}}
+  },
+  "GET api.alldebrid.com/v4/magnet/delete": {"json":{"status":"success","data":{}}},
+  "GET annas.example.invalid/search": {
+    "text": "<div class=\"flex pt-3 pb-3 border-b\"><a class=\"js-vim-focus\" href=\"/md5/00000000000000000000000000000000\">Synthetic Sequence</a><div class=\"text-gray-800 font-semibold text-sm\">epub · 1 KB · English [en]</div></div>"
+  },
+  "GET annas.example.invalid/dyn/api/fast_download.json": {
+    "json": {"download_url":"https://download.example.invalid/synthetic.epub"}
+  },
+  "GET download.example.invalid/synthetic.epub": {"file":"synthetic.epub"},
+  "GET komga.example.invalid/api/v1/libraries": {"json":[{"id":"lib-fixture","name":"Synthetic Library"}]},
+  "POST komga.example.invalid/api/v1/series/list": {
+    "pages": [
+      {"content":[{"id":"series-fixture","name":"Synthetic Sequence","booksCount":1,"metadata":{"status":"ONGOING","title":"Synthetic Sequence"}}],"totalPages":2,"totalElements":2,"number":0},
+      {"content":[{"id":"series-fixture-empty","name":"Synthetic Empty","booksCount":0,"metadata":{"status":"ENDED","title":"Synthetic Empty"}}],"totalPages":2,"totalElements":2,"number":1}
+    ]
+  },
+  "POST komga.example.invalid/api/v1/books/list": {
+    "json": {"content":[{"id":"book-fixture","name":"Synthetic Chapter","number":1,"created":"2020-01-02T03:04:05Z","size":"512 B","media":{"pagesCount":1,"mediaType":"application/zip"},"metadata":{"title":"Synthetic Chapter","number":"1"}}],"totalPages":1,"totalElements":1,"number":0}
+  },
+  "GET komga.example.invalid/api/v1/series/series-fixture/thumbnail": {"base64":"/9j/2Q=="},
+  "GET copyparty.example.invalid/books/?ls": {"json":{"dirs":[["Manga/"],{"href":"Shelf/"}]}},
+  "POST copyparty.example.invalid/books/": {"text":"created"},
+  "GET copyparty.example.invalid/books/?scan": {"text":"scanned"},
+  "POST copyparty.example.invalid/books/Synthetic/?delete": {"text":"deleted"},
+  "PUT copyparty.example.invalid/books/Manga/Synthetic%20Sequence.epub": {"text":"uploaded"},
+  "POST api.telegram.org/botfixture-token/sendMessage": {"json":{"ok":true,"result":{"message_id":123}}},
+  "POST api.telegram.org/botfixture-token/getUpdates": {"json":{"ok":true,"result":[]},"delayMs":2000}
+}
