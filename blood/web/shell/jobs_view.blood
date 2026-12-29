@@ -145,7 +145,7 @@ priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
     let lost = if live { LOST.clone() } else { "" }
     // The beat looks both up by ID, so a panel on the page holds them hidden.
     let opener = if on_page {
-        let spare = if live { "<span id=\"jobs-lost\" hidden></span>" } else { "" }
+        let spare = if live { "<span hidden><span id=\"jobs-lost\"></span></span>" } else { "" }
         "<span id=\"jobs-badge\" hidden>${badge(panel)}</span>${spare}"
     } else {
         "<button class=\"jobs-button rev\" data-stock=\"overview\" type=\"button\" popovertarget=\"jobs\">Jobs <span class=\"count\" id=\"jobs-badge\">${badge(panel)}</span>${lost}</button>"

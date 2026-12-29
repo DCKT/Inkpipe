@@ -205,3 +205,9 @@ test "tables, hints, live regions and the skip target are marked up" {
     let invalid = SettingsPhase.Invalid(SettingsFormError { field: "prowlarr-url", message: "bad" })
     assert settings_view(inkpipe.domain.AppConfig {}, invalid).contains("class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>bad</p>")
 }
+
+test "a panel on the page keeps the button's loss marker hidden after a beat replaces it" {
+    let page = text_of(with_jobs(page_response(200, overview()), JobsPanel {}, true, "http://localhost:3000"))
+    // The beat replaces the element itself, so the hiding has to sit on a wrapper.
+    assert page.contains("<span hidden><span id=\"jobs-lost\"></span></span>")
+}
