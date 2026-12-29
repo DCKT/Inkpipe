@@ -84,7 +84,11 @@ priv fn refused(path: str, cause: str) -> std.sys.IoError {
 
 /// One line for the operator: the file, the cause and, where it is clear, what to do.
 priv fn startup_line(error: std.sys.IoError) -> str {
-    let advice = if error.kind is .Denied { ". Check that the user running Inkpipe owns it and may read and write it" } else { "" }
+    // A refused listener's path is its address. Only an absolute path names a file.
+    let advice = if !(error.kind is .Denied) { "" }
+        else if error.path.starts_with("/") { ". Check that the user running Inkpipe owns it and may read and write it" }
+        else if error.path.starts_with("127.0.0.1:") { ". Use a PORT of 1024 or higher" }
+        else { "" }
     // A path that carries its own explanation needs no kind after it.
     let cause = if error.path.contains(": ") { error.path.clone() } else { "${error}" }
     "Inkpipe stopped: ${cause}${advice}"
@@ -100,6 +104,7 @@ pub fn init_settings(root: str) needs { std.sys.Fs, inkpipe.db.Native, std.os.Li
         defer inkpipe.db.Connection.close(move db)
         inkpipe.store.migrate(mut db)?
     } catch {
+        inkpipe.db.SqliteFailure { code } if inkpipe.db.SqliteFailure { code }.is_locked() => fail refused(path, "is in use by another program. Try again, or stop that program"),
         // SQLITE_READONLY and SQLITE_CANTOPEN.
         inkpipe.db.SqliteFailure { code } if code & 0xff == 8 || code & 0xff == 14 => fail refused(path, "cannot be opened for writing. Check that the user running Inkpipe owns it and may read and write it"),
         inkpipe.db.SqliteFailure { code } => fail refused(path, "could not be migrated (SQLite error ${code}). Check that it is an Inkpipe database and the disk is not full"),
