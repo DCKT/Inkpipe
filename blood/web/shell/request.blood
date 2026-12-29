@@ -1,0 +1,38 @@
+namespace inkpipe.web.shell
+
+@derive(Copy, Eq)
+pub struct RequestTicket {
+    priv sequence: u64,
+}
+
+pub enum RequestPhase<Value, Failure> {
+    Idle,
+    Pending,
+    Succeeded(Value),
+    Failed(Failure),
+}
+
+/// Keep one lifecycle per form or view. IDs belong to that instance.
+pub struct RequestState<Value, Failure> {
+    priv sequence: u64 = 0,
+    pub phase: RequestPhase<Value, Failure> = .Idle,
+}
+
+pub fn RequestState.begin<Value, Failure>(mut state: RequestState<Value, Failure>) -> RequestTicket {
+    state.sequence += 1
+    state.phase = .Pending
+    RequestTicket { sequence: state.sequence }
+}
+
+/// Only the current pending request can commit a result, and it can do so once.
+pub fn RequestState.finish<Value, Failure>(
+    mut state: RequestState<Value, Failure>,
+    ticket: RequestTicket,
+    move answer: Result<Value, Failure>,
+) {
+    if ticket.sequence != state.sequence || !(state.phase is .Pending) { return }
+    state.phase = match move answer {
+        .Ok(value) => .Succeeded(move value),
+        .Err(reason) => .Failed(move reason),
+    }
+}
