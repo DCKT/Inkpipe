@@ -150,7 +150,7 @@ priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
         "<button class=\"button small line jobs-close\" type=\"button\" popovertarget=\"jobs\" popovertargetaction=\"hide\">Close</button>"
     }
     let place = if on_page { "jobs-slot on-page" } else { "jobs-slot" }
-    "<div class=\"${place}\"${socket}>${opener}<section class=\"jobs\" id=\"jobs\"${popover} data-stock=\"overview\" aria-label=\"Jobs\"><header><h2><a href=\"/jobs\">Jobs</a></h2><span lang=\"ja\" aria-hidden=\"true\">進行</span>${close}</header>${status}<p class=\"jobs-count\"><span id=\"jobs-counts\" role=\"status\">${counts(panel)}</span></p><div id=\"jobs-list\" class=\"jobs-list\" tabindex=\"0\" role=\"region\" aria-label=\"Job list\">${listing(panel)}</div><div class=\"jobs-actions\">${clear}${force}</div></section></div>"
+    "<div class=\"${place}\"${socket}>${opener}<section class=\"jobs\" id=\"jobs\"${popover} data-stock=\"overview\" aria-label=\"Jobs\"><header><h2><a href=\"/jobs\">Jobs</a></h2><span lang=\"ja\" aria-hidden=\"true\">進行</span>${close}</header>${status}<p class=\"jobs-count\">Jobs: <span id=\"jobs-counts\" role=\"status\">${counts(panel)}</span></p><div id=\"jobs-list\" class=\"jobs-list\" tabindex=\"0\" role=\"region\" aria-label=\"Job list\">${listing(panel)}</div><div class=\"jobs-actions\">${clear}${force}</div></section></div>"
 }
 
 /// The `/jobs` page: the panel in the main column, usable without scripts.

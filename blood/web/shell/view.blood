@@ -86,7 +86,7 @@ priv fn overview() -> str {
       <section class="koma k-search" data-stock="search" aria-labelledby="find-title">
         <h2 id="find-title"><label for="q">Find something to read</label><span lang="ja" aria-hidden="true">検索</span></h2>
         <form action="/search" method="get" role="search">
-          <input id="q" name="q" type="search" required placeholder="Search for a book or comic">
+          <input id="q" name="q" type="search" required placeholder="Title or author">
           <button class="button" type="submit">Search</button>
         </form>
       </section>
