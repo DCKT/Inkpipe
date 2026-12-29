@@ -11,6 +11,8 @@ struct Form {
     filename: str = "",
     file_bytes: u64 = 0,
     refused: Option<Refusal> = .None,
+    /// A write failure. Parsing goes on so the form keeps the choices that follow.
+    unstored: Option<Refusal> = .None,
 }
 
 fn bad_upload() -> Refusal { refusal(400, "The upload could not be read. Send the form again.") }
@@ -33,7 +35,12 @@ fn Form.open_part(mut form: Form, name: str, filename: Option<str>) {
     form.value.clear()
 }
 
-fn Form.consume(mut form: Form, mut parser: Multipart, file: std.os.Fd, limits: Limits) needs { std.sys.Fs } {
+fn Form.consume(
+    mut form: Form,
+    mut parser: Multipart,
+    write: [u8] -> Option<Refusal>,
+    limits: Limits,
+) needs { std.sys.Fs } {
     let data = std.bytes.Bytes.new()
     while form.refused is .None {
         data.clear()
@@ -44,12 +51,8 @@ fn Form.consume(mut form: Form, mut parser: Multipart, file: std.os.Fd, limits: 
                 form.file_bytes += data.len()
                 if form.file_bytes > limits.upload_bytes {
                     form.refused = .Some(refusal(413, "The file is larger than the upload limit."))
-                } else {
-                    try { std.sys.Fs.write_all(file, data.view_of())? } catch {
-                        std.sys.IoError { .. } => {
-                            form.refused = .Some(refusal(507, "Could not store the upload. Check free disk space."))
-                        },
-                    }
+                } else if form.unstored is .None {
+                    form.unstored = write(data.view_of())
                 }
             } else if form.value.len() + data.len() > FIELD_LIMIT {
                 form.refused = .Some(bad_upload())
@@ -85,6 +88,41 @@ fn choice_patch(query: [u8]) -> Result<inkpipe.settings.ConverterPatch, Refusal>
     }
 }
 
+/// Read the whole multipart body, handing file bytes to `write`.
+fn read_form(
+    mut socket: http.Socket,
+    start: RequestStart,
+    token: str,
+    browser: bool,
+    limits: Limits,
+    write: [u8] -> Option<Refusal>,
+) -> Form needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let parser = multipart(token)
+    let form = Form { browser }
+    let until = std.sys.Clock.now() + limits.upload_timeout_ns
+    let status = receive_body(mut socket, start, limits.upload_bytes + MULTIPART_OVERHEAD, limits.io_timeout_ns, until, { chunk =>
+        if form.refused is .None {
+            parser.pending.push_bytes(chunk)
+            form.consume(mut parser, write, limits)
+        }
+    })?
+    if status != 200 {
+        form.refused = .Some(if status == 413 { refusal(413, "The file is larger than the upload limit.") } else { bad_upload() })
+    } else if form.refused is .None {
+        if !parser.complete() { form.refused = .Some(bad_upload()) }
+        else if form.filename == "" { form.refused = .Some(refusal(400, "Choose a CBZ file to convert.")) }
+        else if form.file_bytes == 0 { form.refused = .Some(refusal(400, "The file is empty.")) }
+        else if form.unstored is .Some(problem) { form.refused = .Some(problem.clone()) }
+    }
+    move form
+}
+
+fn unstorable(kind: std.sys.IoKind) -> Refusal needs { std.sys.Stdio } {
+    let problem = storage_refusal(kind)
+    log_event("storage", problem.status, "", "${kind}")
+    move problem
+}
+
 /// Receive the multipart body into `dir`. Returns the finished form, or why it was refused.
 /// A refused body is still read to the end, so the client gets the answer.
 fn receive_upload(
@@ -94,26 +132,29 @@ fn receive_upload(
     dir: str,
     browser: bool,
     limits: Limits,
-) -> Form needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+) -> Form needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let part = "${dir}/upload.part"
-    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
+    let file = try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let problem = unstorable(kind)
+            let form = read_form(mut socket, start, token, browser, limits, { _ => .None })?
+            if form.refused is .None { form.refused = .Some(move problem) }
+            return move form
+        },
+    }
     defer std.sys.Fs.close_quiet(move file)
-    let parser = multipart(token)
-    let form = Form { browser }
-    let until = std.sys.Clock.now() + limits.upload_timeout_ns
-    let status = receive_body(mut socket, start, limits.upload_bytes + MULTIPART_OVERHEAD, limits.io_timeout_ns, until, { chunk =>
-        if form.refused is .None {
-            parser.pending.push_bytes(chunk)
-            form.consume(mut parser, file, limits)
+    let form = read_form(mut socket, start, token, browser, limits, { data =>
+        try { std.sys.Fs.write_all(file, data)?; .None } catch {
+            std.sys.IoError { kind, .. } => .Some(storage_refusal(kind)),
         }
     })?
-    if status != 200 {
-        form.refused = .Some(if status == 413 { refusal(413, "The file is larger than the upload limit.") } else { bad_upload() })
-    } else if form.refused is .None {
-        if !parser.complete() { form.refused = .Some(bad_upload()) }
-        else if form.filename == "" { form.refused = .Some(refusal(400, "Choose a CBZ file to convert.")) }
-        else if form.file_bytes == 0 { form.refused = .Some(refusal(400, "The file is empty.")) }
-        else { std.sys.Fs.rename(part, "${dir}/${form.filename}")? }
+    if form.refused is .None {
+        try { std.sys.Fs.rename(part, "${dir}/${form.filename}")? } catch {
+            std.sys.IoError { kind, .. } => form.refused = .Some(unstorable(kind)),
+        }
     }
     move form
 }
@@ -135,10 +176,9 @@ fn stage_upload(
     number: u64,
     dir: str,
     browser: bool,
-) -> Staged needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, inkpipe.settings.Settings }
+) -> Staged needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings }
     fails { std.sys.IoError } {
     errdefer discard_upload(hub, number, dir)
-    std.sys.Fs.create_dir_mode(dir, 0o700)?
     let form = receive_upload(mut socket, start, token, dir, browser, hub.limits)?
     let staged = Staged { problem: form.refused.clone() }
     let retry = ""

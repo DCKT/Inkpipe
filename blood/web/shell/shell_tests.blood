@@ -72,3 +72,17 @@ test "typed request state rejects older and duplicate answers" {
     state.finish(retry, .Ok(3))
     assert state.phase is .Succeeded(3)
 }
+
+test "a multipart delimiter counts only when a line ends or the body does" {
+    let marker = std.bytes.of_str("\r\n--proof")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"PK\x03\x04\xff\x00\r\n--proof-not-a-delimiter\r\n--proof--still-data\r\n--proofs")
+    let end = body.len()
+    for closing in ["\r\n--proof--\r\n", "\r\n--proof--", "\r\n--proof\r\n"] {
+        let whole = std.bytes.Bytes.new()
+        whole.push_bytes(body.view_of())
+        whole.push_str(closing)
+        assert next_part(whole.view_of(), 0, marker.view_of()) == end
+    }
+    assert next_part(body.view_of(), 0, marker.view_of()) == body.len()
+}

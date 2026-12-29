@@ -24,10 +24,15 @@ struct Job {
     /// Query string that reopens the form with this job's choices.
     retry: str = "",
     finished_ns: u64 = 0,
+    /// Open event streams following this job.
+    watchers: u64 = 0,
 }
 
 struct Registry {
     jobs: Vec<Job> = [],
+    /// Jobs that left the table while streams still follow them. Holds no files, and no
+    /// request can find them by ID.
+    retired: Vec<Job> = [],
     sequence: u64 = 0,
 }
 
@@ -78,6 +83,7 @@ fn Registry.take(mut registry: Registry, at: u64) -> Leftover {
     let index = 0u64
     for job in move std.mem.take(mut registry.jobs) {
         if index != at { kept.push(move job) }
+        else if job.watchers > 0 { registry.retired.push(move job) }
         index += 1
     }
     registry.jobs = move kept
@@ -86,22 +92,29 @@ fn Registry.take(mut registry: Registry, at: u64) -> Leftover {
 
 /// Claim capacity before reading an upload. A full table drops its oldest failure,
 /// which holds no files.
-fn Registry.reserve(mut registry: Registry, id: str, input_dir: str, limits: Limits) -> Option<u64> {
+fn Registry.reserve(mut registry: Registry, id: str, input_dir: str, limits: Limits) -> Result<u64, Refusal> {
+    let pending = refusal(503, "Too many conversions are pending. Try again shortly.")
     let active = 0u64
+    let finished = false
     let failed: Option<u64> = .None
     for at in 0..registry.jobs.len() {
         if registry.jobs[at].phase.active() { active += 1 }
-        else if registry.jobs[at].phase is .Failed { .. } && failed is .None { failed = .Some(at) }
+        else if registry.jobs[at].phase is .Done { .. } { finished = true }
+        else if failed is .None { failed = .Some(at) }
     }
-    if active > limits.queue_capacity { return .None }
+    if active > limits.queue_capacity { return .Err(pending) }
     if registry.jobs.len() >= limits.max_jobs {
-        let .Some(at) = failed else { return .None }
+        let .Some(at) = failed else {
+            return .Err(if finished {
+                refusal(503, "Too many finished books are waiting for download. Download one, or wait for one to expire.")
+            } else { pending })
+        }
         let _ = registry.take(at)
     }
     registry.sequence += 1
     let number = registry.sequence
     registry.jobs.push(Job { id: id.clone(), number, input_dir: input_dir.clone() })
-    .Some(number)
+    .Ok(number)
 }
 
 fn Registry.abandon(mut registry: Registry, number: u64) {
@@ -143,14 +156,46 @@ fn Registry.finish(
     Leftover { input_dir, output_dir: "" }
 }
 
+fn Job.view(job: Job) -> Snapshot {
+    Snapshot { phase: job.phase.clone(), messages: job.messages.clone(), retry: job.retry.clone() }
+}
+
 fn Registry.snapshot(registry: Registry, id: str) -> Option<Snapshot> {
     let .Some(at) = registry.index(id) else { return .None }
     if registry.jobs[at].phase is .Uploading { return .None }
-    .Some(Snapshot {
-        phase: registry.jobs[at].phase.clone(),
-        messages: registry.jobs[at].messages.clone(),
-        retry: registry.jobs[at].retry.clone(),
-    })
+    .Some(registry.jobs[at].view())
+}
+
+/// Follow a job by ID. The number keeps reading it after another client takes the book.
+fn Registry.watch(mut registry: Registry, id: str) -> Option<u64> {
+    let .Some(at) = registry.index(id) else { return .None }
+    if registry.jobs[at].phase is .Uploading { return .None }
+    registry.jobs[at].watchers += 1
+    .Some(registry.jobs[at].number)
+}
+
+fn Registry.watched(registry: Registry, number: u64) -> Option<Snapshot> {
+    if registry.numbered(number) is .Some(at) { return .Some(registry.jobs[at].view()) }
+    for job in registry.retired {
+        if job.number == number { return .Some(job.view()) }
+    }
+    .None
+}
+
+fn Registry.unwatch(mut registry: Registry, number: u64) {
+    if registry.numbered(number) is .Some(at) {
+        registry.jobs[at].watchers -= 1
+        return
+    }
+    let kept: Vec<Job> = []
+    for job in move std.mem.take(mut registry.retired) {
+        if job.number == number {
+            if job.watchers == 1 { continue }
+            job.watchers -= 1
+        }
+        kept.push(move job)
+    }
+    registry.retired = move kept
 }
 
 struct Book {

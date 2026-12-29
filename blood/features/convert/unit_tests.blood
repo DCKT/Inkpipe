@@ -76,11 +76,11 @@ test "options overlay saved settings without changing them" {
 test "the registry bounds reservations, hands a book out once and expires only finished jobs" {
     let registry = Registry {}
     let limits = Limits { queue_capacity: 1, max_jobs: 3 }
-    let .Some(first) = registry.reserve("a", "/in/a", limits) else { assert false; return }
+    let .Ok(first) = registry.reserve("a", "/in/a", limits) else { assert false; return }
     assert registry.snapshot("a") is .None
     assert registry.claim("a") is .Missing
-    let .Some(second) = registry.reserve("b", "/in/b", limits) else { assert false; return }
-    assert registry.reserve("c", "/in/c", limits) is .None
+    let .Ok(second) = registry.reserve("b", "/in/b", limits) else { assert false; return }
+    assert registry.reserve("c", "/in/c", limits) is .Err(_)
     registry.queued(first, "")
     registry.started(first)
     assert registry.claim("a") is .NotReady
@@ -88,9 +88,9 @@ test "the registry bounds reservations, hands a book out once and expires only f
     assert input.input_dir == "/in/a" && input.output_dir == ""
     registry.queued(second, "")
     let _ = registry.finish(second, .Failed { message: "no" }, "", "", 10)
-    assert registry.reserve("c", "/in/c", limits) is .Some(_)
+    assert registry.reserve("c", "/in/c", limits) is .Ok(_)
     // A full table drops the failure, never an unclaimed book.
-    assert registry.reserve("d", "/in/d", limits) is .Some(_)
+    assert registry.reserve("d", "/in/d", limits) is .Ok(_)
     assert registry.index("b") is .None && registry.index("a") is .Some(_)
     assert registry.expire(100, 1000).is_empty()
     let claimed = registry.claim("a")

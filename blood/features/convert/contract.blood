@@ -15,14 +15,21 @@ pub struct Limits {
     pub job_ttl_ns: u64 = 600_000_000_000,
     pub keepalive_ns: u64 = 5_000_000_000,
     /// Connection handlers. Streaming routes hold at most `uploads + event_streams + downloads`.
-    pub workers: u64 = 32,
+    pub workers: u64 = 48,
     pub uploads: u64 = 3,
     pub event_streams: u64 = 12,
     pub downloads: u64 = 6,
-    pub head_timeout_ns: u64 = 10_000_000_000,
+    /// Deadline for a request head, and the longest stall in a buffered body.
+    pub head_timeout_ns: u64 = 2_000_000_000,
+    /// Deadline for a whole buffered body, on routes other than the upload.
+    pub body_timeout_ns: u64 = 5_000_000_000,
     /// Longest stall while reading a request body or writing a response chunk.
     pub io_timeout_ns: u64 = 30_000_000_000,
     pub upload_timeout_ns: u64 = 3_600_000_000_000,
+    /// Longest whole download, however steadily the client reads.
+    pub download_timeout_ns: u64 = 600_000_000_000,
+    /// How often an open event stream looks for news.
+    pub poll_ns: u64 = 50_000_000,
 }
 
 /// A refused request, with the status and a message that is safe to show.
@@ -32,6 +39,16 @@ pub struct Refusal {
 }
 
 fn refusal(status: u16, message: str) -> Refusal { Refusal { status, message: message.clone() } }
+
+/// The server could not keep an upload.
+fn storage_refusal(kind: std.sys.IoKind) -> Refusal {
+    let full = match kind {
+        .Other { code } => code == std.os.ENOSPC,
+        _ => false,
+    }
+    if full { refusal(507, "Could not store the upload. Check free disk space.") }
+    else { refusal(500, "Could not store the upload. Check the server's data directory.") }
+}
 
 /// The uploaded name becomes a file name, a KCC title and the download name.
 fn check_filename(name: str) -> Option<Refusal> {

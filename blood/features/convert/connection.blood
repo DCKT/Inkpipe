@@ -57,6 +57,11 @@ fn request_of(start: RequestStart, body: [u8]) -> http.Request {
     http.Request.from_wire(wire, move rx)
 }
 
+/// `HEAD` answers carry the headers only.
+fn body_mode(start: RequestStart) -> http.BodyMode {
+    if start.head.method is .Head { .HeadOnly } else { .Full }
+}
+
 fn send(mut socket: http.Socket, move response: http.Response, limits: Limits, mode: http.BodyMode = .Full)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let tx = std.bytes.Bytes.new()
