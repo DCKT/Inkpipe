@@ -31,7 +31,7 @@ priv fn write_fixture(mut db: inkpipe.db.Connection) needs { inkpipe.db.Native, 
     let _ = inkpipe.store.update_job(mut db, job.id, inkpipe.store.JobUpdate { stage: .Some(.Done), progress: .Some(100.0) })?
     let watch = inkpipe.store.create_watch(mut db, inkpipe.store.WatchFields {
         name: "Blood fixture watch", enabled: false, query: "fixture", interval_seconds: 300.0,
-        filter_groups: std.json.decode<Vec<inkpipe.store.FilterGroup>>(r#"[{"mode":"AND","substrings":["cbz"]}]"#)?,
+        filter_groups: std.json.decode<Vec<inkpipe.domain.FilterGroup>>(r#"[{"mode":"AND","substrings":["cbz"]}]"#)?,
         subfolder: .Some("Synthetic"),
     })?
     let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {

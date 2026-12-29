@@ -1,0 +1,317 @@
+namespace inkpipe.domain
+
+// Title matching shared by search, watches and Komga badges. It reproduces the
+// JavaScript behaviour of packages/shared/src/titleMatch.ts, scalar by scalar.
+
+pub const MATCH_THRESHOLD: f64 = 0.4
+
+/// JavaScript's `\s` and `trim` set. It has U+FEFF and lacks U+0085.
+priv fn js_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) ||
+        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
+}
+
+priv fn digit(c: u32) -> bool { c >= 48 && c <= 57 }
+
+/// JavaScript's `\w` without the `u` flag.
+priv fn word(c: u32) -> bool {
+    digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+priv fn lower_ascii(c: u32) -> u32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+priv fn scalars(s: str) -> Vec<u32> {
+    let out = Vec<u32>.new()
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+priv fn text(chars: [u32], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { std.text.push_scalar(mut out, chars[i]) }
+    out
+}
+
+priv fn boundary(chars: [u32], at: u64) -> bool {
+    let before = at > 0 && word(chars[at - 1])
+    let after = at < chars.len && word(chars[at])
+    before != after
+}
+
+/// Removes every `open … close` span. The first `close` after an `open` ends it.
+priv fn strip_spans(chars: [u32], open: u32, close: u32) -> Vec<u32> {
+    let out = Vec<u32>.new()
+    let at = 0u64
+    let closing = true
+    while at < chars.len {
+        if chars[at] == open && closing {
+            let end = at + 1
+            while end < chars.len && chars[end] != close { end += 1 }
+            if end < chars.len {
+                at = end + 1
+                continue
+            }
+            closing = false
+        }
+        out.push(chars[at])
+        at += 1
+    }
+    out
+}
+
+/// The end of an ASCII case-insensitive literal at `at`.
+priv fn literal(chars: [u32], at: u64, expected: str) -> Option<u64> {
+    let i = at
+    for c: u32 in expected.chars() {
+        if i >= chars.len || lower_ascii(chars[i]) != c { return .None }
+        i += 1
+    }
+    .Some(i)
+}
+
+priv fn skip_digits(chars: [u32], at: u64) -> u64 {
+    let i = at
+    while i < chars.len && digit(chars[i]) { i += 1 }
+    i
+}
+
+/// `\s*\d+(\.\d+)?\b` from `at`.
+priv fn numbering(chars: [u32], at: u64) -> Option<u64> {
+    let i = at
+    while i < chars.len && js_space(chars[i]) { i += 1 }
+    let whole = skip_digits(chars, i)
+    if whole == i { return .None }
+    if whole + 1 < chars.len && chars[whole] == '.' && digit(chars[whole + 1]) {
+        let fraction = skip_digits(chars, whole + 1)
+        if boundary(chars, fraction) { return .Some(fraction) }
+    }
+    if boundary(chars, whole) { .Some(whole) } else { .None }
+}
+
+/// `\b(v|vol\.?|volume|ch\.?|chapter)\s*\d+(\.\d+)?\b`
+priv fn volume_marker(chars: [u32], at: u64) -> Option<u64> {
+    if !boundary(chars, at) { return .None }
+    for name in ["v", "vol.", "vol", "volume", "ch.", "ch", "chapter"] {
+        if literal(chars, at, name) is .Some(after) {
+            if numbering(chars, after) is .Some(end) { return .Some(end) }
+        }
+    }
+    .None
+}
+
+/// `\b\d{3,4}p\b`
+priv fn resolution_marker(chars: [u32], at: u64) -> Option<u64> {
+    if !boundary(chars, at) { return .None }
+    let digits = skip_digits(chars, at) - at
+    if digits < 3 || digits > 4 { return .None }
+    let p = at + digits
+    if p >= chars.len || lower_ascii(chars[p]) != 'p' || !boundary(chars, p + 1) { return .None }
+    .Some(p + 1)
+}
+
+priv fn strip_matches(chars: [u32], matches: ([u32], u64) -> Option<u64>) -> Vec<u32> {
+    let out = Vec<u32>.new()
+    let at = 0u64
+    while at < chars.len {
+        if matches(chars, at) is .Some(end) {
+            at = end
+            continue
+        }
+        out.push(chars[at])
+        at += 1
+    }
+    out
+}
+
+priv fn strip_extension(mut chars: Vec<u32>) {
+    for extension in [".cbz", ".cbr", ".zip", ".rar", ".epub", ".pdf", ".7z"] {
+        if extension.len() > chars.len() { continue }
+        let from = chars.len() - extension.len()
+        if literal(chars.view_of(), from, extension) is .Some(_) {
+            while chars.len() > from { let _ = try { chars.pop()? } catch { NotFound => return } }
+            return
+        }
+    }
+}
+
+/// Turns a release title into a plain series name.
+pub fn clean_title(raw: str) -> str {
+    let chars = scalars(raw)
+    let chars = strip_spans(chars.view_of(), '[', ']')
+    let chars = strip_spans(chars.view_of(), '(', ')')
+    let chars = strip_matches(chars.view_of(), volume_marker)
+    let chars = strip_matches(chars.view_of(), resolution_marker)
+    strip_extension(mut chars)
+
+    let dashed = Vec<u32>.new()
+    let previous_dash = false
+    for c in chars.view_of() {
+        let dash = c == '-' || c == '_'
+        if !dash { dashed.push(c) } else if !previous_dash { dashed.push(' ') }
+        previous_dash = dash
+    }
+
+    let spaced = Vec<u32>.new()
+    let at = 0u64
+    while at < dashed.len() {
+        let end = at
+        while end < dashed.len() && js_space(dashed[end]) { end += 1 }
+        if end >= at + 2 {
+            spaced.push(' ')
+            at = end
+        } else {
+            spaced.push(dashed[at])
+            at += 1
+        }
+    }
+
+    let from = 0u64
+    let to = spaced.len()
+    while from < to && js_space(spaced[from]) { from += 1 }
+    while to > from && js_space(spaced[to - 1]) { to -= 1 }
+    text(spaced.view_of(), from, to)
+}
+
+priv fn cased(c: u32) -> bool {
+    let value = std.text.Char(c)
+    std.text.lower_char(value) != value || std.text.upper_char(value) != value
+}
+
+/// An approximation of Unicode's Case_Ignorable, enough for the final sigma rule.
+priv fn case_ignorable(c: u32) -> bool {
+    c == 39 || c == 46 || c == 58 || c == 94 || c == 96 || c == 168 || c == 173 || c == 175 || c == 180 ||
+        c == 183 || c == 184 || (c >= 688 && c <= 879) || c == 900 || c == 901 || c == 903 ||
+        (c >= 8203 && c <= 8207) || c == 8216 || c == 8217 || c == 8228 || c == 8231 ||
+        (c >= 65024 && c <= 65039) || c == 65279
+}
+
+priv fn final_sigma(chars: [u32], at: u64) -> bool {
+    let before = at
+    while before > 0 && case_ignorable(chars[before - 1]) { before -= 1 }
+    if before == 0 || !cased(chars[before - 1]) { return false }
+    let after = at + 1
+    while after < chars.len && case_ignorable(chars[after]) { after += 1 }
+    after == chars.len || !cased(chars[after])
+}
+
+/// JavaScript's `toLowerCase`: simple mappings, `İ` to two scalars and the final sigma.
+pub fn js_lower(s: str) -> str {
+    let chars = scalars(s)
+    let out = ""
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if c == 304 {
+            out.push("i")
+            std.text.push_scalar(mut out, 775)
+        } else if c == 931 {
+            std.text.push_scalar(mut out, if final_sigma(chars.view_of(), i) { 962 } else { 963 })
+        } else {
+            std.text.push_scalar(mut out, std.text.lower_char(std.text.Char(c)))
+        }
+    }
+    out
+}
+
+/// Distinct windows of three UTF-16 code units over the padded, lowered text.
+priv fn trigrams(s: str) -> Set<u64> {
+    let units = Vec<u64>.new()
+    units.push(32)
+    units.push(32)
+    for c: u32 in js_lower(s).chars() {
+        let value = c.to_u64()
+        if value < 65_536 {
+            units.push(value)
+        } else {
+            units.push(55_296 + (value - 65_536) / 1024)
+            units.push(56_320 + (value - 65_536) % 1024)
+        }
+    }
+    units.push(32)
+    units.push(32)
+    let out = Set<u64>.new()
+    for i in 0..units.len() - 2 {
+        let _ = out.insert(units[i] * 4_294_967_296 + units[i + 1] * 65_536 + units[i + 2])
+    }
+    out
+}
+
+/// Jaccard similarity of the two trigram sets.
+pub fn trigram_score(a: str, b: str) -> f64 {
+    let left = trigrams(a)
+    let right = trigrams(b)
+    let shared = 0u64
+    for trigram in left.items_view() {
+        if right.contains(trigram) { shared += 1 }
+    }
+    shared.to_f64() / (left.len() + right.len() - shared).to_f64()
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum FilterMode {
+    @std.Json(rename: "AND")
+    And,
+    @std.Json(rename: "OR")
+    Or,
+}
+
+@derive(std.Json)
+pub struct FilterGroup {
+    pub mode: FilterMode,
+    pub substrings: Vec<str>,
+}
+
+/// Every group must pass. An empty AND group passes and an empty OR group fails.
+pub fn matches_filter(title: str, groups: [FilterGroup]) -> bool {
+    let lowered = js_lower(title)
+    for i in 0..groups.len {
+        let all = groups[i].mode is .And
+        let passed = all
+        for part in groups[i].substrings.view_of() {
+            let hit = lowered.contains(js_lower(part))
+            if all && !hit { passed = false }
+            if !all && hit { passed = true }
+        }
+        if !passed { return false }
+    }
+    true
+}
+
+/// A library series a release can be matched against.
+pub struct SeriesName {
+    pub id: str,
+    pub name: str,
+    pub title: str,
+    pub books_count: i64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MatchResult {
+    pub series_id: str,
+    pub series_name: str,
+    pub score: f64,
+    pub books_count: i64,
+}
+
+/// The first of the best-scoring series at or above the threshold.
+pub fn find_best_match(raw_title: str, series: [SeriesName], threshold: f64 = MATCH_THRESHOLD) -> Option<MatchResult> {
+    let cleaned = clean_title(raw_title)
+    let best: Option<u64> = .None
+    let best_score = 0.0
+    for i in 0..series.len {
+        let by_name = trigram_score(cleaned, series[i].name)
+        let by_title = trigram_score(cleaned, series[i].title)
+        let score = if by_title > by_name { by_title } else { by_name }
+        if score >= threshold && (best is .None || score > best_score) {
+            best = .Some(i)
+            best_score = score
+        }
+    }
+    let .Some(i) = best else { return .None }
+    .Some(MatchResult {
+        series_id: series[i].id.clone(),
+        series_name: if series[i].title == "" { series[i].name.clone() } else { series[i].title.clone() },
+        score: best_score,
+        books_count: series[i].books_count,
+    })
+}

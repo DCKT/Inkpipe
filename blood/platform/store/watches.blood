@@ -1,25 +1,11 @@
 namespace inkpipe.store
 
-@derive(std.Json, Copy, Eq)
-pub enum FilterMode {
-    @std.Json(rename: "AND")
-    And,
-    @std.Json(rename: "OR")
-    Or,
-}
-
-@derive(std.Json)
-pub struct FilterGroup {
-    pub mode: FilterMode,
-    pub substrings: Vec<str>,
-}
-
 pub struct WatchFields {
     pub name: str,
     pub enabled: bool,
     pub query: str,
     pub interval_seconds: f64,
-    pub filter_groups: Vec<FilterGroup>,
+    pub filter_groups: Vec<inkpipe.domain.FilterGroup>,
     pub subfolder: Option<str> = .None,
 }
 
@@ -40,7 +26,7 @@ pub struct WatchUpdate {
     pub enabled: Option<bool> = .None,
     pub query: Option<str> = .None,
     pub interval_seconds: Option<f64> = .None,
-    pub filter_groups: Option<Vec<FilterGroup>> = .None,
+    pub filter_groups: Option<Vec<inkpipe.domain.FilterGroup>> = .None,
     pub subfolder: Option<Option<str>> = .None,
 }
 
@@ -132,7 +118,7 @@ priv fn decode_watch(stmt: inkpipe.db.Statement) -> Watch
         id: inkpipe.domain.WatchId { value: integer(stmt, 0)? },
         fields: WatchFields {
             name: text(stmt, 1)?, enabled: integer(stmt, 2)? != 0, query: text(stmt, 3)?,
-            interval_seconds: number(stmt, 4)?, filter_groups: std.json.decode<Vec<FilterGroup>>(text(stmt, 5)?)?,
+            interval_seconds: number(stmt, 4)?, filter_groups: std.json.decode<Vec<inkpipe.domain.FilterGroup>>(text(stmt, 5)?)?,
             subfolder: optional_text(stmt, 6)?,
         },
         created_at: text(stmt, 7)?, updated_at: text(stmt, 8)?,

@@ -128,14 +128,14 @@ test "watches and alerts round-trip legacy JSON and isolate scoped IDs and GUIDs
         let db = inkpipe.db.Connection.open(temp.join("inkpipe.db")?)?
         defer inkpipe.db.Connection.close(move db)
         migrate(mut db)?
-        let filters = std.json.decode<Vec<FilterGroup>>(r#"[{"mode":"OR","substrings":["é","cbz"]}]"#)?
+        let filters = std.json.decode<Vec<inkpipe.domain.FilterGroup>>(r#"[{"mode":"OR","substrings":["é","cbz"]}]"#)?
         let first = create_watch(mut db, WatchFields {
             name: "Books", enabled: true, query: "manga", interval_seconds: 300.5,
             filter_groups: filters.clone(), subfolder: .Some("Manga"),
         })?
         let second = create_watch(mut db, WatchFields {
             name: "Comics", enabled: false, query: "comics", interval_seconds: 600.0,
-            filter_groups: Vec<FilterGroup>.new(),
+            filter_groups: Vec<inkpipe.domain.FilterGroup>.new(),
         })?
         assert list_enabled_watches(mut db)?.len() == 1
         let update = update_watch(mut db, first.id, WatchUpdate { subfolder: .Some(.None) })?
