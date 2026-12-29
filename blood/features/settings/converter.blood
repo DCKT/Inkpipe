@@ -1,0 +1,87 @@
+namespace inkpipe.settings
+
+/// The settings the Rust runner accepts. Omitted values keep their saved representation.
+@derive(Copy)
+pub struct ConverterPatch {
+    pub profile: Option<inkpipe.kcc.Profile> = .None,
+    pub format: Option<inkpipe.kcc.Format> = .None,
+    pub cropping: Option<inkpipe.kcc.Cropping> = .None,
+    pub erase_rainbow: Option<bool> = .None,
+    pub no_kepub: Option<bool> = .None,
+}
+
+pub struct Compatibility {
+    pub supported: bool,
+    pub unsupported_profile: Option<str>,
+    pub unsupported_format: Option<str>,
+    pub ignored_options: Vec<str>,
+}
+
+pub fn format_name(format: inkpipe.domain.KccFormat) -> str {
+    match format {
+        .Auto => "Auto",
+        .Epub => "EPUB",
+        .Cbz => "CBZ",
+        .Mobi => "MOBI",
+        .Kfx => "KFX",
+        .Pdf => "PDF",
+    }
+}
+
+pub fn cropping_name(cropping: inkpipe.domain.KccMode) -> str {
+    match cropping {
+        .Zero => "0",
+        .One => "1",
+        .Two => "2",
+    }
+}
+
+pub fn compatibility(config: inkpipe.domain.KccConfig) -> Compatibility {
+    let bad_profile = inkpipe.kcc.parse_profile(config.profile) is .None
+    let format = format_name(config.format)
+    let bad_format = inkpipe.kcc.parse_format(format) is .None
+    Compatibility {
+        supported: !bad_profile && !bad_format,
+        unsupported_profile: if bad_profile { .Some(config.profile.clone()) } else { .None },
+        unsupported_format: if bad_format { .Some(format) } else { .None },
+        ignored_options: [
+            "dockerImage", "engine", "rustBinaryPath",
+            "mangaStyle", "webtoon", "twoPanel", "upscale", "stretch", "hq", "gamma",
+            "croppingPower", "forceColor", "forcePng", "noAutoContrast", "blackBorders",
+            "whiteBorders", "splitter", "noProcessing", "coverFill", "batchSplit",
+            "targetSize", "customWidth", "customHeight",
+        ],
+    }
+}
+
+/// Apply only Rust controls, leaving the legacy fields available for export.
+pub fn apply_converter(mut config: inkpipe.domain.KccConfig, patch: ConverterPatch) {
+    if patch.profile is .Some(profile) { config.profile = profile.id() }
+    if patch.format is .Some(format) {
+        config.format = match format {
+            .Auto => .Auto,
+            .Epub => .Epub,
+            .Cbz => .Cbz,
+        }
+    }
+    if patch.cropping is .Some(cropping) {
+        config.cropping = match cropping {
+            .Off => .Zero,
+            .Enabled => .One,
+            .LegacyAggressive => .Two,
+        }
+    }
+    if patch.erase_rainbow is .Some(value) { config.erase_rainbow = value }
+    if patch.no_kepub is .Some(value) { config.no_kepub = value }
+}
+
+pub fn converter_options(config: inkpipe.domain.KccConfig) -> Option<inkpipe.kcc.Options> {
+    let .Some(profile) = inkpipe.kcc.parse_profile(config.profile) else { return .None }
+    let .Some(format) = inkpipe.kcc.parse_format(format_name(config.format)) else { return .None }
+    let .Some(cropping) = inkpipe.kcc.parse_cropping(cropping_name(config.cropping)) else { return .None }
+    .Some(inkpipe.kcc.Options {
+        profile, format, cropping,
+        erase_rainbow: config.erase_rainbow,
+        no_kepub: config.no_kepub,
+    })
+}

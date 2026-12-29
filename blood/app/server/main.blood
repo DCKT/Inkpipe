@@ -22,8 +22,9 @@ pub fn serve(port: u16) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Po
     }, { _ => http.TickAction.Continue })?
 }
 
-layer ShellBrowser: Browser {
+layer ShellBrowser: Browser needs { inkpipe.settings.Settings } {
     fn respond(req: http.Request) -> Option<http.Response> {
+        if req.path() == b"/settings" { return .Some(settings_browser(req)) }
         inkpipe.web.shell.browser_response(req)
     }
 }
@@ -32,7 +33,13 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.s
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
-    provide { EmptyApi, ShellBrowser, Site(root, false) } {
-        serve(port)?
+    let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
+        fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to an explicit data directory")
+    }
+    provide { inkpipe.db.Native, std.Unsafe } {
+        init_settings(data)?
+        provide { LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(root, false) } {
+            serve(port)?
+        }
     }
 }

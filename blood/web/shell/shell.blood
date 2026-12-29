@@ -4,14 +4,12 @@ priv fn accepts_html(accept: str) -> bool {
     for entry in std.text.split(accept, ",") {
         let media = std.text.split(entry, ";")
         if media.len() == 0 || !media[0].trim_view().eq_ignore_ascii_case("text/html") { continue }
-        let allowed = true
-        for index in 1..media.len() {
+        let allowed = for index in 1..media.len() {
             let param = media[index].trim()
             if param == "q=0" || param == "q=0." || param == "q=0.0" || param == "q=0.00" || param == "q=0.000" {
-                allowed = false
-                break
+                break false
             }
-        }
+        } else { true }
         if allowed { return true }
     }
     false

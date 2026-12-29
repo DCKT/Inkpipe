@@ -1,0 +1,120 @@
+namespace inkpipe.settings
+
+// Route IDs are reserved in this app for the four legacy settings operations.
+priv const GET: u32 = 100
+priv const UPDATE: u32 = 101
+priv const EXPORT: u32 = 102
+priv const IMPORT: u32 = 103
+
+@derive(std.Json, Copy)
+priv struct Saved { success: bool = true }
+
+pub layer Api: http.App needs { Settings, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/settings", GET)?
+        b.add(.Post, "/api/settings", UPDATE)?
+        b.add(.Get, "/api/settings/export", EXPORT)?
+        b.add(.Post, "/api/settings/import", IMPORT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !local_request(req) { return no_store(http.Response.status(403)) }
+        let response = match req.route_id() {
+            GET => get(false),
+            EXPORT => get(true),
+            UPDATE => write(req, false),
+            IMPORT => write(req, true),
+            _ => http.Response.status(404),
+        }
+        no_store(move response)
+    }
+}
+
+/// Settings responses contain local configuration and must stay out of HTTP caches.
+pub fn no_store(move response: http.Response) -> http.Response {
+    response.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn get(download: bool) -> http.Response needs { Settings, std.sys.Clock } {
+    let config = try { Settings.load()? } catch {
+        error => return http.Response.json(
+            storage_status(error),
+            inkpipe.domain.ApiError.ConfigLoadError { message: "Could not load settings" },
+        ),
+    }
+    let response = http.Response.json(200, config)
+    if !download { return response }
+    let utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let date = utc[0..10]
+    response.with_header("Content-Disposition", "attachment; filename=\"inkpipe-settings-${date}.json\"")
+}
+
+priv fn write(req: http.Request, importing: bool) -> http.Response needs { Settings } {
+    let content_type = req.header("Content-Type") ?? ""
+    let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
+    if !content_type[0..separator].trim().eq_ignore_ascii_case("application/json") {
+        return http.Response.status(415)
+    }
+    let document = try { std.bytes.to_str(req.body_bytes())? } catch {
+        std.Malformed { .. } => return bad_document(importing, .BadShape),
+    }
+    let config = try { decode_document(document)? } catch {
+        error => return bad_document(importing, error),
+    }
+    try {
+        Settings.replace(config)?
+        http.Response.json(200, Saved {})
+    } catch {
+        InvalidDocument.TooLarge => bad_document(importing, .TooLarge),
+        InvalidDocument.UrlCredentials => bad_document(importing, .UrlCredentials),
+        InvalidDocument.BadShape => bad_document(importing, .BadShape),
+        error => http.Response.json(
+            storage_status(error),
+            inkpipe.domain.ApiError.ConfigSaveError { message: "Could not save settings" },
+        ),
+    }
+}
+
+pub fn storage_status(error: StorageFailure) -> u16 {
+    if error is .Busy { 503 } else { 500 }
+}
+
+pub fn document_error(error: InvalidDocument) -> str {
+    match error {
+        .BadShape => "Invalid settings format",
+        .UrlCredentials => "Use the dedicated credential field instead of including credentials in a URL",
+        .TooLarge => "The complete settings backup must be at most 60 KiB.",
+    }
+}
+
+pub fn document_status(error: InvalidDocument, importing: bool) -> u16 {
+    if error is .TooLarge { return 413 }
+    if importing { 422 } else { 400 }
+}
+
+priv fn bad_document(importing: bool, error: InvalidDocument) -> http.Response {
+    let message = document_error(error)
+    let status = document_status(error, importing)
+    if importing { return http.Response.json(status, inkpipe.domain.ApiError.SettingsImportError { message }) }
+    http.Response.json(status, inkpipe.domain.ApiError.RequestValidationError { message })
+}
+
+/// Protect the local server from DNS rebinding and cross-origin browser requests.
+pub fn local_request(req: http.Request) -> bool {
+    let host = std.text.ascii_lower_str(req.header("Host") ?? "")
+    if !loopback_host(host) { return false }
+    if req.header("Sec-Fetch-Site") is .Some(site) {
+        if site != "same-origin" && site != "none" { return false }
+    }
+    if req.header("Origin") is .Some(origin) { return origin == "http://${host}" }
+    true
+}
+
+priv fn loopback_host(host: str) -> bool {
+    let separator = std.text.find_byte_in(host, 0, host.len(), ':')
+    let name = host[0..separator]
+    if name != "localhost" && name != "127.0.0.1" { return false }
+    if separator == host.len() { return true }
+    let port = std.text.parse_u64(host[separator + 1..host.len()]) ?? 0
+    port > 0 && port <= 65_535
+}

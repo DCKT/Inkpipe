@@ -1,0 +1,185 @@
+namespace inkpipe.web.shell
+
+priv fn html_escape(value: str) -> str {
+    let entities = std.text.replace(value, "&", "&amp;")
+    let entities = std.text.replace(entities, "<", "&lt;")
+    let entities = std.text.replace(entities, ">", "&gt;")
+    let entities = std.text.replace(entities, "\"", "&quot;")
+    std.text.replace(entities, "'", "&#39;")
+}
+
+priv fn field_attributes(phase: SettingsPhase, field: str, hint: bool = false) -> str {
+    if phase is .Invalid(error) && error.field == field {
+        let description = if hint { "${field}-hint ${field}-error" } else { "${field}-error" }
+        return " aria-invalid=\"true\" aria-describedby=\"${description}\""
+    }
+    if hint { " aria-describedby=\"${field}-hint\"" } else { "" }
+}
+
+priv fn field_error(phase: SettingsPhase, field: str) -> str {
+    if phase is .Invalid(error) && error.field == field {
+        return "<p id=\"${field}-error\" class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(error.message)}</p>"
+    }
+    ""
+}
+
+priv fn text_field(id: str, label: str, value: str, phase: SettingsPhase, hint: str = "", url: bool = false) -> str {
+    let input_mode = if url { " inputmode=\"url\" autocapitalize=\"none\" spellcheck=\"false\"" } else { "" }
+    let note = if hint == "" { "" } else { "<p class=\"hint\" id=\"${id}-hint\">${hint}</p>" }
+    """
+    <div>
+      <label class="field" for="${id}">${label}</label>
+      <input id="${id}" name="${id}" type="text" value="${html_escape(value)}"${input_mode}${field_attributes(phase, id, hint != "")}>
+      ${note}
+      ${field_error(phase, id)}
+    </div>
+    """
+}
+
+priv fn url_field(id: str, label: str, value: str, phase: SettingsPhase, hint: str = "") -> str {
+    if !url_has_credentials(value) { return text_field(id, label, value, phase, hint, true) }
+    """
+    ${text_field(id, label, "", phase, "The saved address contains credentials. Enter a replacement address or remove it.", true)}
+    <label class="settings-checkbox">
+      <input type="checkbox" name="${id}-clear" value="yes">
+      Remove saved address
+    </label>
+    """
+}
+
+priv fn secret_field(id: str, label: str, configured: bool, phase: SettingsPhase) -> str {
+    let hint = if configured {
+        "A value is saved. Leave this blank to keep it."
+    } else {
+        "No value is saved."
+    }
+    let clear = if configured {
+        """
+        <label class="settings-checkbox">
+          <input type="checkbox" name="${id}-clear" value="yes">
+          Remove saved value
+        </label>
+        """
+    } else { "" }
+    """
+    <div>
+      <label class="field" for="${id}">${label}</label>
+      <input id="${id}" name="${id}" type="password" autocomplete="new-password" spellcheck="false"${field_attributes(phase, id, true)}>
+      <p class="hint" id="${id}-hint">${hint}</p>
+      ${clear}
+      ${field_error(phase, id)}
+    </div>
+    """
+}
+
+priv struct SettingsPanel {
+    id: str,
+    title: str,
+    description: str,
+}
+
+priv fn settings_panel(move panel: SettingsPanel, move fields: str) -> str {
+    let SettingsPanel { id, title, description } = move panel
+    """
+    <section class="panel" id="${id}" aria-labelledby="${id}-title">
+      <h2 id="${id}-title">${title}</h2>
+      <p class="hint">${description}</p>
+      <form class="settings-form" method="post" action="/settings">
+        <input type="hidden" name="section" value="${id}">
+        <div class="fields">${fields}</div>
+        <button class="button" type="submit">Save ${title}</button>
+      </form>
+    </section>
+    """
+}
+
+priv fn settings_status(phase: SettingsPhase) -> str {
+    match phase {
+        .Idle => "",
+        .Saved => "<p class=\"toast\" role=\"status\">Settings saved.</p>",
+        .Imported => "<p class=\"toast\" role=\"status\">Settings imported. Review converter compatibility below.</p>",
+        .Invalid(error) => {
+            if error.field != "" { return "" }
+            "<p class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(error.message)}</p>"
+        },
+    }
+}
+
+priv fn settings_transfer(phase: SettingsPhase) -> str {
+    """
+    <section class="panel" id="backup" aria-labelledby="backup-title">
+      <h2 id="backup-title">Import and export</h2>
+      <p class="hint">Importing replaces all settings. A backup includes credentials, so store the downloaded file securely.</p>
+      <form class="settings-form" method="post" action="/settings" enctype="multipart/form-data">
+        <div class="fields">
+          <div>
+            <label class="field" for="${SETTINGS_FILE_FIELD}">Settings JSON</label>
+            <input id="${SETTINGS_FILE_FIELD}" name="file" type="file" accept=".json,application/json" required${field_attributes(phase, SETTINGS_FILE_FIELD, true)}>
+            <p class="hint" id="${SETTINGS_FILE_FIELD}-hint">Choose a legacy or Inkpipe JSON backup up to 60 KiB.</p>
+            ${field_error(phase, SETTINGS_FILE_FIELD)}
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="button" type="submit">Import settings</button>
+          <a class="button close" href="/api/settings/export">Download backup</a>
+        </div>
+      </form>
+    </section>
+    """
+}
+
+priv fn settings_view(config: inkpipe.domain.AppConfig, phase: SettingsPhase) -> str {
+    if phase is .Invalid(error) && error.status >= 500 {
+        return document(.Settings, "Settings", "", settings_status(phase))
+    }
+    let general = settings_panel(SettingsPanel { id: "general", title: "General", description: "Set the public address used in links to Inkpipe." },
+        url_field("public-url", "Public URL", config.general.public_url, phase, "Leave blank to omit links when the address is unknown."))
+    let kcc = settings_panel(SettingsPanel { id: "kcc", title: "Converter", description: "Choose the defaults used by Rust KCC." },
+        "${converter_compatibility(config.kcc)}${converter_controls(config.kcc, phase)}")
+    let prowlarr = settings_panel(SettingsPanel { id: "prowlarr", title: "Prowlarr", description: "Connect indexers for search and watches." },
+        "${url_field("prowlarr-url", "Server URL", config.prowlarr.url, phase)}
+         ${secret_field("prowlarr-key", "API key", config.prowlarr.api_key != "", phase)}")
+    let alldebrid = settings_panel(SettingsPanel { id: "alldebrid", title: "AllDebrid", description: "Connect the service used to retrieve downloads." },
+        secret_field("alldebrid-key", "API key", config.alldebrid.api_key != "", phase))
+    let copyparty = settings_panel(SettingsPanel { id: "copyparty", title: "Copyparty", description: "Choose where Inkpipe uploads finished books." },
+        "${url_field("copyparty-url", "Server URL", config.copyparty.url, phase)}
+         ${text_field("copyparty-path", "Upload path", config.copyparty.upload_path, phase)}
+         ${secret_field("copyparty-password", "Password", config.copyparty.password != "", phase)}")
+    let komga = settings_panel(SettingsPanel { id: "komga", title: "Komga", description: "Connect a library server for browsing and matching books." },
+        "${url_field("komga-url", "Server URL", config.komga.url, phase)}
+         ${secret_field("komga-key", "API key", config.komga.api_key != "", phase)}
+         ${text_field("komga-library", "Default library ID", config.komga.default_library_id, phase)}")
+    let annas = settings_panel(SettingsPanel { id: "annas-archive", title: "Anna’s Archive", description: "Set the address and API key for Anna’s Archive." },
+        "${url_field("annas-archive-url", "Base URL", config.annas_archive.base_url, phase)}
+         ${secret_field("annas-archive-key", "API key", config.annas_archive.api_key != "", phase)}")
+    let telegram = settings_panel(SettingsPanel { id: "telegram", title: "Telegram", description: "Choose which bot and chat receive notifications." },
+        "${secret_field("telegram-token", "Bot token", config.telegram.bot_token != "", phase)}
+         ${text_field("telegram-chat", "Chat ID", config.telegram.chat_id, phase)}")
+    document(.Settings, "Settings", """
+    <nav class="settings-nav" aria-label="Settings sections">
+      <a href="#general">General</a>
+      <a href="#kcc">Converter</a>
+      <a href="#prowlarr">Prowlarr</a>
+      <a href="#alldebrid">AllDebrid</a>
+      <a href="#copyparty">Copyparty</a>
+      <a href="#komga">Komga</a>
+      <a href="#annas-archive">Anna’s Archive</a>
+      <a href="#telegram">Telegram</a>
+      <a href="#backup">Import and export</a>
+    </nav>
+    ${general}
+    ${kcc}
+    ${prowlarr}
+    ${alldebrid}
+    ${copyparty}
+    ${komga}
+    ${annas}
+    ${telegram}
+    ${settings_transfer(phase)}
+    """, settings_status(phase))
+}
+
+pub fn settings_page(config: inkpipe.domain.AppConfig, phase: SettingsPhase) -> http.Response {
+    let status: u16 = if phase is .Invalid(error) { error.status } else { 200 }
+    page_response(status, settings_view(config, phase))
+}

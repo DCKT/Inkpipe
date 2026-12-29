@@ -81,3 +81,29 @@ overflow. Touch submission displayed the missing-file error. A POST response
 paused in DevTools was canceled on navigating to Overview, which stayed
 visible without the obsolete error. The run did not exercise a physical
 mobile browser or screen reader.
+
+## Settings
+
+Open `/settings` to edit the eight settings sections. Each Save button applies
+that section only. A blank password field keeps the saved value. Enter a
+replacement or select Remove saved value to change it. Connection addresses
+that contain embedded credentials must be replaced or removed in the browser.
+
+The Converter panel reports unsupported legacy profiles and formats. Select
+a supported value before converting. Keep selections retain the saved value
+as imported, including original profile aliases. Rust KCC ignores the listed
+legacy fields, which are kept for round-trip export.
+
+Import accepts a local UTF-8 JSON backup file of up to 60 KiB. After an import
+or section edit, the complete backup must also fit within 60 KiB, including
+defaults and saved credentials. If it exceeds the limit, the page displays an
+error and keeps the previous settings. Download backup uses the legacy export
+API. The downloaded JSON includes credentials.
+
+The application handles routing and persistence for `/settings`: use
+`settings_page(config, phase)` for the HTML response and
+`decode_settings_form(request, current)` for a typed section edit or staged
+JSON text. Map parse errors to `SettingsPhase.Invalid`. If import validation
+fails, set the error field to `settings-file` to render it at the upload control.
+`converter_controls` and `decode_converter_controls` share the Rust field names
+and omitted-value semantics for use in other forms.

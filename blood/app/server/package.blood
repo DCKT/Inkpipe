@@ -2,7 +2,11 @@ Package {
     name: "inkpipe.server"
     entry: "inkpipe.server.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
+        Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "inkpipe.domain", caps: [] }
         Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
