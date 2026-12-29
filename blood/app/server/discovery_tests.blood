@@ -233,6 +233,22 @@ priv fn settle(path: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } 
     try { await_mark(path)? } catch { std.sys.IoError { .. } => assert false }
 }
 
+/// Sends more once the server is busy with its request. The server closes with those bytes
+/// unread, which can reset the connection, so what it answers is not asserted.
+priv fn keep_talking(port: u16, data: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.test.Asserts } {
+    try {
+        let fd = dial(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
+        settle("${data}/talkative-held")
+        try { std.sys.Net.send(fd, std.bytes.of_str("GET /ignored HTTP/1.1\r\n\r\n").view_of())? } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        mark("${data}/extra-sent")
+        settle("${data}/checked")
+        std.sys.Net.close_quiet(move fd)
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
 /// Releases a fake provider still waiting to accept, so a failed test ends.
 priv fn poke(port: u16) needs { std.sys.Net } {
     try { std.sys.Net.close_quiet(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))?) } catch {
@@ -259,14 +275,23 @@ priv fn hold_then_answer(listener: std.os.Fd, data: str, count: u64)
             socket.close()
         }
         mark("${data}/all-gone")
+        let next = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer next.close()
+        let _ = provider_head(mut next)?
+        provider_reply(mut next, "Served afterwards")
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
         let _ = provider_head(mut socket)?
-        mark("${data}/next-held")
-        await_mark("${data}/release")?
-        // A slow answer, so the server checks on its client several times first.
-        std.sys.Clock.sleep(std.time.millis(200))
-        provider_reply(mut socket, "Served afterwards")
+        mark("${data}/talkative-held")
+        await_mark("${data}/extra-sent")?
+        // Still asking after many checks on the client, so its bytes cancelled nothing.
+        let rest = std.bytes.Bytes.new()
+        let asking = try {
+            let _ = socket.read(mut rest, 16, std.sys.Clock.now() + 500_000_000)?
+            false
+        } catch { _ => { let _ = dbg("the read timed out"); true } }
+        assert asking
+        mark("${data}/checked")
     } catch { _ => assert false }
 }
 
@@ -305,14 +330,12 @@ test "a search whose client leaves ends its provider request and frees its slot"
                 assert told.starts_with("HTTP/1.1 502 ") && told.contains("cancelled")
                 settle("${data}/all-gone")
                 assert std.sys.Clock.now() - left_at < 5_000_000_000
-                // Bytes sent after the request are not a departure.
-                let patient = fork {
-                    raw_reply(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nGET /ignored HTTP/1.1\r\n\r\n")
-                }
-                settle("${data}/next-held")
-                mark("${data}/release")
-                let served = std.tasks.Task.join_ok(move patient)
+                let served = page_of(port, "/api/latest")
                 assert served.starts_with("HTTP/1.1 200 ") && served.contains("Served afterwards")
+                // Bytes sent after the request are not a departure.
+                let talkative = fork { keep_talking(port, data) }
+                defer std.tasks.Task.join_ok(move talkative)
+                settle("${data}/checked")
             }
         }
     }
@@ -367,6 +390,90 @@ test "a release named like the jobs panel marker reaches both forms unchanged" {
                 let shown = "value=\"&lt;!--inkpipe:jobs--&gt;\""
                 let linked = raw_reply(port, followed(port, "/search?q=${marked}", "cross-site", "navigate", "document"))
                 assert linked.contains(shown) && !linked.contains("<!--inkpipe:")
+            }
+        }
+    }
+}
+
+/// Descriptors this process holds. `/dev/fd` lists them on macOS and Linux.
+priv fn descriptors() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list("/dev/fd")?.len()
+}
+
+priv fn descriptors_once_below(limit: u64, until: u64) -> u64
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    while descriptors()? > limit && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+    descriptors()?
+}
+
+/// Answers the first `answered` searches, then waits for each of the rest to be hung up.
+priv fn answer_then_hold(listener: std.os.Fd, data: str, answered: u64, held: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        for _ in 0..answered {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer socket.close()
+            let _ = provider_head(mut socket)?
+            provider_reply(mut socket, "Answered")
+        }
+        for turn in 0..held {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer socket.close()
+            let _ = provider_head(mut socket)?
+            mark("${data}/held-${turn}")
+            let rest = std.bytes.Bytes.new()
+            try {
+                assert socket.read(mut rest, 16, std.sys.Clock.now() + 10_000_000_000)? == 0
+            } catch { _ => assert false }
+        }
+    } catch { _ => assert false }
+}
+
+/// Sends a search and closes once the provider has it.
+priv fn abandon_search(port: u16, mark_path: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.test.Asserts } {
+    try {
+        let fd = dial(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
+        settle(mark_path)
+        std.sys.Net.close_quiet(move fd)
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "answered, refused and abandoned searches give their descriptors back" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-fds")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert page_of(port, "/api/latest").starts_with("HTTP/1.1 503 ")
+                let before = descriptors()?
+                // Far more requests than the margin below, so one descriptor each would show.
+                // Each kind outnumbers the margin on its own.
+                for _ in 0..150 {
+                    assert page_of(port, "/api/latest").starts_with("HTTP/1.1 503 ")
+                    assert raw_reply(port, followed(port, "/api/latest", "cross-site", "cors", "empty")).starts_with("HTTP/1.1 403 ")
+                }
+                point_at(port, provider_port)?
+                let fake = fork { answer_then_hold(provider, data, 120, 120) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer poke(provider_port)
+                for _ in 0..120 { assert page_of(port, "/api/latest").starts_with("HTTP/1.1 200 ") }
+                for turn in 0..120 { abandon_search(port, "${data}/held-${turn}") }
+                // Abandoned requests finish on their own time.
+                let until = std.sys.Clock.now() + 10_000_000_000
+                let after = descriptors_once_below(before + 100, until)?
+                if after > before + 100 { std.test.fail_msg("descriptors grew from ${before} to ${after}") }
             }
         }
     }

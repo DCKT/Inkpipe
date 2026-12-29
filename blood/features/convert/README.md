@@ -98,6 +98,8 @@ lock differs:
   `std.tasks.sleep` stop on it; other waits must check
   `std.tasks.scope_cancelled()`. Work that must outlive the client belongs in a
   job, not in the request.
+- Watching takes one descriptor per claimed request, closed with it. If none can
+  be had, the request is not run and gets the busy answer.
 - At most `Limits.unlocked` (4) claimed requests run together, across all claimed
   paths. The next gets `busy`, after its body has been read.
 - `Settings.load()` is safe to call directly. Each call opens its own SQLite

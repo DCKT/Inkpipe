@@ -431,11 +431,24 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
 
 /// Answers a claimed request and cancels its work if the client leaves. A client that only
 /// closes its sending side looks the same on the socket, so it counts as gone, and is still
-/// sent whatever the cancelled work answers. Nothing is read, so no bytes are lost.
-fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router: http.Router) -> http.Response
-    needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.App } fails { std.sys.IoError } {
-    let poll = std.sys.Poll.open()?
-    std.sys.Poll.register(mut poll, client, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+/// sent whatever the cancelled work answers. Nothing is read while watching. `None`, with
+/// the request not run, when the client cannot be watched.
+fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router: http.Router) -> Option<http.Response>
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, http.App } {
+    let poll = try { std.sys.Poll.open()? } catch {
+        std.sys.IoError { kind, .. } => {
+            log_event("watch", 503, "", "${kind}")
+            return .None
+        },
+    }
+    // A poller holds a descriptor until it is closed.
+    defer std.sys.Poll.close(mut poll) ?? ()
+    try { std.sys.Poll.register(mut poll, client, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))? } catch {
+        std.sys.IoError { kind, .. } => {
+            log_event("watch", 503, "", "${kind}")
+            return .None
+        },
+    }
     let events: Vec<std.sys.PollEvent> = []
     let done = std.sync.Latch.new(1)
     scope {
@@ -453,7 +466,7 @@ fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router
             } catch { std.sys.IoError { .. } => true }
             if gone { cancel.cancel() }
         }
-        std.tasks.Task.join_ok(move work)
+        .Some(std.tasks.Task.join_ok(move work))
     }
 }
 
@@ -479,7 +492,10 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
         }
     } else if take_slot(hub.unlocked, hub.limits.unlocked) {
         defer free_slot(hub.unlocked)
-        answer_watched(hub, client, start, body.view_of(), router)?
+        match move answer_watched(hub, client, start, body.view_of(), router) {
+            .Some(answered) => answered,
+            .None => Unlocked.busy(request),
+        }
     } else {
         log_event(path, 503)
         Unlocked.busy(request)

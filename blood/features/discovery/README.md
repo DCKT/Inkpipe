@@ -30,7 +30,8 @@ Peak memory of the whole server, measured on macOS arm64 with synthetic replies
 and four requests at once: 120 MB for 16 MiB of empty objects, 632 MB for one
 object of 999,990 members, and 1.13 GB for a `/latest` page of 20,000 releases
 whose 16 MiB of titles are all `<`, which escaping turns into a 68 MB page. An
-idle server peaks at 6 MB. Other shapes could cost more than those tried.
+idle server peaks at 6 MB. Review measured 1,494 MB for four replies that were
+each one 16 MiB title of `&`. Other shapes could cost more than those tried.
 
 The four provider routes run outside the application lock, four at a time. A
 client that leaves, or only closes its sending side, cancels its request, and

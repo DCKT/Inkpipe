@@ -134,10 +134,10 @@ Open limitations:
 
 ### Wave 3 progress
 
-| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Review                                                        |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                    | Opus reviewed `5efeba25cc`: revise. Fixes awaiting re-review. |
-| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with D1 at `ac926c6681` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On the `b58cc8c75e` code, five full runs each passed 134 of 134 tests, and `bun run test` (1132) and typecheck passed. | Opus reviewed `b7f30a1ff8`: revise. Fixes awaiting re-review. |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Review                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                    | Opus reviewed `5efeba25cc`: revise. Fixes awaiting re-review.                 |
+| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with D1 at `ac926c6681` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On the `b58cc8c75e` code, five full runs each passed 134 of 134 tests, and `bun run test` (1132) and typecheck passed. | Opus reviewed `16146d7917`: revise (descriptor leak). Fix awaiting re-review. |
 
 D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
 converged after clear completed; text half-typed in Settings survived a panel
@@ -157,6 +157,16 @@ neutralised, and the API key was absent from the page and the log. Empty and
 HTTP 500 states were shown. `/settings` answered in 7 ms during a 6 s search,
 and the late answer to an abandoned search did not replace the newer page. There
 was no horizontal overflow at 320, 390 or 768 px.
+
+D2 browser check (integrator, headless Chrome, fake Prowlarr, at
+`16146d7917`): four searches abandoned by closing their tabs freed their slots in
+under 0.1 s, with all four provider requests cancelled. Links from another site
+to `/latest` and `/search` made no provider call and showed no jobs panel until
+Refresh or Search was pressed, which then worked. The jobs marker and HTML in a
+title were shown as text, and the API JSON parsed. An API key placed in a category
+name was absent from the results page and the logs. Sizes and indexer names
+stayed whole at 1200 px, with no horizontal overflow at 320, 390, 768 or 900 px.
+This check did not look at descriptors.
 
 ### Wave 0 baseline
 
