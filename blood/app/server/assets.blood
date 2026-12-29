@@ -1,0 +1,49 @@
+namespace inkpipe.server
+
+priv const ASSET_LIMIT: u64 = 8 * 1024 * 1024
+
+priv fn asset_type(path: [u8]) -> Option<str> {
+    if path == b"/index.html" { return .Some("text/html; charset=utf-8") }
+    if path == b"/surface.wasm" { return .Some("application/wasm") }
+    if path == b"/ui.wgsl" { return .Some("text/plain; charset=utf-8") }
+    if path == b"/app.css" { return .Some("text/css; charset=utf-8") }
+    for name in ["/abi.js", "/editor.js", "/host.js", "/render.js", "/trap.js", "/window.js",
+        "/htmx.min.js", "/sse.js", "/ws.js"] {
+        if std.bytes.eq(path, name) { return .Some("text/javascript; charset=utf-8") }
+    }
+    .None
+}
+
+priv fn file_response(root: Option<str>, name: str, content_type: str) -> http.Response needs { std.sys.Fs } {
+    let .Some(dir) = root else { return http.Response.status(404) }
+    let file = std.path.join(dir, name)
+    let data = try { std.sys.Fs.read_regular_bounded_nofollow(file, ASSET_LIMIT)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return http.Response.status(404),
+        std.sys.IoError { .. } => return http.Response.status(500),
+    }
+    http.Response.bytes(200, std.bytes.Bytes.into_vec(move data))
+        .with_header("Content-Type", content_type)
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn asset_response(root: Option<str>, req: http.Request) -> Option<http.Response> needs { std.sys.Fs } {
+    let path = req.path()
+    let content_type = asset_type(path) ?? return .None
+    if !(req.method() is .Get || req.method() is .Head) {
+        return .Some(http.Response.wrong_method("GET, HEAD"))
+    }
+    let leaf = std.bytes.to_str(path[1..path.len]) ?? return .None
+    .Some(file_response(root, leaf, content_type))
+}
+
+/// Default renderer for the standalone browser bundle. C3 provides its own Browser layer.
+pub layer StaticBrowser(root: Option<str>): Browser needs { std.sys.Fs } {
+    fn respond(req: http.Request) -> Option<http.Response> {
+        if !(req.method() is .Get || req.method() is .Head) { return .None }
+        let path = req.path()
+        if path == b"/" || path == b"/convert" {
+            return .Some(file_response(root, "index.html", "text/html; charset=utf-8"))
+        }
+        .None
+    }
+}

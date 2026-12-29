@@ -1,0 +1,78 @@
+namespace inkpipe.server
+
+/// Handles browser navigation or forms after API routes and static asset names are checked.
+pub service Browser {
+    fn respond(req: http.Request) -> Option<http.Response>
+}
+
+/// Bootstrap API. Features supply a composed http.App through the same registration point.
+pub layer EmptyApi: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } { }
+
+    fn handle(mut _req: http.Request) -> http.Response {
+        api_not_found()
+    }
+}
+
+priv fn api_not_found() -> http.Response {
+    http.Response.json(404, inkpipe.domain.ApiError.NotFoundError { message: "Not found" })
+}
+
+priv fn reserved_api_path(path: str) -> bool {
+    if !path.starts_with("/") { return false }
+    let slash = std.text.find_byte_in(path, 1, path.len(), '/')
+    let prefix = path[0..slash]
+    prefix.eq_ignore_ascii_case("/api") || prefix.eq_ignore_ascii_case("/ws")
+        || prefix.eq_ignore_ascii_case("/docs") || prefix.eq_ignore_ascii_case("/openapi.json")
+}
+
+priv fn browser_path(path: str) -> bool {
+    path.starts_with("/") && !path.contains("//") && !path.contains("%") && !path.contains("\\")
+        && !path.contains("/./") && !path.contains("/../") && !path.ends_with("/.") && !path.ends_with("/..")
+}
+
+priv fn legacy_headers(move response: http.Response) -> http.Response {
+    response.with_header("Access-Control-Allow-Origin", "*").with_header("Vary", "Origin")
+}
+
+/// The outer HTTP app. Inner routes take precedence; reserved paths never reach Browser.
+/// Wildcard legacy CORS is opt-in for fixture replay.
+pub layer Site(root: Option<str>, legacy_cors: bool): http.App
+    needs { http.App, Browser, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let start = std.sys.Clock.now()
+        let response = site_response(root, legacy_cors, mut req)
+        let route = match req.route_pattern() {
+            .Some(value) => value.to_owned(),
+            .None => "",
+        }
+        let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000
+        log(LogContext { subsystem: "http" }, RequestLog { route, status: response.status, elapsed_ms })
+        response
+    }
+}
+
+priv fn site_response(root: Option<str>, legacy_cors: bool, mut req: http.Request) -> http.Response
+    needs { http.App, Browser, std.sys.Fs } {
+    let path = std.bytes.to_str(req.path()) ?? return http.Response.status(400)
+    if reserved_api_path(path) || req.match_status == 200 || req.match_status == 405 {
+        if legacy_cors && req.method() is .Options && req.header("Origin") is .Some {
+            return legacy_headers(http.Response.no_content())
+                .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+                .with_header("Access-Control-Allow-Headers", "Content-Type")
+        }
+        let response = match req.match_status {
+            200 => http.App.handle(mut req),
+            405 => http.Response.wrong_method(req.allow),
+            _ => api_not_found(),
+        }
+        return if legacy_cors { legacy_headers(move response) } else { response }
+    }
+    if !browser_path(path) { return http.Response.status(404) }
+    if asset_response(root, req) is .Some(response) { return response }
+    Browser.respond(req) ?? http.Response.status(404)
+}

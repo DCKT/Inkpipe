@@ -1,6 +1,9 @@
 Package {
     name: "inkpipe.server"
     entry: "inkpipe.server.main"
-    caps: [.Stdio]
-    deps: [Dep { name: "inkpipe.domain", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
 }
