@@ -1,0 +1,55 @@
+namespace inkpipe.web.shell
+
+priv fn accepts_html(accept: str) -> bool {
+    for entry in std.text.split(accept, ",") {
+        let media = std.text.split(entry, ";")
+        if media.len() == 0 || !media[0].trim_view().eq_ignore_ascii_case("text/html") { continue }
+        let allowed = true
+        for index in 1..media.len() {
+            let param = media[index].trim()
+            if param == "q=0" || param == "q=0." || param == "q=0.0" || param == "q=0.00" || param == "q=0.000" {
+                allowed = false
+                break
+            }
+        }
+        if allowed { return true }
+    }
+    false
+}
+
+priv fn page_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+        .with_header("Vary", "Accept")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn convert(request: http.Request) -> http.Response {
+    let state: RequestState<ArchiveCheck, PreflightError> = RequestState {}
+    if request.method() is .Post {
+        let ticket = state.begin()
+        let content_type = request.header("content-type") ?? ""
+        let Submission { choices, outcome } = read_submission(content_type, request.body_bytes())
+        state.finish(ticket, move outcome)
+        let status: u16 = if state.phase is .Failed(reason) { error_status(reason) } else { 200 }
+        return page_response(status, conversion_form(choices, state.phase))
+    }
+    page_response(200, conversion_form(Choices {}, state.phase))
+}
+
+/// Call after registered API and static asset handling. Unmatched HTML GET/HEAD
+/// navigations receive the shell 404. The HTTP transport suppresses HEAD bodies.
+pub fn browser_response(request: http.Request) -> Option<http.Response> {
+    let path = request.path()
+    let method = request.method()
+    let read = method is .Get || method is .Head
+    if path == b"/api" || std.bytes.starts_with(path, b"/api/") { return .None }
+    if path == b"/" && read { return .Some(page_response(200, overview())) }
+    if path == b"/convert" && (read || method is .Post) { return .Some(convert(request)) }
+    if read && accepts_html(request.header("accept") ?? "") {
+        return .Some(page_response(404, missing()))
+    }
+    .None
+}

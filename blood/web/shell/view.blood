@@ -1,0 +1,229 @@
+namespace inkpipe.web.shell
+
+priv enum Page { Home, Convert, Missing }
+
+priv const STYLE: str = """
+:root {
+  color-scheme: dark;
+  --bg: #16161a;
+  --sidebar: #1c1c22;
+  --pane: #222229;
+  --field: #19191e;
+  --line: #3b3b47;
+  --ink: #f2efeb;
+  --muted: #bebbc6;
+  --accent: #d7ed9f;
+  --focus: #e8f7bc;
+  --success: #dfefba;
+  --success-bg: #303820;
+  --error: #ffd5ca;
+  --error-bg: #472b28;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.55 ui-sans-serif, system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; }
+h1, h2, p { margin: 0; }
+h1, h2 { line-height: 1.15; letter-spacing: -.025em; }
+h1 { font-size: clamp(2.1rem, 5vw, 3.15rem); }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.skip {
+  position: absolute; z-index: 1; inset: .75rem auto auto .75rem;
+  padding: .6rem 1rem; background: var(--pane); transform: translateY(-200%);
+}
+.skip:focus { transform: none; }
+.shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); min-height: 100dvh; }
+.sidebar { background: var(--sidebar); border-inline-end: 1px solid var(--line); padding: 2rem 1.15rem; }
+.brand { display: inline-flex; gap: .75rem; align-items: center; padding: 0 .45rem; text-decoration: none; font-size: 1.25rem; font-weight: 750; }
+.brand-mark {
+  display: grid; place-items: center; width: 2rem; height: 2rem;
+  border-radius: .55rem; background: var(--accent); color: #242a18;
+}
+nav { display: grid; gap: .4rem; margin-block: 2.25rem; }
+nav a {
+  display: flex; align-items: center; min-height: 2.75rem;
+  padding: .5rem .85rem; border-radius: .55rem; color: var(--muted); text-decoration: none;
+}
+nav a:hover, nav a[aria-current] { background: #2e3129; color: var(--accent); }
+.sidebar-slot { border-block-start: 1px solid var(--line); padding: 1rem .75rem; color: var(--muted); font-size: .9rem; }
+main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw, 4rem); }
+.page-intro { color: var(--muted); margin-top: .75rem; max-width: 46ch; }
+.panel {
+  display: block; position: static; width: 100%; margin: 2rem 0 0;
+  padding: clamp(1rem, 3vw, 2rem); background: var(--pane); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 1rem;
+}
+.panel-header { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+.panel h2 { font-size: 1.35rem; }
+.panel p + a { margin-top: 1.25rem; }
+.form-error, .toast {
+  margin-block: 1rem; padding: .8rem 1rem; border: 1px solid currentColor; border-radius: .55rem;
+}
+.form-error { color: var(--error); background: var(--error-bg); }
+.toast { color: var(--success); background: var(--success-bg); }
+.hint { color: var(--muted); font-size: .9rem; margin-top: .45rem; }
+.fields { display: grid; gap: 1rem; margin-block: 1.25rem; }
+.options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.field { display: block; font-weight: 650; margin-bottom: .35rem; }
+select, input[type="file"] {
+  width: 100%; min-width: 0; min-height: 2.8rem; padding: .45rem .7rem;
+  border: 1px solid #6a6975; border-radius: .5rem; color: var(--ink);
+  background: var(--field); font: inherit;
+}
+input[type="file"] { padding: .3rem; }
+input::file-selector-button {
+  min-height: 2.15rem; margin-inline-end: .6rem; padding: 0 .6rem; border: 0;
+  border-radius: .35rem; background: var(--line); color: var(--ink); font: inherit; cursor: pointer;
+}
+input[aria-invalid="true"] { border-color: var(--error); }
+.button {
+  display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center;
+  padding: .45rem .9rem; border-radius: .55rem; border: 1px solid transparent;
+  background: var(--accent); color: #232918; text-decoration: none; font: inherit; font-weight: 750; cursor: pointer;
+}
+.button:hover { background: var(--focus); }
+.close { background: transparent; color: var(--muted); border-color: var(--line); }
+.close:hover { background: var(--line); color: var(--ink); }
+@media (max-width: 43rem) {
+  .shell { display: block; }
+  .sidebar { padding: .7rem 1.25rem; border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  nav { display: flex; flex-wrap: wrap; margin-block: .75rem 0; }
+  .sidebar-slot { margin-top: .65rem; padding: .65rem .45rem 0; }
+  .panel { margin-top: 1.4rem; }
+}
+@media (max-width: 24rem) { .options { grid-template-columns: 1fr; } }
+"""
+
+priv fn sidebar_slot(page: Page) -> str {
+    match page {
+        .Convert => "<div class=\"sidebar-slot\">Archive check</div>",
+        _ => "",
+    }
+}
+
+priv fn current(active: bool) -> str {
+    if active { " aria-current=\"page\"" } else { "" }
+}
+
+priv fn document(page: Page, heading: str, move content: str, move status: str = "") -> str {
+    let name = inkpipe.domain.name()
+    let home = current(page is .Home)
+    let conversion = current(page is .Convert)
+    let slot = sidebar_slot(page)
+    """
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>${heading} · ${name}</title>
+      <style>${STYLE}</style>
+    </head>
+    <body>
+      <a class="skip" href="#content">Skip to content</a>
+      <div class="shell">
+        <aside class="sidebar">
+          <a class="brand" href="/">
+            <span class="brand-mark" aria-hidden="true">▮</span>
+            ${name}
+          </a>
+          <nav aria-label="Main navigation">
+            <a href="/"${home}>Overview</a>
+            <a href="/convert"${conversion}>Conversion</a>
+          </nav>
+          ${slot}
+        </aside>
+        <main id="content" tabindex="-1">
+          <h1>${heading}</h1>
+          ${status}
+          ${content}
+        </main>
+      </div>
+    </body>
+    </html>
+    """
+}
+
+priv fn overview() -> str {
+    document(.Home, "Overview", """
+    <section class="panel" aria-labelledby="archive-title">
+      <h2 id="archive-title">Archive check</h2>
+      <p class="hint">Check whether a small CBZ has a supported archive signature and choose conversion options.</p>
+      <a class="button" href="/convert">Check an archive</a>
+    </section>
+    """)
+}
+
+priv fn missing() -> str {
+    document(.Missing, "Page not found", """
+    <section class="panel" aria-labelledby="missing-title">
+      <h2 id="missing-title">This page is unavailable</h2>
+      <p class="hint">Check the address or return to the overview.</p>
+      <a class="button" href="/">Back to overview</a>
+    </section>
+    """)
+}
+
+priv fn selected(active: bool) -> str {
+    if active { " selected" } else { "" }
+}
+
+priv fn conversion_form(choices: Choices, phase: RequestPhase<ArchiveCheck, PreflightError>) -> str {
+    let kepub = selected(choices.output is .Kepub)
+    let epub = selected(choices.output is .Epub)
+    let cbz = selected(choices.output is .Cbz)
+    let crop_on = selected(choices.cropping is .Enabled)
+    let crop_off = selected(choices.cropping is .Off)
+    let status: str = match phase {
+        .Succeeded(check) => {
+            let kind = if check.kind is .Zip { "ZIP" } else { "RAR" }
+            "<p class=\"toast\" role=\"status\">Archive check passed. ${kind} signature detected in ${check.size} bytes.</p>"
+        },
+        _ => "",
+    }
+    let error = if phase is .Failed(reason) {
+        "<p id=\"form-error\" class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${error_message(reason)}</p>"
+    } else { "" }
+    let invalid = if phase is .Failed(reason) && error_status(reason) == 422 {
+        " aria-invalid=\"true\" aria-describedby=\"archive-hint form-error\""
+    } else { " aria-describedby=\"archive-hint\"" }
+    document(.Convert, "Conversion", """
+    <p class="page-intro">Check the archive signature and try conversion options. This preview discards the file and choices after the check. Conversion is unavailable here.</p>
+    <dialog open class="panel" aria-labelledby="check-title">
+      <div class="panel-header">
+        <h2 id="check-title">Check an archive</h2>
+        <a class="button close" href="/">Close</a>
+      </div>
+      <form method="post" action="/convert" enctype="multipart/form-data">
+        ${error}
+        <div class="fields">
+          <div class="options">
+            <div>
+              <label class="field" for="output">Output format</label>
+              <select id="output" name="output">
+                <option value="kepub"${kepub}>KEPUB</option>
+                <option value="epub"${epub}>EPUB</option>
+                <option value="cbz"${cbz}>CBZ</option>
+              </select>
+            </div>
+            <div>
+              <label class="field" for="cropping">Crop margins</label>
+              <select id="cropping" name="cropping">
+                <option value="enabled"${crop_on}>On</option>
+                <option value="off"${crop_off}>Off</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="field" for="archive">Comic archive</label>
+            <input id="archive" name="archive" type="file" accept=".cbz"${invalid}>
+            <p class="hint" id="archive-hint">Choose a CBZ file up to 48 KiB. Choose it again after each check.</p>
+          </div>
+        </div>
+        <button class="button" type="submit">Check archive</button>
+      </form>
+    </dialog>
+    """, move status)
+}
