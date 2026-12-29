@@ -95,6 +95,8 @@ main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw
   .releases td { padding: .15rem 0; border: 0; }
   .releases td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
   .releases .hint { display: inline; }
+  /* A card has the whole width, so only a word wider than it breaks. */
+  .releases .indexer { display: inline; }
 }
 .progress { margin-block: 1rem; padding-inline-start: 1.4rem; color: var(--muted); }
 .compatibility { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .55rem; margin-block: 1rem; }
