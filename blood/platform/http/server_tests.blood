@@ -1,0 +1,180 @@
+namespace inkpipe.platform.http
+
+priv fn proof_connection(port: u16) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    http.Socket.from_fd(move fd)?
+}
+
+priv fn proof_deadline() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + 10_000_000_000
+}
+
+priv fn proof_read(mut socket: http.Socket, until: u64, limit: u64 = 8192) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    while read_socket(mut socket, mut rx, 4096, until)? != 0 {
+        if rx.len() > limit { fail std.sys.io(.Invalid, "unexpectedly large proof response") }
+    }
+    move rx
+}
+
+priv fn proof_request(port: u16, request: [u8]) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = proof_connection(port)?
+    defer socket.close()
+    let until = proof_deadline()
+    write_socket(mut socket, request, until)?
+    proof_read(mut socket, until)?
+}
+
+priv fn proof_server(listener: std.os.Fd, dir: str, count: u64, cancelled: u64 = 0) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    provide { ProofApi.Echo, ProofApi.Http.App } {
+        let router = http.compile_app() ?? return false
+        let disconnected: u64 = 0
+        for _ in 0..count {
+            try { serve_connection(std.sys.Net.accept(listener)?, dir, router)? } catch {
+                std.sys.IoError { kind: .UnexpectedEof, .. } => { disconnected += 1 },
+                std.sys.IoError { .. } => return false,
+            }
+        }
+        disconnected == cancelled
+    }
+}
+
+test "derived JSON client and handler round-trip typed values" {
+    provide { ProofApi.Echo, ProofApi.Http.App, http.Call.Loopback } {
+        let client = ProofApi.Http.Client { base: "http://local" }
+        let receipt = client.receipt(Draft { title: "L’été" })?
+        assert receipt.title == "L’été"
+    }
+}
+
+test "loopback streams multipart and file responses and cleans up interrupted upload" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-http")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = std.test.TempDir.path(temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let opening = b"--proof\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../ignored.cbz\"\r\nContent-Type: application/x-cbz\r\n\r\n"
+        let closing = b"\r\n--proof--"
+        let total = 4 * TRANSFER_BUFFER
+        let size = opening.len + closing.len + total
+        let header = "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=proof\r\nContent-Length: ${size}\r\n\r\n"
+        let payload = std.bytes.Bytes.new()
+        for _ in 0..TRANSFER_BUFFER { payload.push_byte(165) }
+        scope {
+            let cancel = std.tasks.scope_token()
+            let worker = fork { proof_server(listener, dir, 8, 1) }
+            let client = try {
+                {
+                    let sock = proof_connection(port)?
+                    defer sock.close()
+                    let until = proof_deadline()
+                    write_socket(mut sock, std.bytes.of_str(header).view_of(), until)?
+                    write_socket(mut sock, opening, until)?
+                    write_socket(mut sock, payload.view_of(), until)?
+                }
+                assert proof_request(port, b"GET /file HTTP/1.1\r\nHost: local\r\n\r\n")?.view_of().starts_with(b"HTTP/1.1 404 ")
+                assert std.sys.Fs.list(dir)?.len() == 0
+                {
+                    let sock = proof_connection(port)?
+                    defer sock.close()
+                    let until = proof_deadline()
+                    write_socket(mut sock, std.bytes.of_str(header).view_of(), until)?
+                    write_socket(mut sock, opening, until)?
+                    for _ in 0..4 {
+                        write_socket(mut sock, payload.view_of(), until)?
+                    }
+                    write_socket(mut sock, closing[0..6], until)?
+                    write_socket(mut sock, closing[6..closing.len], until)?
+                    assert proof_read(mut sock, until)?.view_of().starts_with(b"HTTP/1.1 201 ")
+                }
+                {
+                    let sock = proof_connection(port)?
+                    defer sock.close()
+                    let until = proof_deadline()
+                    write_socket(mut sock, b"GET /file HTTP/1.1\r\nHost: local\r\n\r\n", until)?
+                    let rx = proof_read(mut sock, until, total + 1024)?
+                    let cut = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+                    assert cut < rx.len()
+                    assert rx.len() - cut - 4 == total
+                    for byte in rx.view_range(cut + 4, rx.len()) { assert byte == 165 }
+                }
+                let response = proof_request(port, b"HEAD /file HTTP/1.1\r\nHost: local\r\n\r\n")?
+                assert response.view_of().starts_with(b"HTTP/1.1 200 ")
+                assert response.view_of().ends_with(b"\r\n\r\n")
+
+                let chunked = "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=proof\r\nTransfer-Encoding: chunked\r\n\r\n"
+                let part = "--proof\r\nContent-Disposition: form-data; name=\"file\"; filename=\"small.cbz\"\r\n\r\n"
+                let body = "${part}zip\r\n--proof--\r\n"
+                let hex = std.text.fmt_hex_u64(body.len(), 0)
+                let wire = "${chunked}${hex}\r\n${body}\r\n0\r\n\r\n"
+                assert proof_request(port, std.bytes.of_str(wire).view_of())?.view_of().starts_with(b"HTTP/1.1 201 ")
+                let chunked_file = proof_request(port, b"GET /file HTTP/1.1\r\nHost: local\r\n\r\n")?
+                assert chunked_file.view_of().ends_with(b"\r\n\r\nzip")
+
+                let json = "{\"title\":\"Inkpipe\"}"
+                let post = "POST /api/receipt HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: ${json.len()}\r\n\r\n${json}"
+                let receipt = proof_request(port, std.bytes.of_str(post).view_of())?
+                assert receipt.view_of().starts_with(b"HTTP/1.1 201 ")
+                assert receipt.view_of().ends_with(std.bytes.of_str(json).view_of())
+                true
+            } catch {
+                std.sys.IoError { .. } => { cancel.cancel(); false },
+            }
+            assert std.tasks.Task.join_ok<bool>(move worker)
+            assert client
+        }
+    }
+}
+
+test "loopback sends SSE and reconnects WebSocket with a fresh snapshot" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-http")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = std.test.TempDir.path(temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let cancel = std.tasks.scope_token()
+            let worker = fork { proof_server(listener, dir, 3) }
+            let client = try {
+                let stream = proof_request(port, b"GET /events HTTP/1.1\r\nHost: local\r\n\r\n")?
+                let rx = stream.view_of()
+                let first = std.bytes.find(rx, 0, rx.len, b"data: started")
+                let second = std.bytes.find(rx, 0, rx.len, b"data: finished")
+                assert first < second && second < rx.len
+                for _ in 0..2 {
+                    let sock = proof_connection(port)?
+                    defer sock.close()
+                    let until = proof_deadline()
+                    let request = b"GET /socket HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                    write_socket(mut sock, request, until)?
+                    let got = std.bytes.Bytes.new()
+                    let payload = b"\x81\x08snapshot\x88\x02\x03\xe8"
+                    while !got.view_of().ends_with(payload) {
+                        assert read_socket(mut sock, mut got, 4096, until)? > 0
+                        assert got.len() <= 4096
+                    }
+                    assert got.view_of().starts_with(b"HTTP/1.1 101 ")
+                    let key = b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+                    assert std.bytes.find(got.view_of(), 0, got.len(), key) < got.len()
+                    let close = std.bytes.Bytes.new()
+                    http.ws_encode_frame_into(mut close, true, 8, b"\x03\xe8", .Some([1, 2, 3, 4]))
+                    write_socket(mut sock, close.view_of(), until)?
+                    assert read_socket(mut sock, mut close, 128, until)? == 0
+                }
+                true
+            } catch {
+                std.sys.IoError { .. } => { cancel.cancel(); false },
+            }
+            assert std.tasks.Task.join_ok<bool>(move worker)
+            assert client
+        }
+    }
+}
