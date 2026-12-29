@@ -1,0 +1,130 @@
+namespace inkpipe.domain
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProwlarrConfig {
+    pub url: str = "",
+    pub api_key: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AlldebridConfig {
+    pub api_key: str = "",
+}
+
+@derive(std.Json)
+pub enum KccFormat {
+    Auto,
+    @std.Json(rename: "MOBI")
+    Mobi,
+    @std.Json(rename: "EPUB")
+    Epub,
+    @std.Json(rename: "CBZ")
+    Cbz,
+    @std.Json(rename: "KFX")
+    Kfx,
+    @std.Json(rename: "PDF")
+    Pdf,
+}
+
+@derive(std.Json)
+pub enum KccMode {
+    @std.Json(rename: "0")
+    Zero,
+    @std.Json(rename: "1")
+    One,
+    @std.Json(rename: "2")
+    Two,
+}
+
+@derive(std.Json)
+pub enum LegacyKccEngine {
+    @std.Json(rename: "kcc")
+    Container,
+    @std.Json(rename: "kcc-rust")
+    Rust,
+}
+
+/// Legacy import and export settings. Engine and executable fields are data only.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct KccConfig {
+    pub docker_image: str = "ghcr.io/ciromattia/kcc:latest",
+    pub profile: str = "KoBO",
+    pub format: KccFormat = .Auto,
+    pub manga_style: bool = false,
+    pub webtoon: bool = false,
+    pub two_panel: bool = false,
+    pub upscale: bool = true,
+    pub stretch: bool = false,
+    pub hq: bool = false,
+    pub gamma: f64 = 1.0,
+    pub cropping: KccMode = .One,
+    pub cropping_power: f64 = 1.0,
+    pub force_color: bool = true,
+    pub force_png: bool = false,
+    pub no_auto_contrast: bool = false,
+    pub black_borders: bool = false,
+    pub white_borders: bool = false,
+    pub splitter: KccMode = .Zero,
+    pub no_processing: bool = false,
+    pub erase_rainbow: bool = true,
+    pub cover_fill: bool = false,
+    pub batch_split: KccMode = .Zero,
+    pub target_size: f64 = 0.0,
+    pub custom_width: f64 = 0.0,
+    pub custom_height: f64 = 0.0,
+    pub no_kepub: bool = false,
+    pub engine: LegacyKccEngine = .Container,
+    pub rust_binary_path: str = "bin/kcc-rust",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CopypartyConfig {
+    pub url: str = "",
+    pub upload_path: str = "/",
+    pub password: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct KomgaConfig {
+    pub url: str = "",
+    pub api_key: str = "",
+    pub default_library_id: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AnnasArchiveConfig {
+    pub api_key: str = "",
+    pub base_url: str = "https://annas-archive.gl",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TelegramConfig {
+    pub bot_token: str = "",
+    pub chat_id: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GeneralConfig {
+    pub public_url: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AppConfig {
+    pub prowlarr: ProwlarrConfig = ProwlarrConfig {},
+    pub alldebrid: AlldebridConfig = AlldebridConfig {},
+    pub kcc: KccConfig = KccConfig {},
+    pub copyparty: CopypartyConfig = CopypartyConfig {},
+    pub komga: KomgaConfig = KomgaConfig {},
+    pub annas_archive: AnnasArchiveConfig = AnnasArchiveConfig {},
+    pub telegram: TelegramConfig = TelegramConfig {},
+    pub general: GeneralConfig = GeneralConfig {},
+}
