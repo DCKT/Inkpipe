@@ -1,0 +1,2154 @@
+[
+  {
+    "id": "jobs.list",
+    "request": {
+      "method": "GET",
+      "path": "/api/jobs",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "11",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "jobs": []
+      }
+    }
+  },
+  {
+    "id": "watches.get.invalidPath",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches/not-a-number",
+      "headers": {}
+    },
+    "response": {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "109",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "RequestValidationError",
+        "message": "Invalid request params: Expected a finite number\n  at [\"id\"]"
+      }
+    }
+  },
+  {
+    "id": "probe.cors",
+    "request": {
+      "method": "OPTIONS",
+      "path": "/api/watches",
+      "headers": {
+        "Origin": "https://browser.example.invalid",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "Content-Type"
+      }
+    },
+    "response": {
+      "status": 204,
+      "headers": {
+        "content-length": "0",
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "access-control-allow-headers": "Content-Type",
+        "vary": "Origin"
+      },
+      "body": ""
+    }
+  },
+  {
+    "id": "settings.get",
+    "request": {
+      "method": "GET",
+      "path": "/api/settings",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "826",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "prowlarr": {
+          "url": "",
+          "apiKey": ""
+        },
+        "alldebrid": {
+          "apiKey": ""
+        },
+        "kcc": {
+          "dockerImage": "ghcr.io/ciromattia/kcc:latest",
+          "profile": "KoBO",
+          "format": "Auto",
+          "mangaStyle": false,
+          "webtoon": false,
+          "twoPanel": false,
+          "upscale": true,
+          "stretch": false,
+          "hq": false,
+          "gamma": 1,
+          "cropping": "1",
+          "croppingPower": 1,
+          "forceColor": true,
+          "forcePng": false,
+          "noAutoContrast": false,
+          "blackBorders": false,
+          "whiteBorders": false,
+          "splitter": "0",
+          "noProcessing": false,
+          "eraseRainbow": true,
+          "coverFill": false,
+          "batchSplit": "0",
+          "targetSize": 0,
+          "customWidth": 0,
+          "customHeight": 0,
+          "noKepub": false,
+          "engine": "kcc",
+          "rustBinaryPath": "bin/kcc-rust"
+        },
+        "copyparty": {
+          "url": "",
+          "uploadPath": "/",
+          "password": ""
+        },
+        "komga": {
+          "url": "",
+          "apiKey": "",
+          "defaultLibraryId": ""
+        },
+        "annasArchive": {
+          "apiKey": "",
+          "baseUrl": "https://annas-archive.gl"
+        },
+        "telegram": {
+          "botToken": "",
+          "chatId": ""
+        },
+        "general": {
+          "publicUrl": ""
+        }
+      }
+    }
+  },
+  {
+    "id": "settings.export",
+    "request": {
+      "method": "GET",
+      "path": "/api/settings/export",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-disposition": "attachment; filename=\"inkpipe-settings-<utc-date>.json\"",
+        "content-length": "1135",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "prowlarr": {
+          "url": "",
+          "apiKey": ""
+        },
+        "alldebrid": {
+          "apiKey": ""
+        },
+        "kcc": {
+          "dockerImage": "ghcr.io/ciromattia/kcc:latest",
+          "profile": "KoBO",
+          "format": "Auto",
+          "mangaStyle": false,
+          "webtoon": false,
+          "twoPanel": false,
+          "upscale": true,
+          "stretch": false,
+          "hq": false,
+          "gamma": 1,
+          "cropping": "1",
+          "croppingPower": 1,
+          "forceColor": true,
+          "forcePng": false,
+          "noAutoContrast": false,
+          "blackBorders": false,
+          "whiteBorders": false,
+          "splitter": "0",
+          "noProcessing": false,
+          "eraseRainbow": true,
+          "coverFill": false,
+          "batchSplit": "0",
+          "targetSize": 0,
+          "customWidth": 0,
+          "customHeight": 0,
+          "noKepub": false,
+          "engine": "kcc",
+          "rustBinaryPath": "bin/kcc-rust"
+        },
+        "copyparty": {
+          "url": "",
+          "uploadPath": "/",
+          "password": ""
+        },
+        "komga": {
+          "url": "",
+          "apiKey": "",
+          "defaultLibraryId": ""
+        },
+        "annasArchive": {
+          "apiKey": "",
+          "baseUrl": "https://annas-archive.gl"
+        },
+        "telegram": {
+          "botToken": "",
+          "chatId": ""
+        },
+        "general": {
+          "publicUrl": ""
+        }
+      }
+    }
+  },
+  {
+    "id": "settings.import.invalid",
+    "request": {
+      "method": "POST",
+      "path": "/api/settings/import",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "kcc": {
+          "profile": 42
+        }
+      }
+    },
+    "response": {
+      "status": 422,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "137",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "SettingsImportError",
+        "message": "Invalid settings format: SchemaError(Expected string | undefined\n  at [\"kcc\"][\"profile\"])"
+      }
+    }
+  },
+  {
+    "id": "settings.import",
+    "request": {
+      "method": "POST",
+      "path": "/api/settings/import",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "kcc": {
+          "profile": "KoBO",
+          "format": "Auto"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "settings.get.afterLegacyImport",
+    "request": {
+      "method": "GET",
+      "path": "/api/settings",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "826",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "prowlarr": {
+          "url": "",
+          "apiKey": ""
+        },
+        "alldebrid": {
+          "apiKey": ""
+        },
+        "kcc": {
+          "dockerImage": "ghcr.io/ciromattia/kcc:latest",
+          "profile": "KoBO",
+          "format": "Auto",
+          "mangaStyle": false,
+          "webtoon": false,
+          "twoPanel": false,
+          "upscale": true,
+          "stretch": false,
+          "hq": false,
+          "gamma": 1,
+          "cropping": "1",
+          "croppingPower": 1,
+          "forceColor": true,
+          "forcePng": false,
+          "noAutoContrast": false,
+          "blackBorders": false,
+          "whiteBorders": false,
+          "splitter": "0",
+          "noProcessing": false,
+          "eraseRainbow": true,
+          "coverFill": false,
+          "batchSplit": "0",
+          "targetSize": 0,
+          "customWidth": 0,
+          "customHeight": 0,
+          "noKepub": false,
+          "engine": "kcc",
+          "rustBinaryPath": "bin/kcc-rust"
+        },
+        "copyparty": {
+          "url": "",
+          "uploadPath": "/",
+          "password": ""
+        },
+        "komga": {
+          "url": "",
+          "apiKey": "",
+          "defaultLibraryId": ""
+        },
+        "annasArchive": {
+          "apiKey": "",
+          "baseUrl": "https://annas-archive.gl"
+        },
+        "telegram": {
+          "botToken": "",
+          "chatId": ""
+        },
+        "general": {
+          "publicUrl": ""
+        }
+      }
+    }
+  },
+  {
+    "id": "search.search.unconfigured",
+    "request": {
+      "method": "GET",
+      "path": "/api/search?q=synthetic",
+      "headers": {}
+    },
+    "response": {
+      "status": 503,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "71",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "ProwlarrNotConfigured",
+        "message": "Prowlarr is not configured"
+      }
+    }
+  },
+  {
+    "id": "copyparty.listFolders.unconfigured",
+    "request": {
+      "method": "GET",
+      "path": "/api/copyparty/folders",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "14",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "folders": []
+      }
+    }
+  },
+  {
+    "id": "telegram.test.unconfigured",
+    "request": {
+      "method": "POST",
+      "path": "/api/telegram/test",
+      "headers": {}
+    },
+    "response": {
+      "status": 503,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "71",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "TelegramNotConfigured",
+        "message": "Telegram is not configured"
+      }
+    }
+  },
+  {
+    "id": "settings.update",
+    "request": {
+      "method": "POST",
+      "path": "/api/settings",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "kcc": {
+          "engine": "kcc-rust",
+          "rustBinaryPath": "<kcc-path>",
+          "profile": "KoLC",
+          "format": "EPUB"
+        },
+        "prowlarr": {
+          "url": "https://prowlarr.example.invalid",
+          "apiKey": "fixture-prowlarr"
+        },
+        "alldebrid": {
+          "apiKey": "fixture-alldebrid"
+        },
+        "copyparty": {
+          "url": "https://copyparty.example.invalid",
+          "uploadPath": "/books"
+        },
+        "komga": {
+          "url": "https://komga.example.invalid",
+          "apiKey": "fixture-komga",
+          "defaultLibraryId": "lib-fixture"
+        },
+        "annasArchive": {
+          "baseUrl": "https://annas.example.invalid",
+          "apiKey": "fixture-annas"
+        },
+        "telegram": {
+          "botToken": "fixture-token",
+          "chatId": "100"
+        },
+        "general": {
+          "publicUrl": "https://inkpipe.example.invalid"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "search.search",
+    "request": {
+      "method": "GET",
+      "path": "/api/search?q=synthetic",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "492",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "title": "Synthetic Sequence v01 CBZ",
+          "guid": "fixture-guid-1",
+          "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+          "downloadUrl": null,
+          "size": 512,
+          "seeders": 12,
+          "indexer": "Synthetic Index",
+          "categories": [
+            "Comics"
+          ],
+          "publishDate": "2020-01-02T03:04:05Z"
+        },
+        {
+          "title": "Unrelated Sample",
+          "guid": "fixture-guid-2",
+          "magnetUrl": null,
+          "downloadUrl": "https://download.example.invalid/example.torrent",
+          "size": 128,
+          "seeders": 3,
+          "indexer": "Synthetic Index",
+          "categories": [],
+          "publishDate": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "latest.latest",
+    "request": {
+      "method": "GET",
+      "path": "/api/latest",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "492",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "title": "Synthetic Sequence v01 CBZ",
+          "guid": "fixture-guid-1",
+          "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+          "downloadUrl": null,
+          "size": 512,
+          "seeders": 12,
+          "indexer": "Synthetic Index",
+          "categories": [
+            "Comics"
+          ],
+          "publishDate": "2020-01-02T03:04:05Z"
+        },
+        {
+          "title": "Unrelated Sample",
+          "guid": "fixture-guid-2",
+          "magnetUrl": null,
+          "downloadUrl": "https://download.example.invalid/example.torrent",
+          "size": 128,
+          "seeders": 3,
+          "indexer": "Synthetic Index",
+          "categories": [],
+          "publishDate": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "alldebrid.saveMagnet.noUrl",
+    "request": {
+      "method": "POST",
+      "path": "/api/alldebrid/save-magnet",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {}
+    },
+    "response": {
+      "status": 422,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "69",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "NoMagnetUrl",
+        "message": "No magnet or download URL provided"
+      }
+    }
+  },
+  {
+    "id": "alldebrid.saveMagnet",
+    "request": {
+      "method": "POST",
+      "path": "/api/alldebrid/save-magnet",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "22",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "id": 42,
+        "ready": true
+      }
+    }
+  },
+  {
+    "id": "komga.libraries",
+    "request": {
+      "method": "GET",
+      "path": "/api/komga/libraries",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "49",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "id": "lib-fixture",
+          "name": "Synthetic Library"
+        }
+      ]
+    }
+  },
+  {
+    "id": "komga.series",
+    "request": {
+      "method": "POST",
+      "path": "/api/komga/series",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "libraryId": "lib-fixture"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "255",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "id": "series-fixture",
+          "name": "Synthetic Sequence",
+          "booksCount": 1,
+          "metadata": {
+            "status": "ONGOING",
+            "title": "Synthetic Sequence"
+          }
+        },
+        {
+          "id": "series-fixture-empty",
+          "name": "Synthetic Empty",
+          "booksCount": 0,
+          "metadata": {
+            "status": "ENDED",
+            "title": "Synthetic Empty"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "komga.thumbnail",
+    "request": {
+      "method": "GET",
+      "path": "/api/komga/thumbnail?seriesId=series-fixture",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "47",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "thumbnail": "data:image/jpeg;base64,/9j/2Q=="
+      }
+    }
+  },
+  {
+    "id": "komga.books",
+    "request": {
+      "method": "POST",
+      "path": "/api/komga/books",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "seriesId": "series-fixture"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "218",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "id": "book-fixture",
+          "name": "Synthetic Chapter",
+          "number": 1,
+          "created": "2020-01-02T03:04:05Z",
+          "size": "512 B",
+          "media": {
+            "pagesCount": 1,
+            "mediaType": "application/zip"
+          },
+          "metadata": {
+            "title": "Synthetic Chapter",
+            "number": "1"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "copyparty.listFolders",
+    "request": {
+      "method": "GET",
+      "path": "/api/copyparty/folders",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "29",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "folders": [
+          "Manga",
+          "Shelf"
+        ]
+      }
+    }
+  },
+  {
+    "id": "copyparty.createFolder",
+    "request": {
+      "method": "POST",
+      "path": "/api/copyparty/folders",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "name": "/Synthetic/"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "22",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "name": "/Synthetic/"
+      }
+    }
+  },
+  {
+    "id": "copyparty.deleteFolder",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/copyparty/folders",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "name": "/Synthetic/"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "22",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "name": "/Synthetic/"
+      }
+    }
+  },
+  {
+    "id": "telegram.test",
+    "request": {
+      "method": "POST",
+      "path": "/api/telegram/test",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "watches.create.invalidInterval",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "name": "Synthetic watch",
+        "query": "synthetic",
+        "intervalSeconds": 299,
+        "filterGroups": [
+          {
+            "mode": "OR",
+            "substrings": [
+              "synthetic",
+              "other"
+            ]
+          },
+          {
+            "mode": "AND",
+            "substrings": [
+              "cbz"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 422,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "75",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "ValidationError",
+        "message": "intervalSeconds must be at least 300"
+      }
+    }
+  },
+  {
+    "id": "watches.create.invalidPayload",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "name": "Synthetic watch",
+        "query": "synthetic",
+        "intervalSeconds": 300
+      }
+    },
+    "response": {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "107",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "RequestValidationError",
+        "message": "Invalid request payload: Missing key\n  at [\"filterGroups\"]"
+      }
+    }
+  },
+  {
+    "id": "watches.create",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "name": "Synthetic watch",
+        "query": "synthetic",
+        "intervalSeconds": 300,
+        "filterGroups": [
+          {
+            "mode": "OR",
+            "substrings": [
+              "synthetic",
+              "other"
+            ]
+          },
+          {
+            "mode": "AND",
+            "substrings": [
+              "cbz"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "277",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "id": 1,
+        "name": "Synthetic watch",
+        "enabled": true,
+        "query": "synthetic",
+        "intervalSeconds": 300,
+        "filterGroups": [
+          {
+            "mode": "OR",
+            "substrings": [
+              "synthetic",
+              "other"
+            ]
+          },
+          {
+            "mode": "AND",
+            "substrings": [
+              "cbz"
+            ]
+          }
+        ],
+        "subfolder": null,
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    }
+  },
+  {
+    "id": "watches.get",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches/1",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "277",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "id": 1,
+        "name": "Synthetic watch",
+        "enabled": true,
+        "query": "synthetic",
+        "intervalSeconds": 300,
+        "filterGroups": [
+          {
+            "mode": "OR",
+            "substrings": [
+              "synthetic",
+              "other"
+            ]
+          },
+          {
+            "mode": "AND",
+            "substrings": [
+              "cbz"
+            ]
+          }
+        ],
+        "subfolder": null,
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    }
+  },
+  {
+    "id": "watches.list",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "307",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "watches": [
+          {
+            "id": 1,
+            "name": "Synthetic watch",
+            "enabled": true,
+            "query": "synthetic",
+            "intervalSeconds": 300,
+            "filterGroups": [
+              {
+                "mode": "OR",
+                "substrings": [
+                  "synthetic",
+                  "other"
+                ]
+              },
+              {
+                "mode": "AND",
+                "substrings": [
+                  "cbz"
+                ]
+              }
+            ],
+            "subfolder": null,
+            "createdAt": "<sqlite-utc>",
+            "updatedAt": "<sqlite-utc>",
+            "unreadCount": 0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "watches.update",
+    "request": {
+      "method": "PUT",
+      "path": "/api/watches/1",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "enabled": false,
+        "subfolder": "Manga"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "281",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "id": 1,
+        "name": "Synthetic watch",
+        "enabled": false,
+        "query": "synthetic",
+        "intervalSeconds": 300,
+        "filterGroups": [
+          {
+            "mode": "OR",
+            "substrings": [
+              "synthetic",
+              "other"
+            ]
+          },
+          {
+            "mode": "AND",
+            "substrings": [
+              "cbz"
+            ]
+          }
+        ],
+        "subfolder": "Manga",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    }
+  },
+  {
+    "id": "watches.trigger",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches/1/trigger",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "matches": 1
+      }
+    }
+  },
+  {
+    "id": "watches.trigger.duplicate",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches/1/trigger",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "matches": 0
+      }
+    }
+  },
+  {
+    "id": "watches.unreadCount",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches/unread-count",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "11",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "count": 1
+      }
+    }
+  },
+  {
+    "id": "watches.listAlerts",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches/1/alerts",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "287",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "alerts": [
+          {
+            "id": 1,
+            "watchId": 1,
+            "guid": "fixture-guid-1",
+            "title": "Synthetic Sequence v01 CBZ",
+            "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+            "downloadUrl": null,
+            "size": 512,
+            "seeders": 12,
+            "indexer": "Synthetic Index",
+            "matchedAt": "<unix-ms>",
+            "acknowledged": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "watches.acknowledgeAlert",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches/1/alerts/1/acknowledge",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "watches.acknowledgeAllAlerts",
+    "request": {
+      "method": "POST",
+      "path": "/api/watches/1/alerts/acknowledge-all",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "watches.unreadCount.afterAck",
+    "request": {
+      "method": "GET",
+      "path": "/api/watches/unread-count",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "11",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "count": 0
+      }
+    }
+  },
+  {
+    "id": "push.vapidPublicKey",
+    "request": {
+      "method": "GET",
+      "path": "/api/push/vapid-public-key",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "103",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "publicKey": "<generated-vapid-public-key>"
+      }
+    }
+  },
+  {
+    "id": "push.subscribe",
+    "request": {
+      "method": "POST",
+      "path": "/api/push/subscribe",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "endpoint": "https://push.example.invalid/subscription",
+        "keys": {
+          "p256dh": "synthetic-placeholder",
+          "auth": "synthetic-placeholder"
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "push.unsubscribe",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/push/subscribe",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "endpoint": "https://push.example.invalid/subscription"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "convert.start.wrongExtension",
+    "request": {
+      "method": "POST",
+      "path": "/api/convert/start",
+      "headers": {},
+      "multipart": {
+        "file": {
+          "name": "synthetic.txt",
+          "size": 7
+        }
+      }
+    },
+    "response": {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "64",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "ConvertError",
+        "message": "Only .cbz files are accepted"
+      }
+    }
+  },
+  {
+    "id": "convert.start",
+    "request": {
+      "method": "POST",
+      "path": "/api/convert/start",
+      "headers": {},
+      "multipart": {
+        "file": {
+          "name": "synthetic.cbz",
+          "size": 871
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "45",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "id": "<conversion-id>"
+      }
+    }
+  },
+  {
+    "id": "convert.progress",
+    "request": {
+      "method": "GET",
+      "path": "/api/convert/progress?id=<conversion-id>",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "access-control-allow-origin": "*",
+        "vary": "Origin",
+        "cache-control": "no-cache",
+        "connection": "keep-alive"
+      },
+      "body": "event: progress\ndata: {\"message\":\"{\\\"input\\\":\\\"<fixture-dir>/tmp/inkpipe/convert-<conversion-id>/synthetic.cbz\\\",\\\"ok\\\":true,\\\"output\\\":\\\"<fixture-dir>/tmp/inkpipe/convert-<conversion-id>/synthetic.kobo.kepub.epub\\\",\\\"pages_in\\\":1,\\\"pages_out\\\":1,\\\"skipped\\\":[]}\"}\n\nevent: done\ndata: {\"message\":\"synthetic.kobo.kepub.epub\"}\n\n"
+    }
+  },
+  {
+    "id": "convert.progress.reconnect",
+    "request": {
+      "method": "GET",
+      "path": "/api/convert/progress?id=<conversion-id>",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "access-control-allow-origin": "*",
+        "vary": "Origin",
+        "cache-control": "no-cache",
+        "connection": "keep-alive"
+      },
+      "body": "event: progress\ndata: {\"message\":\"{\\\"input\\\":\\\"<fixture-dir>/tmp/inkpipe/convert-<conversion-id>/synthetic.cbz\\\",\\\"ok\\\":true,\\\"output\\\":\\\"<fixture-dir>/tmp/inkpipe/convert-<conversion-id>/synthetic.kobo.kepub.epub\\\",\\\"pages_in\\\":1,\\\"pages_out\\\":1,\\\"skipped\\\":[]}\"}\n\nevent: done\ndata: {\"message\":\"synthetic.kobo.kepub.epub\"}\n\n"
+    }
+  },
+  {
+    "id": "convert.download",
+    "request": {
+      "method": "GET",
+      "path": "/api/convert/download?id=<conversion-id>",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/epub+zip",
+        "content-disposition": "attachment; filename=\"synthetic.kobo.kepub.epub\"",
+        "content-length": "201073",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "length": 201073,
+        "sha256": "b31fe0390289430e4f6549e576ab2c8df7d0128f1523428f9cd88bf1ecf79dad",
+        "leadingBytesHex": "504b0304"
+      }
+    }
+  },
+  {
+    "id": "convert.download.consumed",
+    "request": {
+      "method": "GET",
+      "path": "/api/convert/download?id=<conversion-id>",
+      "headers": {}
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "57",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "_tag": "NotFoundError",
+        "message": "Conversion not found"
+      }
+    }
+  },
+  {
+    "id": "convert.progress.consumed",
+    "request": {
+      "method": "GET",
+      "path": "/api/convert/progress?id=<conversion-id>",
+      "headers": {}
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "25",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "error": "Job not found"
+      }
+    }
+  },
+  {
+    "id": "download.download",
+    "request": {
+      "method": "POST",
+      "path": "/api/download",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "items": [
+          {
+            "title": "Synthetic Sequence v01 CBZ",
+            "guid": "fixture-guid-1",
+            "magnetUrl": "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+            "downloadUrl": null,
+            "size": 512,
+            "seeders": 12,
+            "indexer": "Synthetic Index",
+            "categories": [
+              "Comics"
+            ],
+            "publishDate": "2020-01-02T03:04:05Z"
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "started": 1
+      }
+    }
+  },
+  {
+    "id": "annasArchive.search",
+    "request": {
+      "method": "GET",
+      "path": "/api/annas-archive/search?q=synthetic",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "162",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": [
+        {
+          "md5": "00000000000000000000000000000000",
+          "title": "Synthetic Sequence",
+          "author": null,
+          "extension": "epub",
+          "size": "1 KB",
+          "language": "English [en]",
+          "coverUrl": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "annasArchive.download",
+    "request": {
+      "method": "POST",
+      "path": "/api/annas-archive/download",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "items": [
+          {
+            "md5": "00000000000000000000000000000000",
+            "title": "Synthetic Sequence",
+            "author": null,
+            "extension": "epub",
+            "size": "1 KB",
+            "language": "English [en]",
+            "coverUrl": null
+          }
+        ],
+        "subfolder": "Manga"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "started": 1
+      }
+    }
+  },
+  {
+    "id": "jobs.list.afterPipelines",
+    "request": {
+      "method": "GET",
+      "path": "/api/jobs",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "399",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "jobs": [
+          {
+            "id": 2,
+            "title": "Synthetic Sequence",
+            "stage": "DONE",
+            "progress": 100,
+            "error": null,
+            "startedAt": "<unix-ms>",
+            "createdAt": "<sqlite-utc>",
+            "updatedAt": "<sqlite-utc>"
+          },
+          {
+            "id": 1,
+            "title": "Synthetic Sequence v01 CBZ",
+            "stage": "FAILED",
+            "progress": 50,
+            "error": "No files returned from AllDebrid",
+            "startedAt": "<unix-ms>",
+            "createdAt": "<sqlite-utc>",
+            "updatedAt": "<sqlite-utc>"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "jobs.clear",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/jobs",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "deleted": 2
+      }
+    }
+  },
+  {
+    "id": "jobs.forceClearActive",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/jobs/active",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "13",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "deleted": 0
+      }
+    }
+  },
+  {
+    "id": "watches.delete",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/watches/1",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "16",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "success": true
+      }
+    }
+  },
+  {
+    "id": "probe.openapi",
+    "request": {
+      "method": "GET",
+      "path": "/openapi.json",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "52352",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "openapi": "3.1.0",
+        "title": "Api",
+        "operations": [
+          {
+            "method": "GET",
+            "path": "/api/search",
+            "id": "search.search",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/latest",
+            "id": "latest.latest",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/download",
+            "id": "download.download",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/alldebrid/save-magnet",
+            "id": "alldebrid.saveMagnet",
+            "statuses": [
+              "200",
+              "400",
+              "422",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/annas-archive/search",
+            "id": "annasArchive.search",
+            "statuses": [
+              "200",
+              "400",
+              "502"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/annas-archive/download",
+            "id": "annasArchive.download",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/jobs",
+            "id": "jobs.list",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/jobs",
+            "id": "jobs.clear",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/jobs/active",
+            "id": "jobs.forceClearActive",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/settings",
+            "id": "settings.get",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/settings",
+            "id": "settings.update",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/settings/export",
+            "id": "settings.export",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/settings/import",
+            "id": "settings.import",
+            "statuses": [
+              "200",
+              "400",
+              "422",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/convert/start",
+            "id": "convert.start",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/convert/progress",
+            "id": "convert.progress",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/convert/download",
+            "id": "convert.download",
+            "statuses": [
+              "200",
+              "400",
+              "404"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/komga/libraries",
+            "id": "komga.libraries",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/komga/series",
+            "id": "komga.series",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/komga/thumbnail",
+            "id": "komga.thumbnail",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/komga/books",
+            "id": "komga.books",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/copyparty/folders",
+            "id": "copyparty.listFolders",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/copyparty/folders",
+            "id": "copyparty.createFolder",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/copyparty/folders",
+            "id": "copyparty.deleteFolder",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/watches",
+            "id": "watches.list",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/watches",
+            "id": "watches.create",
+            "statuses": [
+              "201",
+              "400",
+              "422",
+              "500"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/watches/unread-count",
+            "id": "watches.unreadCount",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/watches/{id}",
+            "id": "watches.get",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "500"
+            ]
+          },
+          {
+            "method": "PUT",
+            "path": "/api/watches/{id}",
+            "id": "watches.update",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "422",
+              "500"
+            ]
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/watches/{id}",
+            "id": "watches.delete",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "500"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/watches/{id}/alerts",
+            "id": "watches.listAlerts",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/watches/{id}/alerts/{alertId}/acknowledge",
+            "id": "watches.acknowledgeAlert",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/watches/{id}/alerts/acknowledge-all",
+            "id": "watches.acknowledgeAllAlerts",
+            "statuses": [
+              "200",
+              "400",
+              "500"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/watches/{id}/trigger",
+            "id": "watches.trigger",
+            "statuses": [
+              "200",
+              "400",
+              "404",
+              "500"
+            ]
+          },
+          {
+            "method": "GET",
+            "path": "/api/push/vapid-public-key",
+            "id": "push.vapidPublicKey",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/push/subscribe",
+            "id": "push.subscribe",
+            "statuses": [
+              "201",
+              "400"
+            ]
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/push/subscribe",
+            "id": "push.unsubscribe",
+            "statuses": [
+              "200",
+              "400"
+            ]
+          },
+          {
+            "method": "POST",
+            "path": "/api/telegram/test",
+            "id": "telegram.test",
+            "statuses": [
+              "200",
+              "400",
+              "502",
+              "503"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "probe.docs",
+    "request": {
+      "method": "GET",
+      "path": "/docs",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "1992800",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "title": "Api Documentation",
+        "containsSwaggerUI": true
+      }
+    }
+  },
+  {
+    "id": "probe.unknownGet",
+    "request": {
+      "method": "GET",
+      "path": "/api/fixture-route-not-found",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/html",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": {
+        "title": "Inkpipe",
+        "containsSwaggerUI": false
+      }
+    }
+  },
+  {
+    "id": "probe.unknownPost",
+    "request": {
+      "method": "POST",
+      "path": "/api/fixture-route-not-found",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {}
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "content-length": "0",
+        "access-control-allow-origin": "*",
+        "vary": "Origin"
+      },
+      "body": ""
+    }
+  }
+]

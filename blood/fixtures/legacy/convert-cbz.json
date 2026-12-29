@@ -1,0 +1,11 @@
+{
+  "input": "Smoke.cbz",
+  "settings": {
+    "engine": "kcc-rust",
+    "profile": "KoLC",
+    "format": "CBZ"
+  },
+  "status": 200,
+  "contentType": "text/event-stream",
+  "body": "event: progress\ndata: {\"message\":\"{\\\"input\\\":\\\"<fixture-dir>/inkpipe/convert-<conversion-id>/Smoke.cbz\\\",\\\"ok\\\":true,\\\"output\\\":\\\"<fixture-dir>/inkpipe/convert-<conversion-id>/Smoke.kobo.cbz\\\",\\\"pages_in\\\":1,\\\"pages_out\\\":1,\\\"skipped\\\":[]}\"}\n\nevent: error\ndata: {\"message\":\"KCC did not produce an EPUB file\"}\n\n"
+}
