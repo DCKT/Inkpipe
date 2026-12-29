@@ -16,11 +16,10 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. Use the Bun app for normal work. The
 native watcher still prints its name.
 
-C5 is implemented on `blood/c5`. An independent Opus review asked for changes at
-`cdac5a92d1` and approved the fixes at `0dcfae4ecd`. **Astra has not reviewed it**,
-it is not merged into `blood/wave-2`, and Wave 3 stays blocked. Next: have Astra
-review `2f2621e045..0dcfae4ecd`, or accept the Opus review in its place, then merge
-and re-run the checks on the integrated base.
+C5 is merged into `blood/wave-2` at `70929f4681`. An independent Opus review asked
+for changes at `cdac5a92d1` and approved the fixes at `0dcfae4ecd`. The project
+owner accepted that review in place of Astra's, so **Wave 3 is unblocked**. Next:
+D1–D4, which can run in parallel.
 
 Use the [Claude Code continuation prompt](agents/continue-blood.md) to pick up
 from this checkout.
@@ -33,7 +32,7 @@ from this checkout.
 | C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips.                   |
 | C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                                         |
 | C4         | [Settings](../blood/web/shell/README.md#settings) saves all eight sections and flags unsupported Rust options. Legacy imports, section edits and export survived a restart.                               | Astra approved `67fd900d53` after restoring a 60 KiB backup through both routes and checking that larger edits preserve stored data. |
-| C5         | [Book conversion](../blood/features/convert/README.md) streams a CBZ, runs the pinned Rust KCC and serves the result once. Evidence below.                                                                | Opus approved `0dcfae4ecd` after asking for changes at `cdac5a92d1`. Astra review pending.                                           |
+| C5         | [Book conversion](../blood/features/convert/README.md) streams a CBZ, runs the pinned Rust KCC and serves the result once. Evidence below.                                                                | Opus approved `0dcfae4ecd` after asking for changes at `cdac5a92d1`. Accepted by the owner in place of Astra.                        |
 
 Chrome verified keyboard error focus and retry on the settings page at the
 integrated C4 merge `1c562887dc`. The layout fit widths from 320 to 1,280 CSS
@@ -44,6 +43,10 @@ pixels. The server rejects settings writes whose full JSON backup would exceed
 
 Measured on arm64 macOS with Blood 0.0.25, synthetic data and disposable
 directories.
+
+On the merge `70929f4681`, the uncached Blood suite passed 74 of 74. The frozen
+check, lint, native and Wasm builds, the CI smoke script with the real converter,
+`bun run test` (1132 passed) and `bun run typecheck` also passed.
 
 Checks on the review fixes:
 
