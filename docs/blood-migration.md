@@ -133,8 +133,9 @@ Open limitations:
 
 ### Wave 3 progress
 
-| Assignment | Evidence                                                                                                                                                                                                                                                                                    | Review  |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                          | Review  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                            | pending |
 | D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency and shutdown. Selection has no action until D5. Blood checks, 5 clean 102-test runs, `bun run test` (1132) and typecheck passed. | pending |
 
 ### Wave 0 baseline

@@ -1,0 +1,60 @@
+namespace inkpipe.jobs
+
+/// The panel shows this many jobs. The API lists them all.
+const SHOWN: u64 = 50
+
+fn stage_label(stage: inkpipe.store.JobStage) -> str {
+    match stage {
+        .Uploading => "Uploading to AllDebrid",
+        .DebridProcessing => "Debrid processing",
+        .Downloading => "Downloading",
+        .Converting => "Converting to EPUB",
+        .UploadingCopyparty => "Uploading to Copyparty",
+        .Done => "Complete",
+        .Failed => "Failed",
+    }
+}
+
+fn finished(stage: inkpipe.store.JobStage) -> bool { stage is .Done || stage is .Failed }
+
+fn age(now_ms: i64, started_ms: i64) -> str {
+    let minutes = if now_ms > started_ms { (now_ms - started_ms) / 60_000 } else { 0 }
+    if minutes < 1 { "just now" }
+    else if minutes < 60 { "${minutes} min ago" }
+    else if minutes < 1440 { "${minutes / 60} h ago" }
+    else { "${minutes / 1440} d ago" }
+}
+
+fn percent(progress: f64) -> u64 {
+    if !(progress > 0.0) { return 0 }
+    if progress >= 100.0 { return 100 }
+    std.f64.floor(progress).to_i64().to_u64()
+}
+
+fn panel_of(jobs: Vec<inkpipe.store.Job>, now_ms: i64) -> inkpipe.web.shell.JobsPanel {
+    let panel = inkpipe.web.shell.JobsPanel {}
+    for job in jobs {
+        if finished(job.stage) { panel.finished += 1 } else { panel.active += 1 }
+        if job.stage is .Failed { panel.failed += 1 }
+        if panel.lines.len() < SHOWN {
+            panel.lines.push(inkpipe.web.shell.JobLine {
+                id: job.id.value,
+                title: job.title.clone(),
+                stage: stage_label(job.stage),
+                percent: if finished(job.stage) { .None } else { .Some(percent(job.progress)) },
+                failed: job.stage is .Failed,
+                error: if job.stage is .Failed { job.error.clone() ?? "" } else { "" },
+                age: age(now_ms, job.started_at),
+            })
+        } else {
+            panel.hidden += 1
+        }
+    }
+    move panel
+}
+
+fn current_panel() -> inkpipe.web.shell.JobsPanel needs { Jobs, std.sys.Clock } {
+    try { panel_of(Jobs.list()?, std.sys.Clock.wall().ns / 1_000_000) } catch {
+        JobFailure.Unavailable => inkpipe.web.shell.JobsPanel { unavailable: true },
+    }
+}

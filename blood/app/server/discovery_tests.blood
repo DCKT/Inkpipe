@@ -91,7 +91,14 @@ test "a slow search delays nothing and a late answer stays in its own response" 
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent } {
+        let database = "${data}/inkpipe.db"
+        provide {
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
+            ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent,
+            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
+        } {
+            let _ = inkpipe.jobs.Jobs.create("queued book")?
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -103,10 +110,11 @@ test "a slow search delays nothing and a late answer stays in its own response" 
                 try { await_mark("${data}/first-held")? } catch { std.sys.IoError { .. } => assert false }
                 // Served while the older search is still waiting on its provider.
                 assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+                assert page_of(port, "/search").contains("queued book")
                 assert page_of(port, "/").starts_with("HTTP/1.1 200 ")
                 assert page_of(port, "/api/settings").starts_with("HTTP/1.1 200 ")
                 let newer = page_of(port, "/search?q=newer")
-                assert newer.starts_with("HTTP/1.1 200 ") && newer.contains("Newer result") && newer.contains("value=\"newer\"")
+                assert newer.starts_with("HTTP/1.1 200 ") && newer.contains("Newer result") && newer.contains("value=\"newer\"") && newer.contains("queued book")
                 mark("${data}/release")
                 let late = std.tasks.Task.join_ok(move older)
                 assert late.contains("Older result") && late.contains("value=\"older\"") && !late.contains("Newer result")
@@ -130,7 +138,7 @@ test "shutdown during a search stops the server and hangs up on the provider" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent } {
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let fake = fork { never_answer(provider, data) }
                 defer std.tasks.Task.join_ok(move fake)

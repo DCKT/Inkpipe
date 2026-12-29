@@ -1,0 +1,54 @@
+namespace inkpipe.server
+
+priv fn begins(reply: str, status: str) -> bool { reply.starts_with("HTTP/1.1 ${status} ") }
+
+priv fn without_head(reply: str) -> str {
+    let parts = std.text.split(reply, "\r\n\r\n")
+    if parts.len() < 2 { "" } else { parts[1].clone() }
+}
+
+test "the composed server recovers jobs and serves them beside the other routes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-jobs-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let database = "${data}/inkpipe.db"
+        provide { inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()) } {
+            let _ = inkpipe.jobs.Jobs.create("left running")?
+        }
+        let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
+        defer std.sys.Fs.close_quiet(move lock)
+        recover_jobs(lock, database)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide {
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false),
+            inkpipe.convert.NoUnlocked, inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
+        } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let listed = fetch(port, "/api/jobs")?
+                assert begins(listed, "200") && listed.contains("Cache-Control: no-store")
+                assert without_head(listed).contains("\"title\":\"left running\",\"stage\":\"FAILED\",\"progress\":0,\"error\":\"Interrupted by a server restart\"")
+                assert begins(text_wire(port, "PUT /api/jobs HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\n\r\n")?, "405")
+                assert begins(fetch(port, "/api/jobs/unknown")?, "404")
+                assert begins(fetch(port, "/api/settings")?, "200")
+                assert begins(fetch(port, "/api/jobs/ws")?, "426")
+                for page in ["/", "/settings", "/convert", "/jobs"] {
+                    let shown = fetch(port, page)?
+                    assert begins(shown, "200") && shown.contains("left running")
+                }
+                let missing = text_wire(port, "GET /nowhere HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept: text/html\r\n\r\n")?
+                assert begins(missing, "404") && missing.contains("left running")
+                let form = "Origin: http://127.0.0.1:${port}\r\nContent-Length: 0\r\n"
+                assert begins(text_wire(port, "POST /jobs/clear HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${form}\r\n")?, "303")
+                assert without_head(fetch(port, "/api/jobs")?) == "{\"jobs\":[]}"
+            }
+        }
+    }
+}

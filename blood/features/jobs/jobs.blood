@@ -1,0 +1,140 @@
+namespace inkpipe.jobs
+
+/// The database could not be read or written.
+@derive(Copy, Show)
+pub enum JobFailure { Unavailable }
+
+/// Moves after every stored change. `cleared` also moves when jobs were removed, even none.
+@derive(Copy, Eq)
+pub struct Version {
+    pub cleared: u64,
+    pub revision: u64,
+}
+
+/// The counters publishers and subscribers share. Subscribers read the database again when
+/// they move, so publishing never waits for a subscriber and nothing is queued for one.
+pub struct Changes {
+    cleared: std.sync.Atomic<u64>,
+    revision: std.sync.Atomic<u64>,
+}
+
+pub fn Changes.new() -> Changes {
+    Changes { cleared: std.sync.Atomic.new(0u64), revision: std.sync.Atomic.new(0u64) }
+}
+
+/// The job service of the running server, safe to call from any thread.
+///
+/// Force-clear deletes the records of running jobs and stops nothing. A producer learns of
+/// it when `update` answers `false`, and must then abandon the work. IDs are never reused.
+pub service Jobs {
+    /// A new job in the `Uploading` stage.
+    fn create(title: str) -> inkpipe.store.Job fails { JobFailure }
+    /// `false` once the job has been deleted. Progress is kept between 0 and 100.
+    fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure }
+    /// Newest first.
+    fn list() -> Vec<inkpipe.store.Job> fails { JobFailure }
+    fn clear_completed() -> i64 fails { JobFailure }
+    fn clear_active() -> i64 fails { JobFailure }
+    fn version() -> Version
+}
+
+/// Jobs in the migrated database at `path`. Each change is committed, then announced.
+pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, inkpipe.db.Native, std.Unsafe } {
+    fn create(title: str) -> inkpipe.store.Job fails { JobFailure } {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let job = try {
+            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.create_job(mut db, title, now)?
+        } catch {
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.revision)
+        job
+    }
+
+    fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
+        let stored = bounded(change)
+        let job = try {
+            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.update_job(mut db, id, stored.clone())?
+        } catch {
+            _ => fail JobFailure.Unavailable,
+        }
+        if job is .None { return false }
+        bump(changes.revision)
+        true
+    }
+
+    fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {
+        try {
+            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.list_jobs(mut db)?
+        } catch {
+            _ => fail JobFailure.Unavailable,
+        }
+    }
+
+    fn clear_completed() -> i64 fails { JobFailure } {
+        let deleted = try {
+            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.delete_completed_jobs(mut db)?
+        } catch {
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.cleared)
+        bump(changes.revision)
+        deleted
+    }
+
+    fn clear_active() -> i64 fails { JobFailure } {
+        let deleted = try {
+            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.delete_active_jobs(mut db)?
+        } catch {
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.cleared)
+        bump(changes.revision)
+        deleted
+    }
+
+    fn version() -> Version {
+        Version { cleared: changes.cleared.load(.SeqCst), revision: changes.revision.load(.SeqCst) }
+    }
+}
+
+/// Producers, pages and subscribers use the database at once, so wait for another writer.
+const BUSY_MS: i32 = 5000
+const INTERRUPTED: str = "Interrupted by a server restart"
+
+/// Jobs run inside the server, so none that is still active at startup can progress.
+/// Call before serving, and only from the process that owns the data directory.
+pub fn fail_interrupted(path: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { JobFailure } {
+    try {
+        let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.fail_active_jobs(mut db, INTERRUPTED)?.len()
+    } catch {
+        _ => fail JobFailure.Unavailable,
+    }
+}
+
+fn bump(counter: std.sync.Atomic<u64>) {
+    let _ = counter.fetch_add(1, .SeqCst)
+}
+
+fn bounded(change: inkpipe.store.JobUpdate) -> inkpipe.store.JobUpdate {
+    let kept = change.clone()
+    if kept.progress is .Some(value) {
+        kept.progress = if !std.f64.is_finite(value) { .None }
+            else if value < 0.0 { .Some(0.0) }
+            else if value > 100.0 { .Some(100.0) }
+            else { .Some(value) }
+    }
+    kept
+}

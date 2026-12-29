@@ -1,0 +1,612 @@
+namespace inkpipe.jobs
+
+priv layer FileStop(path: str): inkpipe.convert.Stop needs { std.sys.Fs } {
+    fn requested() -> bool {
+        try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    }
+}
+
+priv layer NoSettings: inkpipe.settings.Settings {
+    fn load() -> inkpipe.domain.AppConfig fails { inkpipe.settings.StorageFailure } { inkpipe.domain.AppConfig {} }
+    fn edit(edit: inkpipe.settings.SectionEdit, keep_secret: bool) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {
+        assert false
+    }
+    fn replace(config: inkpipe.domain.AppConfig) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {
+        assert false
+    }
+}
+
+priv layer Pages: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut req: http.Request) -> http.Response {
+        inkpipe.web.shell.browser_response(req) ?? http.Response.status(404)
+    }
+}
+
+priv fn test_socket_limits() -> SocketLimits {
+    SocketLimits { poll_ns: 10_000_000, beat_ns: 50_000_000, write_ns: 1_000_000_000 }
+}
+
+priv fn test_limits() -> inkpipe.convert.Limits {
+    inkpipe.convert.Limits { workers: 8, io_timeout_ns: 5_000_000_000 }
+}
+
+priv fn run_server(listener: std.os.Fd, data: str, limits: inkpipe.convert.Limits)
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "", limits }
+    try { inkpipe.convert.serve(listener, config)? } catch { _ => assert false }
+    mark("${data}/served")
+}
+
+priv fn mark(path: str) needs { std.sys.Fs } {
+    try { std.sys.write_text(path, "")? } catch { std.sys.IoError { .. } => assert false }
+}
+
+priv fn await_file(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..1000 {
+        if std.sys.Fs.exists(path)? { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert std.sys.Fs.exists(path)?
+}
+
+priv fn prepare() -> (std.test.TempDir, str, str) needs { std.sys.Fs, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError } {
+    try {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-jobs")?
+        errdefer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let database = "${data}/inkpipe.db"
+        let db = inkpipe.db.Connection.open(database)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.migrate(mut db)?
+        (move temp, data, database)
+    } catch {
+        _ => fail std.sys.io(.Invalid, "could not prepare a database"),
+    }
+}
+
+priv struct Client {
+    socket: http.Socket,
+    rx: std.bytes.Bytes,
+}
+
+priv fn read_more(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.read(mut rx, 65_536, std.sys.Clock.now() + 10_000_000_000)? != 0 } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
+
+priv fn send_bytes(mut socket: http.Socket, bytes: [u8])
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.write_all(bytes, std.sys.Clock.now() + 10_000_000_000)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
+
+priv fn connect(port: u16) -> http.Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    http.Socket.from_fd(move fd)?
+}
+
+/// Send one request and read until the server closes.
+priv fn exchange(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = connect(port)?
+    defer socket.close()
+    send_bytes(mut socket, std.bytes.of_str(request).view_of())?
+    let rx = std.bytes.Bytes.new()
+    while read_more(mut socket, mut rx)? {}
+    std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+}
+
+priv fn call(port: u16, method: str, target: str, headers: str = "") -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    exchange(port, "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n")?
+}
+
+priv fn body_of(reply: str) -> str {
+    let parts = std.text.split(reply, "\r\n\r\n")
+    if parts.len() < 2 { "" } else { parts[1].clone() }
+}
+
+priv fn handshake(port: u16, target: str, extra: str = "") -> str {
+    "GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${extra}\r\n"
+}
+
+priv fn open_client(port: u16, target: str = "/api/jobs/ws") -> Client
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = connect(port)?
+    errdefer socket.close()
+    send_bytes(mut socket, std.bytes.of_str(handshake(port, target, "Origin: http://127.0.0.1:${port}\r\n")).view_of())?
+    let rx = std.bytes.Bytes.new()
+    let cut = 0u64
+    loop {
+        cut = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+        if cut < rx.len() { break }
+        assert read_more(mut socket, mut rx)?
+    }
+    let head = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_range(0, cut)))
+    assert head.starts_with("HTTP/1.1 101") && head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(rx.view_range(cut + 4, rx.len()))
+    Client { socket: move socket, rx: move rest }
+}
+
+priv fn Client.close(move client: Client) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let Client { socket, rx: _ } = move client
+    socket.close()
+}
+
+/// The next frame as `(opcode, payload)`. Opcode 0 means the server has closed.
+priv fn next_frame(mut client: Client) -> (u8, str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    loop {
+        if http.ws_decode_frame(client.rx.view_of(), 16_000_000) is .Frame { frame, consumed } {
+            assert !frame.masked && frame.fin
+            let text = std.sys.decode_utf8_lossy(std.slice.to_vec(frame.payload.view_of()))
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(client.rx.view_range(consumed, client.rx.len()))
+            client.rx = move rest
+            return (frame.opcode, move text)
+        }
+        if !read_more(mut client.socket, mut client.rx)? { return (0u8, "") }
+    }
+}
+
+/// The next text message, skipping pings and the page socket's heartbeat.
+priv fn message(mut client: Client) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    loop {
+        let (opcode, text) = next_frame(mut client)?
+        assert opcode == 1 || opcode == 9
+        if opcode == 1 && !text.starts_with("<p id=\"jobs-live\"") { return move text }
+    }
+}
+
+/// The status code of the next close frame.
+priv fn close_code(mut client: Client) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    loop {
+        if http.ws_decode_frame(client.rx.view_of(), 16_000_000) is .Frame { frame, consumed } {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(client.rx.view_range(consumed, client.rx.len()))
+            client.rx = move rest
+            if frame.opcode == 8 { return frame.payload[0].to_u16() * 256 + frame.payload[1].to_u16() }
+            continue
+        }
+        if !read_more(mut client.socket, mut client.rx)? { return 0 }
+    }
+}
+
+priv fn send_frame(mut client: Client, fin: bool, opcode: u8, payload: str, masked: bool = true)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let key: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let mask: Option<[u8; 4]> = if masked { .Some(key) } else { .None }
+    let tx = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut tx, fin, opcode, std.bytes.of_str(payload).view_of(), mask)
+    send_bytes(mut client.socket, tx.view_of())?
+}
+
+priv fn stage(to: inkpipe.store.JobStage, progress: f64) -> inkpipe.store.JobUpdate {
+    inkpipe.store.JobUpdate { stage: .Some(to), progress: .Some(progress) }
+}
+
+/// The message without its timestamps, which differ between runs.
+priv fn untimed(text: str) -> str {
+    let cut = std.text.split(text, ",\"startedAt\":")
+    let out = cut[0].clone()
+    for index in 1..cut.len() {
+        let after = std.text.split(cut[index], "\"}")
+        for part in 1..after.len() {
+            out.push("}")
+            out.push(after[part])
+        }
+    }
+    move out
+}
+
+test "a socket sends init, updates, a fresh list after clear and again on reconnect" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, test_socket_limits()) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                let first = open_client(port)?
+                defer first.close()
+                assert message(mut first)? == "{\"type\":\"init\",\"jobs\":[]}"
+
+                let job = Jobs.create("Synthetic Sequence")?
+                assert untimed(message(mut first)?) == "{\"type\":\"update\",\"job\":{\"id\":1,\"title\":\"Synthetic Sequence\",\"stage\":\"UPLOADING\",\"progress\":0}}"
+                assert Jobs.update(job.id, stage(.Downloading, 8.5))?
+                let downloading = message(mut first)?
+                assert downloading.contains("\"stage\":\"DOWNLOADING\",\"progress\":8.5,\"startedAt\":")
+                assert downloading.contains("\"createdAt\":\"") && downloading.contains("\"updatedAt\":\"")
+                assert Jobs.update(job.id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some("No files returned from AllDebrid")) })?
+                let failed = message(mut first)?
+                assert failed.contains("\"stage\":\"FAILED\",\"progress\":8.5,\"error\":\"No files returned from AllDebrid\"")
+
+                let done = Jobs.create("Volume 2")?
+                let _ = message(mut first)?
+                assert Jobs.update(done.id, stage(.Done, 250.0))?
+                assert message(mut first)?.contains("\"stage\":\"DONE\",\"progress\":100")
+                let listed = body_of(call(port, "GET", "/api/jobs")?)
+                assert listed.starts_with("{\"jobs\":[{\"id\":2,") && listed.contains("\"progress\":100,\"error\":null,")
+
+                assert body_of(call(port, "DELETE", "/api/jobs")?) == "{\"deleted\":2}"
+                assert message(mut first)? == "{\"type\":\"init\",\"jobs\":[]}"
+                // Nothing to delete still sends a fresh list, as the legacy server did.
+                assert body_of(call(port, "DELETE", "/api/jobs")?) == "{\"deleted\":0}"
+                assert message(mut first)? == "{\"type\":\"init\",\"jobs\":[]}"
+
+                let kept = Jobs.create("Volume 3")?
+                let again = open_client(port)?
+                defer again.close()
+                assert untimed(message(mut again)?) == "{\"type\":\"init\",\"jobs\":[{\"id\":${kept.id.value},\"title\":\"Volume 3\",\"stage\":\"UPLOADING\",\"progress\":0}]}"
+            }
+        }
+    }
+}
+
+priv fn produce(count: u64) needs { Jobs } {
+    try {
+        let job = Jobs.create("Busy book")?
+        for step in 1..count {
+            assert Jobs.update(job.id, stage(.Downloading, step.to_f64()))?
+        }
+        assert Jobs.update(job.id, stage(.Done, 100.0))?
+    } catch { JobFailure.Unavailable => assert false }
+}
+
+priv fn progress_of(text: str) -> u64 {
+    let after = std.text.split(text, "\"progress\":")
+    let digits = std.text.split(after[1], ",")[0].clone()
+    std.text.parse_u64(digits) ?? 1000
+}
+
+test "a subscriber connecting while a producer runs converges without going back" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, test_socket_limits()) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                let ready = open_client(port)?
+                ready.close()
+                let producer = fork { produce(100) }
+                defer std.tasks.Task.join_ok(move producer)
+                let client = open_client(port)?
+                defer client.close()
+                let seen = 0u64
+                loop {
+                    let text = message(mut client)?
+                    if !text.contains("\"progress\":") { continue }
+                    let now = progress_of(text)
+                    assert now >= seen && now <= 100
+                    seen = now
+                    if text.contains("\"stage\":\"DONE\"") { break }
+                }
+                assert seen == 100
+            }
+        }
+    }
+}
+
+/// Ask for a socket until the server has room for it.
+priv fn await_slot(port: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    for _ in 0..1000 {
+        let socket = connect(port)?
+        defer socket.close()
+        send_bytes(mut socket, std.bytes.of_str(handshake(port, "/api/jobs/ws")).view_of())?
+        let rx = std.bytes.Bytes.new()
+        while rx.len() < 12 { assert read_more(mut socket, mut rx)? }
+        let status = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_range(0, 12)))
+        if status == "HTTP/1.1 101" { return }
+        assert status == "HTTP/1.1 503"
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.test.fail_msg("no socket slot came back")
+}
+
+test "a subscriber that stops reading blocks no publisher and no other subscriber" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.live = 2
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, test_socket_limits()) } {
+            scope {
+                let server = fork { run_server(listener, data, limits) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                let stuck = open_client(port)?
+                defer stuck.close()
+                // Far more than loopback buffers hold, so the server's writes to it stall.
+                let title = std.text.repeat("x", 200_000)
+                for _ in 0..30 { let _ = Jobs.create(title)? }
+                let other = open_client(port)?
+                defer other.close()
+                assert message(mut other)?.starts_with("{\"type\":\"init\"")
+                // Publishing returns although nothing reads.
+                let job = Jobs.create("after")?
+                assert Jobs.update(job.id, stage(.Done, 100.0))?
+                loop {
+                    if message(mut other)?.contains("\"stage\":\"DONE\"") { break }
+                }
+                // Its slot comes back once the stalled write gives up.
+                await_slot(port)?
+            }
+        }
+    }
+}
+
+test "client frames are validated, pings answered and silent peers dropped" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let socket_limits = test_socket_limits()
+        socket_limits.ping_ns = 100_000_000
+        socket_limits.idle_ns = 600_000_000
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, socket_limits) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+
+                let pinging = open_client(port)?
+                defer pinging.close()
+                let _ = message(mut pinging)?
+                send_frame(mut pinging, false, 1, "he")?
+                send_frame(mut pinging, true, 9, "still there")?
+                send_frame(mut pinging, true, 0, "llo")?
+                loop {
+                    let (opcode, text) = next_frame(mut pinging)?
+                    if opcode == 10 { assert text == "still there"; break }
+                }
+                let going_away: [u8; 2] = [3u8, 233u8]
+                let closing = std.bytes.Bytes.new()
+                http.ws_encode_frame_into(mut closing, true, 8, going_away, .Some([9u8, 8u8, 7u8, 6u8]))
+                send_bytes(mut pinging.socket, closing.view_of())?
+                assert close_code(mut pinging)? == 1001
+
+                for (fin, opcode, size, masked, wanted) in [
+                    (true, 1u8, 2u64, false, 1002u16),
+                    (true, 0u8, 2u64, true, 1002u16),
+                    (true, 1u8, 5000u64, true, 1009u16),
+                ] {
+                    let client = open_client(port)?
+                    defer client.close()
+                    send_frame(mut client, fin, opcode, std.text.repeat("a", size), masked)?
+                    assert close_code(mut client)? == wanted
+                }
+                let fragments = open_client(port)?
+                defer fragments.close()
+                send_frame(mut fragments, false, 1, std.text.repeat("a", 3000))?
+                send_frame(mut fragments, false, 0, std.text.repeat("a", 3000))?
+                assert close_code(mut fragments)? == 1009
+
+                // Never answers the pings.
+                let silent = open_client(port)?
+                defer silent.close()
+                let pinged = false
+                loop {
+                    let (opcode, _) = next_frame(mut silent)?
+                    if opcode == 9 { pinged = true }
+                    if opcode == 0 { break }
+                }
+                assert pinged
+            }
+        }
+    }
+}
+
+test "upgrades and state changes require a well formed same-origin local request" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, test_socket_limits()) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                let _ = Jobs.create("Private <title> & co")?
+
+                for target in ["/api/jobs/ws", "/jobs/ws"] {
+                    let foreign = exchange(port, handshake(port, target, "Origin: http://evil.example\r\n"))?
+                    assert foreign.starts_with("HTTP/1.1 403") && !foreign.contains("Private")
+                    let rebound = exchange(port, handshake(port, target).replace("Host: 127.0.0.1", "Host: evil.example"))?
+                    assert rebound.starts_with("HTTP/1.1 403")
+                    assert call(port, "GET", target)?.starts_with("HTTP/1.1 426")
+                    let old = exchange(port, handshake(port, target).replace("Version: 13", "Version: 8"))?
+                    assert old.starts_with("HTTP/1.1 426") && old.contains("Sec-WebSocket-Version: 13")
+                    assert call(port, "POST", target, "Content-Length: 0\r\n")?.starts_with("HTTP/1.1 405")
+                    let head = call(port, "HEAD", target)?
+                    assert head.starts_with("HTTP/1.1 405") && body_of(head) == ""
+                }
+
+                let cross = "Origin: http://evil.example\r\n"
+                for (method, target) in [("GET", "/api/jobs"), ("DELETE", "/api/jobs"), ("DELETE", "/api/jobs/active")] {
+                    assert call(port, method, target, cross)?.starts_with("HTTP/1.1 403")
+                }
+                for target in ["/jobs/clear", "/jobs/clear-active"] {
+                    // A browser form must say where it comes from.
+                    assert call(port, "POST", target, "Content-Length: 0\r\n")?.starts_with("HTTP/1.1 403")
+                    assert call(port, "POST", target, "${cross}Content-Length: 0\r\n")?.starts_with("HTTP/1.1 403")
+                }
+                assert Jobs.list()?.len() == 1
+
+                let page = call(port, "GET", "/")?
+                assert page.contains("Private &lt;title&gt; &amp; co") && !page.contains("<title> &")
+                assert page.contains("href=\"/jobs\">Refresh jobs</a>") && !page.contains("<script")
+                let rebound = exchange(port, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n")?
+                assert rebound.starts_with("HTTP/1.1 200") && !rebound.contains("Private") && !rebound.contains("inkpipe:jobs")
+                let own = call(port, "GET", "/jobs")?
+                assert own.contains("<h1>Jobs</h1>") && own.contains("<details class=\"jobs\" open>")
+                assert own.contains("action=\"/jobs/clear-active\"") && own.contains("action=\"/jobs/clear\"")
+                let head = call(port, "HEAD", "/jobs")?
+                assert head.starts_with("HTTP/1.1 200") && body_of(head) == ""
+
+                let form = "Origin: http://127.0.0.1:${port}\r\nContent-Length: 0\r\n"
+                let cleared = call(port, "POST", "/jobs/clear-active", form)?
+                assert cleared.starts_with("HTTP/1.1 303") && cleared.contains("Location: /jobs")
+                assert Jobs.list()?.len() == 0
+            }
+        }
+    }
+}
+
+test "force-clear removes active jobs, and their producer learns it on the next update" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, _, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        provide { StoredJobs(database, Changes.new()) } {
+            let running = Jobs.create("running")?
+            let finished = Jobs.create("finished")?
+            assert Jobs.update(finished.id, stage(.Done, 100.0))?
+            assert Jobs.clear_active()? == 1
+            assert !Jobs.update(running.id, stage(.Converting, 50.0))?
+            assert Jobs.list()?.len() == 1
+            // A deleted ID is not handed out again.
+            assert Jobs.create("next")?.id.value == 3
+        }
+    }
+}
+
+test "a restart fails interrupted jobs and keeps finished ones" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, _, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        provide { StoredJobs(database, Changes.new()) } {
+            let stages: Vec<inkpipe.store.JobStage> = [.Uploading, .DebridProcessing, .Downloading, .Converting, .UploadingCopyparty, .Done, .Failed]
+            for to in stages {
+                let job = Jobs.create("job")?
+                assert Jobs.update(job.id, inkpipe.store.JobUpdate { stage: .Some(to), error: .Some(.Some("original")) })?
+            }
+        }
+        assert fail_interrupted(database)? == 5
+        assert fail_interrupted(database)? == 0
+        provide { StoredJobs(database, Changes.new()) } {
+            let jobs = Jobs.list()?
+            assert jobs.len() == 7
+            for job in jobs {
+                if job.id.value == 6 {
+                    assert job.stage == .Done && job.error == .Some("original")
+                } else if job.id.value == 7 {
+                    assert job.stage == .Failed && job.error == .Some("original")
+                } else {
+                    assert job.stage == .Failed && job.error == .Some("Interrupted by a server restart")
+                }
+            }
+        }
+    }
+}
+
+test "a live page connects once and receives fragments, updates and heartbeats" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(true, test_socket_limits()) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                for target in ["/", "/jobs", "/convert"] {
+                    let page = call(port, "GET", target)?
+                    assert page.contains("hx-ext=\"ws\" ws-connect=\"/jobs/ws\"")
+                    assert std.text.split(page, "src=\"/htmx.min.js\"").len() == 2
+                    assert std.text.split(page, "src=\"/ws.js\"").len() == 2
+                    assert !page.contains("/sse.js")
+                    assert page.contains("script-src 'self'; connect-src 'self'")
+                    assert page.contains("Updates disconnected")
+                }
+                let client = open_client(port, "/jobs/ws")?
+                defer client.close()
+                let empty = message(mut client)?
+                assert empty.starts_with("<span id=\"jobs-counts\" role=\"status\">none</span><div id=\"jobs-list\"")
+                assert empty.contains("No jobs yet.")
+                let job = Jobs.create("Live <book>")?
+                let shown = message(mut client)?
+                assert shown.contains("1 active, 0 finished") && shown.contains("Live &lt;book&gt;")
+                assert shown.contains("Uploading to AllDebrid, 0%") && shown.contains("<progress max=\"100\" value=\"0\"")
+                assert Jobs.update(job.id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some("Broken <zip>")) })?
+                let failed = message(mut client)?
+                assert failed.contains("0 active, 1 finished, 1 failed") && failed.contains("Broken &lt;zip&gt;")
+                let beats = 0u64
+                while beats < 2 {
+                    let (opcode, text) = next_frame(mut client)?
+                    if opcode == 1 {
+                        assert text.starts_with("<p id=\"jobs-live\"")
+                        beats += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "shutdown does not wait for open sockets" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // A poll long enough that only cancellation can end the wait in time.
+        let socket_limits = SocketLimits { poll_ns: 60_000_000_000 }
+        provide { FileStop("${data}/stop"), StoredJobs(database, Changes.new()), Pages, Routes, NoSettings, inkpipe.convert.NoUnlocked, JobsLive(false, socket_limits) } {
+            scope {
+                let server = fork { run_server(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/stop")
+                let api = open_client(port)?
+                defer api.close()
+                let page = open_client(port, "/jobs/ws")?
+                defer page.close()
+                let _ = message(mut api)?
+                let _ = message(mut page)?
+                let stopped_at = std.sys.Clock.now()
+                mark("${data}/stop")
+                await_file("${data}/served")?
+                assert std.sys.Clock.now() - stopped_at < 5_000_000_000
+            }
+        }
+    }
+}
+
+test "unreadable storage is shown as an error on the API, the page and the panel" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, _) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        // A directory cannot be opened as a database.
+        provide { StoredJobs(data, Changes.new()), Pages, Routes, NoSettings } {
+            let listed = http.call(.Get, "/api/jobs", "Host: localhost\r\n")
+            assert listed.status == 500
+            let cleared = http.call(.Delete, "/api/jobs", "Host: localhost\r\n")
+            assert cleared.status == 500
+            assert http.call(.Post, "/jobs/clear", "Host: localhost\r\nOrigin: http://localhost\r\n").status == 500
+            let panel = inkpipe.web.shell.jobs_fragment(current_panel())
+            assert panel.contains("unavailable") && panel.contains("Jobs could not be loaded.")
+        }
+    }
+}
