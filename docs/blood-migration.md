@@ -135,7 +135,7 @@ Open limitations:
 
 | Assignment | Evidence                                                                                                                                                                  | Review  |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6. | Opus reviewed `5efeba25cc`: revise. Fixes awaiting re-review. |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6. | Opus reviewed `5efeba25cc`: revise. Opus approved `ac926c6681`, merged as `fef47c3f08`. |
 
 D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
 converged after clear completed; text half-typed in Settings survived a panel
@@ -146,6 +146,25 @@ failed; clear completed worked from the keyboard with its confirmation; a
 conversion ran beside the live panel; HTML in a title was shown as text; no
 horizontal overflow at 320 or 390 px; without assets the static panel had no
 scripts.
+
+At `ac926c6681`, same method: an update kept the list's scroll position and
+focus without a reload; a title holding the panel marker left `/api/jobs` valid
+and showed as text; an unreadable row was left out while the server kept
+running. A second server on the same data showed its jobs as read-only and
+answered 503 to a delete. When the first server stopped, the second took over
+and marked the interrupted job FAILED.
+
+After the merge at `fef47c3f08`, on arm64 macOS: frozen check, lint, native and
+Wasm builds passed; three uncached Blood suites passed 99 of 99; `bun run test`
+passed 1,132 tests and `bun run typecheck` passed. The CI smoke script first
+failed because it looked for a sidebar label that D1 replaced. It now looks for
+the conversion page's own heading and passes locally. Hosted CI and Linux have
+yet to run.
+
+Open from the D1 review, all minor and in progress on `blood/d1`: slow requests
+while recovery is blocked by another writer; a database deleted at runtime comes
+back empty and with mode 0644; lock errors reported as another server; two README
+statements.
 
 ### Wave 0 baseline
 
