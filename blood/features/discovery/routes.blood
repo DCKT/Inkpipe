@@ -1,0 +1,164 @@
+namespace inkpipe.discovery
+
+priv const API_SEARCH: u32 = 200
+priv const API_LATEST: u32 = 201
+priv const PAGE_SEARCH: u32 = 202
+priv const PAGE_LATEST: u32 = 203
+
+priv const BUSY: str = "Too many searches are running. Try again shortly."
+
+/// These routes wait on Prowlarr, so they must not hold the application lock.
+pub layer Concurrent: inkpipe.convert.Unlocked {
+    fn claims(_method: http.Method, path: str) -> bool {
+        path == "/api/search" || path == "/api/latest" || path == "/search" || path == "/latest"
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        let path = std.bytes.to_str(req.path()) ?? ""
+        if path.starts_with("/api/") {
+            return secured(http.Response.json(503, inkpipe.domain.ApiError.ProwlarrHttpError { message: BUSY }))
+        }
+        let listing = if path == "/latest" { inkpipe.web.shell.Listing.Latest } else { inkpipe.web.shell.Listing.Search }
+        let query = parameter(req, "q") ?? ""
+        page(503, listing, query.trim(), .Failed { message: BUSY })
+    }
+}
+
+/// Adds search and Latest to the application beneath it.
+pub layer App(limits: ProviderLimits): http.App
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/search", API_SEARCH)?
+        b.add(.Get, "/api/latest", API_LATEST)?
+        b.add(.Get, "/search", PAGE_SEARCH)?
+        b.add(.Get, "/latest", PAGE_LATEST)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < API_SEARCH || route > PAGE_LATEST { return http.App.handle(mut req) }
+        // A search spends the saved key, so another site must not be able to start one.
+        if !inkpipe.settings.local_request(req) { return secured(http.Response.status(403)) }
+        match route {
+            API_SEARCH => api(limits, .Search { query: parameter(req, "q") ?? "" }),
+            API_LATEST => api(limits, .Latest),
+            PAGE_SEARCH => search_page(limits, req),
+            _ => listing(limits, .Latest, "", .Latest),
+        }
+    }
+}
+
+priv fn secured(move response: http.Response) -> http.Response {
+    inkpipe.settings.no_store(move response)
+}
+
+/// The first value of `name`. `None` when it is absent or badly encoded.
+priv fn parameter(req: http.Request, name: str) -> Option<str> {
+    let query = std.bytes.to_str(req.query()) ?? return .None
+    try { .Some(std.url.query_param(query, name)?) } catch {
+        NotFound => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn configured(limits: ProviderLimits, lookup: Lookup)
+    -> (inkpipe.domain.ProwlarrConfig, Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>)
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } fails { inkpipe.settings.StorageFailure } {
+    let config = inkpipe.settings.Settings.load()?.prowlarr.clone()
+    let found = try { Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>.Ok(find_releases(config, lookup, limits)?) } catch {
+        error => .Err(error),
+    }
+    (config, found)
+}
+
+priv fn api(limits: ProviderLimits, lookup: Lookup) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let (_, found) = try { configured(limits, lookup)? } catch {
+        error => return secured(http.Response.json(
+            inkpipe.settings.storage_status(error),
+            inkpipe.domain.ApiError.ConfigLoadError { message: "Could not load settings" },
+        )),
+    }
+    secured(match move found {
+        .Ok(releases) => http.Response.json(200, releases),
+        .Err(.NotConfigured) => http.Response.json(503, inkpipe.domain.ApiError.ProwlarrNotConfigured { message: NOT_CONFIGURED }),
+        .Err(.Failed { message }) => http.Response.json(502, inkpipe.domain.ApiError.ProwlarrHttpError { message: message.clone() }),
+    })
+}
+
+priv fn search_page(limits: ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let query = std.bytes.to_str(req.query()) ?? ""
+    let text = try { std.url.query_param(query, "q")? } catch {
+        NotFound => "",
+        std.Malformed { .. } => return page(400, .Search, "", .Failed { message: "The search address is not readable." }),
+    }
+    let text = text.trim()
+    if text == "" { return page(200, .Search, "", .Idle) }
+    listing(limits, .Search, text, .Search { query: text.clone() })
+}
+
+priv fn listing(limits: ProviderLimits, which: inkpipe.web.shell.Listing, query: str, lookup: Lookup) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let (config, found) = try { configured(limits, lookup)? } catch {
+        error => return page(
+            inkpipe.settings.storage_status(error), which, query, .Failed { message: "Could not load settings" },
+        ),
+    }
+    match move found {
+        .Ok(releases) => page(200, which, query, .Results {
+            items: presented(move releases, config.api_key.trim()),
+            now_ms: std.sys.Clock.wall().ns / 1_000_000,
+        }),
+        .Err(.NotConfigured) => page(503, which, query, .Unconfigured),
+        .Err(.Failed { message }) => page(502, which, query, .Failed { message: message.clone() }),
+    }
+}
+
+/// The pages offer no action yet, so they draw no checkboxes. D5 adds its download here.
+priv fn page(status: u16, which: inkpipe.web.shell.Listing, query: str, move state: inkpipe.web.shell.ListingState)
+    -> http.Response {
+    let actions = Vec<inkpipe.web.shell.SelectionAction>.new()
+    secured(inkpipe.web.shell.listing_page(status, which, query, move state, actions.view_of()))
+}
+
+/// One row per release identity, and the API key never reaches the page.
+pub fn presented(move items: Vec<inkpipe.domain.ProwlarrResult>, api_key: str) -> Vec<inkpipe.domain.ProwlarrResult> {
+    let seen = Set<str>.new()
+    let out = Vec<inkpipe.domain.ProwlarrResult>.new()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        if !seen.insert(item.guid.clone()) { continue }
+        if api_key != "" {
+            item.guid = item.guid.replace(api_key, "…")
+            item.title = item.title.replace(api_key, "…")
+            item.indexer = item.indexer.replace(api_key, "…")
+            if item.magnet_url is .Some(link) && link.contains(api_key) { item.magnet_url = .None }
+        }
+        out.push(move item)
+    }
+    out
+}
+
+/// The releases a submitted selection names, in list order. `all` stands for every
+/// release, because a page without scripts cannot tick the other boxes.
+pub fn selected(items: [inkpipe.domain.ProwlarrResult], form: str) -> Vec<inkpipe.domain.ProwlarrResult>
+    fails { std.Malformed } {
+    let all = false
+    let picked = Set<str>.new()
+    let at = 0u64
+    while at < form.len() {
+        let field = try { std.url.next_param(form, mut at)? } catch {
+            NotFound => break,
+            std.Malformed { at: bad } => fail std.Malformed { at: bad },
+        }
+        if field.key == "all" { all = true }
+        if field.key == "select" { let _ = picked.insert(field.value.clone()) }
+    }
+    let out = Vec<inkpipe.domain.ProwlarrResult>.new()
+    for i in 0..items.len {
+        if all || picked.contains(items[i].guid) { out.push(items[i].clone()) }
+    }
+    out
+}
