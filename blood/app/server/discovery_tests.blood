@@ -229,7 +229,7 @@ priv fn settle(path: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } 
 /// Releases a fake provider still waiting to accept, so a failed test ends.
 priv fn poke(port: u16) needs { std.sys.Net } {
     try { std.sys.Net.close_quiet(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))?) } catch {
-        std.sys.IoError { .. } => (),
+        std.sys.IoError { .. } => { let _ = dbg("the fake provider is already gone") },
     }
 }
 
