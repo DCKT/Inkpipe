@@ -7,6 +7,7 @@ struct Hub {
     registry: std.sync.Mutex<Registry>,
     /// Serialises buffered application requests and settings reads, as one reactor did.
     gate: std.sync.Mutex<u64>,
+    unlocked: std.sync.Atomic<u64>,
     queue: inkpipe.kcc.Queue,
     converter: str,
     input_root: str,
@@ -423,8 +424,9 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
 }
 
 /// Every other request: bounded buffered body, then the application's routes.
-fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, router: http.Router)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.sys.IoError } {
+fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, path: str, router: http.Router)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, http.App, Unlocked }
+    fails { std.sys.IoError } {
     let body = std.bytes.Bytes.new()
     let until = std.sys.Clock.now() + hub.limits.body_timeout_ns
     let status = receive_body(mut socket, start, BODY_BUFFER_LIMIT, hub.limits.head_timeout_ns, until, { chunk =>
@@ -436,12 +438,20 @@ fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, router: h
         return
     }
     let request = request_of(start, body.view_of())
-    let response = hub.gate.with { _ => http.dispatch(router, mut request) }
+    let response = if !Unlocked.claims(start.head.method, path) {
+        hub.gate.with { _ => http.dispatch(router, mut request) }
+    } else if take_slot(hub.unlocked, hub.limits.unlocked) {
+        defer free_slot(hub.unlocked)
+        http.dispatch(router, mut request)
+    } else {
+        log_event(path, 503)
+        Unlocked.busy(request)
+    }
     send(mut socket, move response, hub.limits, body_mode(start))?
 }
 
 fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings }
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings, Unlocked }
     fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(move peer)?
     defer socket.close()
@@ -463,6 +473,6 @@ fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
         "/convert/events" => events(hub, mut socket, start, true)?,
         "/api/convert/download" => download(hub, mut socket, start)?,
         "/convert" => convert_browser(hub, mut socket, start)?,
-        _ => application(hub, mut socket, start, router)?,
+        _ => application(hub, mut socket, start, path, router)?,
     }
 }
