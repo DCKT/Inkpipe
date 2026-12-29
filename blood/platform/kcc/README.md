@@ -25,13 +25,15 @@ file dist/bin/kcc-rust
 shasum -a 256 dist/bin/kcc-rust
 
 blood --frozen check
+blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
 INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
   blood --frozen test
 blood --frozen lint
 ```
 
-Set `INKPIPE_KCC_TEST_BINARY` explicitly. The converter-independent tests can run
-without it, and the real-converter case runs only when it is present. Use the same
+Build `dist/kcc-test-child` before running the native process tests. The Blood
+test child supplies malformed output, pipe traffic and a sleeping process. Set
+`INKPIPE_KCC_TEST_BINARY` explicitly to exercise the real-converter case. Use the same
 commands in native Linux CI. Package `bin/kcc-rust` for the server's target and
 record its target triple and checksum with the artifact. Include `libstdc++6` in the
 Linux runtime and verify dynamic dependencies with `ldd`. Cargo builds the vendored
@@ -79,7 +81,7 @@ stderr. The callback receives `.Started` and transient stderr byte chunks. Keep
 the callback quick so the worker can drain the pipes. Each request yields one
 completion with counts, warnings and diagnostics on success. A success needs
 exit code zero, a single matching JSON result, a reported archive inside the
-job directory and a complete ZIP ending. KCC publishes the final archive by
+job directory and a nonempty ZIP central directory with consistent bounds and signature. KCC publishes the final archive by
 renaming its temporary output. The tests also check archive CRCs and EPUB structure.
 
 A timeout or shutdown terminates and reaps the process group. Failures remove
@@ -104,7 +106,8 @@ one deliberately invalid PNG named `2.png`. Entries are stored in the order
 and readable EPUB output. The upstream Rust tests independently verify natural
 page ordering by decoding and comparing page tones.
 
-`mislabeled.cbz` is a synthetic RAR with one 120×160 PNG named `1.png`.
+`mislabeled.cbz` is a synthetic RAR with one 120×160 PNG named `1.png`. Its 759-byte payload at byte offset 57 is
+identical to `001.png` in the [legacy synthetic CBZ](../../fixtures/legacy/synthetic.cbz).
 The Blood test converts it through the same executable and validates the returned
 one-page CBZ. The two fixtures were created in the initial B4 worktree. Fixture SHA-256 values are recorded below.
 

@@ -117,33 +117,7 @@ test "KCC rejects incomplete reports and output, then runs the next queued reque
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.join("output")?
         std.sys.Fs.create_dir(root)?
-        let stub = temp.join("converter")?
-        // A stand-in child simulates boundary failures that the pinned CLI cannot emit on demand.
-        let script = r#"#!/bin/sh
-set -eu
-while [ "$#" -gt 1 ]; do
-    if [ "$1" = "--output" ]; then
-        shift
-        out=$1
-    fi
-    shift
-done
-file="$out/reported.cbz"
-case "$1" in
-    */malformed.cbz) printf 'not JSON\n'; exit 0 ;;
-    */timeout.cbz) exec /bin/sleep 30 ;;
-    */missing.cbz) ;;
-    */truncated.cbz) printf 'PK\003\004' > "$file" ;;
-    */partial.cbz) /bin/cp "$1" "$file"; : > "$out/unfinished.part" ;;
-    *) /bin/cp "$1" "$file" ;;
-esac
-printf '{"input":"%s","output":"%s","ok":true,"pages_in":3,"pages_out":2,"skipped":[{"page":"2.png","error":"invalid"}]}\n' "$1" "$file"
-"#
-        {
-            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(stub), .CreateNew, 448)?
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.Fs.write_all(fd, script)?
-        }
+        let stub = test_child()?
         let (queue, worker) = open_queue(stub, root, 1_000_000_000, 7)?
         defer Queue.close(move queue)
         defer Worker.close(move worker)

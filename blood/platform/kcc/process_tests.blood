@@ -1,5 +1,9 @@
 namespace inkpipe.kcc
 
+fn test_child() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.resolve("dist/kcc-test-child")?
+}
+
 fn ignore_progress(_progress: Progress) {}
 
 test "KCC classifies a missing executable and a failed exit" {
@@ -10,8 +14,7 @@ test "KCC classifies a missing executable and a failed exit" {
         missing.timeout_ns = 1_000_000_000
         let absent: Result<ProcessReport, RunError> = try run_process(missing, stop, ignore_progress)
         assert absent is .Err(.Spawn { .. })
-        let cmd = std.sys.command("/bin/sh")
-        cmd.args = ["-c", "exit 1"]
+        let cmd = std.sys.command("/usr/bin/false")
         cmd.timeout_ns = 1_000_000_000
         let report = run_process(cmd, stop, ignore_progress)?
         let result: Result<WireReport, RunError> = try parse_report(report, "/input.cbz")
@@ -20,11 +23,11 @@ test "KCC classifies a missing executable and a failed exit" {
 }
 
 test "KCC times out and reaps a sleeping child" {
-    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
         let stop = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move stop)
-        let cmd = std.sys.command("/bin/sh")
-        cmd.args = ["-c", "exec /bin/sleep 30 >&- 2>&-"]
+        let cmd = std.sys.command(test_child()?)
+        cmd.args = ["closed-pipes"]
         cmd.timeout_ns = 100_000_000
         let start = std.sys.Clock.now()
         let result: Result<ProcessReport, RunError> = try run_process(cmd, stop, ignore_progress)
@@ -34,16 +37,9 @@ test "KCC times out and reaps a sleeping child" {
 }
 
 test "KCC reads stdout and stderr independently and caps retained diagnostics" {
-    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv } {
-        let temp = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move temp)
-        let path = temp.join("data")?
-        let data = "x".repeat(256 * 1024)
-        std.sys.write_text(path, data)?
-        // Feed both pipes more than the capture limits, independently of their readiness.
-        let cmd = std.sys.command("/bin/sh")
-        let feed = r#"/usr/bin/cmp -l "$1" /dev/zero & /usr/bin/cmp -l "$1" /dev/zero >&2; wait"#
-        cmd.args = ["-c", feed, "test-capture", path]
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
+        let cmd = std.sys.command(test_child()?)
+        cmd.args = ["flood"]
         cmd.timeout_ns = 5_000_000_000
         let stop = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move stop)
