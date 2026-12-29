@@ -141,7 +141,7 @@ jobs:
           start_server
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
           curl --noproxy '*' -fsS --max-time 10 "$base/convert" -o "$scratch/page"
-          grep -Fq 'Convert a book' "$scratch/page"
+          grep -Fq 'Add your CBZ' "$scratch/page"
           id=$(curl --noproxy '*' -fsS --max-time 30 -F file=@fixtures/legacy/synthetic.cbz \
             "$base/api/convert/start" | jq -er .id)
           curl --noproxy '*' -fsS --max-time 60 "$base/api/convert/progress?id=$id" -o "$scratch/events"
