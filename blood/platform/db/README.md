@@ -12,6 +12,9 @@ callback synchronous and leave transaction control to `transaction`. SQLite
 reports lock contention through `SqliteFailure.is_locked`; the caller decides
 whether and when to retry.
 
+`Connection.open` creates a missing database with the umask's mode and is for
+probes and test setup. A running application uses `Connection.open_existing`.
+
 ## Run the native probe
 
 From `blood/`, with Blood 0.0.25 and Bun installed, run the probe against a new

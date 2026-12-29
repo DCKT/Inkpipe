@@ -967,3 +967,85 @@ test "text that is not UTF-8 closes with 1007" {
 }
 
 priv fn let_pass(time: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(time) }
+
+test "blocked recovery answers every caller at once and runs once the database is free" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let lock = open_lock(data)?
+        defer close_lock(lock)
+        run_sql(database, "INSERT INTO jobs (title, started_at) VALUES ('left running', 1)")
+        provide { StoredJobs(database, lock, Changes.new()), Pages, Routes, NoSettings } {
+            let holder = inkpipe.db.Connection.open(database)?
+            defer inkpipe.db.Connection.close(move holder)
+            holder.transaction(.Immediate) { _tx =>
+                assert Jobs.claim() != .Owned
+                let asked = std.sys.Clock.now()
+                for _ in 0..12 { assert Jobs.claim() != .Owned }
+                assert std.sys.Clock.now() - asked < 200_000_000
+                let cleared = http.call(.Delete, "/api/jobs/active", "Host: localhost\r\n")
+                assert cleared.status == 503 && response_text(cleared).contains("busy")
+            }?
+            let freed = std.sys.Clock.now()
+            while Jobs.claim() != .Owned {
+                assert std.sys.Clock.now() - freed < 5_000_000_000
+                let_pass(std.time.millis(20))
+            }
+            assert Jobs.list()?[0].stage == .Failed
+            let next = Jobs.create("next")?
+            assert Jobs.claim() == .Owned
+            assert Jobs.update(next.id, stage(.Downloading, 1.0))?
+            assert Jobs.list()?[0].stage == .Downloading
+        }
+    }
+}
+
+test "a lock that cannot be taken is not reported as another server" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, _, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        // Not an open descriptor, so locking it fails with something other than "held".
+        provide { StoredJobs(database, -1, Changes.new()), Pages, Routes, NoSettings } {
+            assert Jobs.claim() != .Elsewhere && Jobs.claim() != .Owned
+            let panel = inkpipe.web.shell.jobs_fragment(current_panel())
+            assert panel.contains("could not be locked") && !panel.contains("Another Inkpipe server")
+            let cleared = http.call(.Delete, "/api/jobs", "Host: localhost\r\n")
+            assert cleared.status == 500 && !response_text(cleared).contains("Another")
+        }
+        let logged = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.split(logged, "jobs.lock could not be locked").len() == 2
+    }
+}
+
+test "unreadable rows are logged once, without their content" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let lock = open_lock(data)?
+        defer close_lock(lock)
+        provide { StoredJobs(database, lock, Changes.new()) } {
+            assert Jobs.claim() == .Owned
+            run_sql(database, "INSERT INTO jobs (title, stage, started_at) VALUES ('secret-title', 'BOGUS', 1)")
+            for _ in 0..3 { assert Jobs.list()?.len() == 0 }
+        }
+        let logged = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.split(logged, "Left out 1 unreadable job row").len() == 2
+        assert !logged.contains("secret-title") && !logged.contains("BOGUS")
+    }
+}
+
+test "a deleted database is not created again" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let lock = open_lock(data)?
+        defer close_lock(lock)
+        provide { StoredJobs(database, lock, Changes.new()), Pages, Routes, NoSettings } {
+            assert Jobs.claim() == .Owned
+            std.sys.Fs.remove(database)?
+            assert http.call(.Get, "/api/jobs", "Host: localhost\r\n").status == 500
+            assert http.call(.Delete, "/api/jobs", "Host: localhost\r\n").status == 500
+            assert !std.sys.Fs.exists(database)?
+        }
+    }
+}

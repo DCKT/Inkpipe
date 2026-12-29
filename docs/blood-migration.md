@@ -137,7 +137,7 @@ Open limitations:
 | Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Review                                                                                  |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                                                                                                                                                         | Opus reviewed `5efeba25cc`: revise. Opus approved `ac926c6681`, merged as `fef47c3f08`. |
-| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with `blood/wave-2` at `6590a282ac` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On merged head `b323bba2f6`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 136 of 136; `bun run test` (1132), typecheck and the CI smoke steps passed. Hosted CI and Linux have yet to run. | Opus reviewed `16146d7917`: revise (descriptor leak). Fix awaiting re-review.           |
+| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with `blood/wave-2` at `6590a282ac` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On merged head `b323bba2f6`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 136 of 136; `bun run test` (1132), typecheck and the CI smoke steps passed. Hosted CI and Linux have yet to run. | Opus reviewed `b7f30a1ff8` and `16146d7917`: revise. Opus approved `a9922c1d0b`, merged as `fca49c17c5`. |
 
 D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
 converged after clear completed; text half-typed in Settings survived a panel
@@ -163,10 +163,13 @@ failed because it looked for a sidebar label that D1 replaced. It now looks for
 the conversion page's own heading and passes locally. Hosted CI and Linux have
 yet to run.
 
-Open from the D1 review, all minor and in progress on `blood/d1`: slow requests
-while recovery is blocked by another writer; a database deleted at runtime comes
-back empty and with mode 0644; lock errors reported as another server; two README
-statements.
+The D1 follow-up on `blood/d1` fixed the review's minor findings, and Opus approved
+it at `d63fcd192a`: requests answer at once while recovery is blocked, a database
+deleted at runtime stays deleted, startup makes the database files private (0600)
+or refuses to start, and lock errors are named truthfully. On a synthetic
+database, the Bun app kept working beside the Blood server after the change.
+Still open, all minor: a refused startup names neither the file nor the cause,
+and two guards lack a test.
 
 D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
 the unconfigured page links to Settings. After saving Prowlarr settings, a
@@ -186,6 +189,13 @@ title were shown as text, and the API JSON parsed. An API key placed in a catego
 name was absent from the results page and the logs. Sizes and indexer names
 stayed whole at 1200 px, with no horizontal overflow at 320, 390, 768 or 900 px.
 This check did not look at descriptors.
+
+After the D2 merge and the approved [Koguchi design](design/README.md), at
+`ab9dc1d4d8` on arm64 macOS: frozen check, lint, native and Wasm builds passed;
+three uncached Blood suites passed 136 of 136; `bun run test` passed 1,132 tests;
+typecheck and the CI smoke script passed. In headless Chrome a book was converted
+and downloaded once while a 4 s search was still running, and the jobs panel was
+live on every page. Hosted CI and Linux have yet to run.
 
 ### Wave 0 baseline
 
