@@ -1,0 +1,148 @@
+namespace inkpipe.kcc
+
+fn ignore_job_progress(_id: u64, _progress: Progress) {}
+
+fn stage(path: str, fixture: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.resolve("platform/kcc/fixtures/${fixture}")?
+    let fd = std.sys.Fs.open(source, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let count = std.sys.Fs.read_at(fd, 0, 4096, mut bytes)?
+    assert count > 0 && count < 4096
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+}
+
+fn fixture_header(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 4, mut bytes)?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+fn unpack(args: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
+    let unzip = std.sys.command("/usr/bin/unzip")
+    unzip.args = args.clone()
+    unzip.timeout_ns = 5_000_000_000
+    let report = std.sys.run_bytes(unzip, 4_000_000)?
+    assert report.status is .Code { code: 0 }
+    assert !report.truncated
+    report.stdout
+}
+
+test "KCC real runner recovers from corrupt input and produces KEPUB, EPUB and RAR-derived CBZ" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live } {
+        let zip = std.sys.Fs.resolve("platform/kcc/fixtures/three-pages.cbz")?
+        let rar = std.sys.Fs.resolve("platform/kcc/fixtures/mislabeled.cbz")?
+        assert std.bytes.eq(fixture_header(zip)?, b"PK\x03\x04")
+        assert std.bytes.eq(fixture_header(rar)?, b"Rar!")
+
+        // The native integration lane supplies the pinned release built from vendor/kcc.
+        let .Some(binary) = std.sys.Env.var("INKPIPE_KCC_TEST_BINARY") else { return }
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("output with spaces")?
+        std.sys.Fs.create_dir(root)?
+        let broken = temp.join("corrupt.cbz")?
+        std.sys.write_text(broken, "not an archive")?
+        let pdf = temp.join("disguised.cbz")?
+        std.sys.write_text(pdf, "%PDF-1.6")?
+        let input = temp.join("-第 1 巻 & friends.cbz")?
+        stage(input, "three-pages.cbz")?
+
+        let (queue, worker) = open_queue(binary, root, 15_000_000_000, 5)?
+        defer Queue.close(move queue)
+        defer Worker.close(move worker)
+        let pipeline = queue.share()
+        defer Queue.close(move pipeline)
+        assert queue.submit(Request { id: 1, input: broken }) is .Ok(_)
+        assert queue.submit(Request { id: 2, input: pdf }) is .Ok(_)
+        assert pipeline.submit(Request { id: 3, input: input.clone() }) is .Ok(_)
+        assert queue.submit(Request { id: 4, input, options: Options { no_kepub: true } }) is .Ok(_)
+        assert pipeline.submit(Request {
+            id: 5, input: rar, options: Options { format: .Cbz, no_kepub: true, cropping: .Off, erase_rainbow: false },
+        }) is .Ok(_)
+        assert queue.submit(Request { id: 6, input: "" }) is .Err(.Full)
+
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 1, result: .Err(.Rejected { .. }) })
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 2, result: .Err(.PdfUnsupported) })
+        assert std.sys.Fs.list(root)?.is_empty()
+
+        let .Some(kepub_completion) = worker.next(ignore_job_progress) else { assert false; return }
+        assert kepub_completion.id == 3
+        let kepub = kepub_completion.result?
+        let .Some(epub_completion) = worker.next(ignore_job_progress) else { assert false; return }
+        assert epub_completion.id == 4
+        let epub = epub_completion.result?
+        let .Some(cbz_completion) = worker.next(ignore_job_progress) else { assert false; return }
+        assert cbz_completion.id == 5
+        let cbz = cbz_completion.result?
+        queue.shutdown()
+        assert pipeline.submit(Request { id: 7, input: "" }) is .Err(.Closed)
+        assert worker.next(ignore_job_progress).is_none()
+
+        assert kepub.path.ends_with(".kobo.kepub.epub")
+        assert epub.path.ends_with(".kobo.epub")
+        assert cbz.path.ends_with(".kobo.cbz")
+        assert kepub.format.mime() == "application/epub+zip"
+        assert cbz.format.mime() == "application/vnd.comicbook+zip"
+        assert kepub.directory != epub.directory && epub.directory != cbz.directory
+        assert kepub.pages_in == 3 && kepub.pages_out == 2 && kepub.skipped.len() == 1
+        assert kepub.skipped[0].page == "2.png" && !kepub.skipped[0].error.is_empty()
+        assert epub.pages_in == 3 && epub.pages_out == 2
+        assert cbz.pages_in == 1 && cbz.pages_out == 1 && cbz.skipped.is_empty()
+
+        for book in [kepub, epub] {
+            let entries = std.sys.decode_utf8_lossy(unpack(["-Z1", book.path.clone()])?)
+            assert entries.starts_with("mimetype\nMETA-INF/container.xml\n")
+            assert entries.contains("OEBPS/Images/00001.jpg\nOEBPS/Text/00001.xhtml\nOEBPS/Images/00002.jpg\nOEBPS/Text/00002.xhtml\n")
+            let mime = std.sys.decode_utf8_lossy(unpack(["-p", book.path.clone(), "mimetype"])?)
+            assert mime == "application/epub+zip"
+            let opf = std.sys.decode_utf8_lossy(unpack(["-p", book.path.clone(), "OEBPS/content.opf"])?)
+            assert opf.contains("<dc:title>-第 1 巻 &amp; friends</dc:title>")
+            assert opf.contains("<dc:language>ja</dc:language>")
+            assert opf.contains("page-progression-direction=\"rtl\"")
+            assert opf.contains("<itemref idref=\"p1\"/>\n<itemref idref=\"p2\"/>")
+            let _ = unpack(["-t", book.path.clone()])?
+        }
+        let entries = std.sys.decode_utf8_lossy(unpack(["-Z1", cbz.path.clone()])?)
+        assert entries == "00001.jpg\n"
+        let _ = unpack(["-t", cbz.path])?
+    }
+}
+
+test "KCC rejects incomplete reports and output, then runs the next queued request after a timeout" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("output")?
+        std.sys.Fs.create_dir(root)?
+        let stub = test_child()?
+        let (queue, worker) = open_queue(stub, root, 1_000_000_000, 7)?
+        defer Queue.close(move queue)
+        defer Worker.close(move worker)
+
+        let names = ["malformed.cbz", "missing.cbz", "partial.cbz", "truncated.cbz", "timeout.cbz", "good.cbz", "pending.cbz"]
+        for index in 0..names.len() {
+            let input = temp.join(names[index])?
+            stage(input, "three-pages.cbz")?
+            assert queue.submit(Request { id: index, input, options: Options { format: .Cbz } }) is .Ok(_)
+        }
+
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 0, result: .Err(.InvalidReport { .. }) })
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 1, result: .Err(.InvalidOutput { .. }) })
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 2, result: .Err(.InvalidOutput { .. }) })
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 3, result: .Err(.InvalidOutput { .. }) })
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 4, result: .Err(.TimedOut) })
+        assert std.sys.Fs.list(root)?.is_empty()
+        let .Some(good) = worker.next(ignore_job_progress) else { assert false; return }
+        assert good.id == 5
+        let book = good.result?
+        assert book.path.ends_with("/reported.cbz")
+        assert std.sys.Fs.list(root)?.len() == 1
+
+        queue.shutdown()
+        assert worker.next(ignore_job_progress) is .Some(Completion { id: 6, result: .Err(.Shutdown) })
+        assert worker.next(ignore_job_progress).is_none()
+    }
+}

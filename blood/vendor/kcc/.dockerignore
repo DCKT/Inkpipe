@@ -1,0 +1,6 @@
+target/
+.git/
+*.cbz
+*.cbr
+*.epub
+*.part

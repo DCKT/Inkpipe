@@ -1,0 +1,126 @@
+namespace inkpipe.kcc
+
+const RESULT_LIMIT: u64 = 1024 * 1024
+const DIAGNOSTIC_LIMIT: u64 = 16 * 1024
+const POLL_DELAY_NS: i64 = 2_000_000
+
+pub enum RunError {
+    InvalidConfiguration { reason: str }
+    InvalidInput { reason: str }
+    PdfUnsupported
+    Spawn { error: std.sys.IoError }
+    Pipe { error: std.sys.IoError }
+    TimedOut
+    Shutdown
+    ProcessExit { status: std.sys.Exit, diagnostics: str }
+    Rejected { reason: str, status: std.sys.Exit, diagnostics: str }
+    InvalidReport { reason: str }
+    InvalidOutput { reason: str }
+    Filesystem { error: std.sys.IoError }
+}
+
+@derive(Copy)
+pub enum Progress {
+    Started
+    Stderr { bytes: [u8] }
+}
+
+struct Capture {
+    stdout: std.bytes.Bytes = std.bytes.Bytes.new(),
+    stderr: std.bytes.Bytes = std.bytes.Bytes.new(),
+    result_too_large: bool = false,
+    diagnostics_truncated: bool = false,
+}
+
+struct ProcessReport {
+    status: std.sys.Exit,
+    stdout: std.bytes.Bytes,
+    diagnostics: str,
+    result_too_large: bool,
+}
+
+fn read_now(mut child: std.sys.IoChild, stdout: bool, mut bytes: std.bytes.Bytes) -> Option<u64> fails { RunError } {
+    try {
+        .Some(if stdout { child.read_stdout_within(mut bytes, 0)? } else { child.read_stderr_within(mut bytes, 0)? })
+    } catch {
+        error => match error.kind {
+            .TimedOut => .None,
+            _ => fail RunError.Pipe { error },
+        },
+    }
+}
+
+// Read one chunk from each ready pipe, even when either is continuously writable.
+// A zero wait leaves Blood's sibling-pipe buffering out of the capture path.
+fn pump(
+    mut child: std.sys.IoChild,
+    budget_ns: u64,
+    stop: std.tasks.CancelSource,
+    progress: Progress -> (),
+) -> Capture needs { std.sys.Clock } fails { RunError } {
+    let start = std.sys.Clock.now()
+    let capture = Capture {}
+    let chunk = std.bytes.Bytes.new()
+    let stdout_open = true
+    let stderr_open = true
+    loop {
+        if stop.is_cancelled() || std.tasks.scope_cancelled() { fail RunError.Shutdown }
+        if std.sys.Clock.now() - start >= budget_ns { fail RunError.TimedOut }
+        let ready = false
+        if stdout_open && read_now(mut child, true, mut chunk)? is .Some(count) {
+            stdout_open = count != 0
+            ready = true
+            let keep = std.num.min(count, RESULT_LIMIT - capture.stdout.len())
+            capture.stdout.push_bytes(chunk.view_of()[0..keep])
+            if keep < count { capture.result_too_large = true }
+            chunk.clear()
+        }
+        if stderr_open && read_now(mut child, false, mut chunk)? is .Some(count) {
+            stderr_open = count != 0
+            ready = true
+            let keep = std.num.min(count, DIAGNOSTIC_LIMIT - capture.stderr.len())
+            capture.stderr.push_bytes(chunk.view_of()[0..keep])
+            if keep < count { capture.diagnostics_truncated = true }
+            if count > 0 { progress(.Stderr { bytes: chunk.view_of() }) }
+            chunk.clear()
+        }
+        if !stdout_open && !stderr_open {
+            let exited = try { child.try_wait()?.is_some() }
+                catch { error => fail RunError.Pipe { error } }
+            if exited { return capture }
+        }
+        if !ready { std.sys.Clock.sleep(std.time.Duration { ns: POLL_DELAY_NS }) }
+    }
+}
+
+fn run_process(cmd: std.sys.Command, stop: std.tasks.CancelSource, progress: Progress -> ())
+    -> ProcessReport needs { std.sys.Process, std.sys.Clock } fails { RunError } {
+    if stop.is_cancelled() || std.tasks.scope_cancelled() { fail RunError.Shutdown }
+    // The local budget also covers a child that closes both pipes and stays alive.
+    let budget_ns = cmd.timeout_ns
+    let launch = cmd.clone()
+    launch.timeout_ns = 0
+    let child = try {
+        std.sys.spawn_io(launch, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+        })?
+    } catch { error => fail RunError.Spawn { error } }
+    progress(.Started)
+    let capture = try {
+        pump(mut child, budget_ns, stop, progress)?
+    } catch {
+        error => {
+            std.sys.IoChild.abort(move child)
+            fail error
+        },
+    }
+    let status = try { std.sys.IoChild.close_exit(move child)? }
+        catch { error => fail RunError.Pipe { error } }
+    let diagnostics = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move capture.stderr))
+    ProcessReport {
+        status,
+        stdout: capture.stdout,
+        diagnostics: if capture.diagnostics_truncated { "${diagnostics}\n[stderr truncated]" } else { diagnostics },
+        result_too_large: capture.result_too_large,
+    }
+}

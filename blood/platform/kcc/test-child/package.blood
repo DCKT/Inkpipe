@@ -1,0 +1,6 @@
+Package {
+    name: "inkpipe.kcc_test_child"
+    entry: "inkpipe.kcc_test_child.main"
+    ffi: .Some { value: Ffi { symbols: ["close"] } }
+    caps: [.Clock, .Env, .Fs, .Stdio]
+}
