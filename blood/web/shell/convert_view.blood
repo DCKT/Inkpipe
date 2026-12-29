@@ -48,6 +48,7 @@ pub fn convert_page(
         <input id="file" name="file" type="file" accept=".cbz" required aria-describedby="file-hint">
       </div>
       <div class="choices">
+        <h2 class="vh">Conversion choices</h2>
         <p class="hint" id="file-hint">Choose a CBZ file up to 1 GiB. Choose it again after an error.</p>
         ${compatibility}
         ${controls}
@@ -87,7 +88,7 @@ pub fn convert_fragment(id: str, job: JobView, messages: Vec<str>, retry: str) -
         .Done { filename } => {
             let name = html_escape(filename)
             let title = html_escape(book_title(filename))
-            "<div data-state=\"done\"><div class=\"print\" aria-hidden=\"true\"><b>${title}</b><div class=\"ramp\"></div><span class=\"kan\" lang=\"ja\">完</span></div><p class=\"state\" role=\"status\">Your book is ready.</p><p class=\"file\">${name}</p><div class=\"actions\"><a class=\"button big\" href=\"/api/convert/download?id=${html_escape(id)}\" aria-label=\"Download ${name}\">Download</a><a class=\"button line\" href=\"${form_link(retry)}\">Convert another book</a></div><p class=\"hint\">The download works once and is removed after ten minutes.</p>${history}</div>"
+            "<div data-state=\"done\"><div class=\"print\" aria-hidden=\"true\"><b>${title}</b><div class=\"ramp\"></div><span class=\"kan\" lang=\"ja\" aria-hidden=\"true\">完</span></div><p class=\"state\" role=\"status\">Your book is ready.</p><p class=\"file\">${name}</p><div class=\"actions\"><a class=\"button big\" href=\"/api/convert/download?id=${html_escape(id)}\" aria-label=\"Download ${name}\">Download</a><a class=\"button line\" href=\"${form_link(retry)}\">Convert another book</a></div><p class=\"hint\">The download works once and is removed after ten minutes.</p>${history}</div>"
         },
         .Failed { message } => "<div data-state=\"failed\">${glyph("没")}<p class=\"state\">This book did not convert</p><p class=\"shout rev\" role=\"alert\">${html_escape(message)}</p><div class=\"actions\"><a class=\"button\" href=\"${form_link(retry)}\">Try again with the same choices</a></div>${history}</div>",
         .Gone => "<div data-state=\"gone\" class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">落丁</span><h2>This conversion is no longer available</h2><p class=\"lede\" role=\"alert\">It was downloaded, it expired or the server restarted.</p><p><a class=\"button\" href=\"${form_link(retry)}\">Convert a book</a></p></div>",

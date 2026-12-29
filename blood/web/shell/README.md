@@ -6,7 +6,8 @@ Book conversion at `/convert`, Settings at `/settings` and jobs at `/jobs`.
 [result pages](../../features/discovery/README.md).
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
-link, in-page status messages and a 404 view. Errors appear inside their form. Overview asks Prowlarr
+link, in-page status messages and a 404 view. Form errors appear with their form:
+settings errors inside it, the conversion form's error above it. Overview asks Prowlarr
 nothing: it has a search box, a link to Latest, Convert and the jobs panel.
 
 ## Book conversion
@@ -60,7 +61,8 @@ instead. No markup carries a `style` attribute.
 
 Fallbacks: without `:has()` the drop zone and fore-edge lose their selected-state
 extras, without popover support the jobs panel stays in the page, and without view
-transitions pages simply change. `prefers-reduced-motion` stops the press, and
+transitions pages simply change. under
+`prefers-reduced-motion` the press changes page every two seconds without sliding, and
 forced colours keep borders and text.
 
 The [B2 standalone proof](../host/README.md) retains the pinned Wasm host. Its

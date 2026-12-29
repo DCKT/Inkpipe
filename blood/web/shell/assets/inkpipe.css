@@ -60,6 +60,7 @@
 }
 /* Kept apart: a browser without :has() drops the whole rule that names it. */
 tr:has(.pick:checked) { --paper: var(--i0); --ink: var(--p0); background-color: var(--paper); color: var(--ink); }
+tr:has(.pick:checked) { --soft: color-mix(in oklab, var(--ink) 80%, var(--paper)); --faint: color-mix(in oklab, var(--ink) 26%, var(--paper)); --field: color-mix(in oklab, var(--paper) 42%, var(--lift)); }
 
 /* ---------- Base ---------- */
 *, ::before, ::after { box-sizing: border-box; }
@@ -176,11 +177,12 @@ input[type="checkbox"]:checked::before { visibility: visible; }
 .releases th { padding: .5rem .6rem; font-size: .9375rem; font-weight: 800; text-align: start; border-bottom: var(--rule) solid var(--ink); white-space: nowrap; }
 .releases td { padding: .55rem .6rem; border-bottom: 1px solid var(--ink); vertical-align: middle; text-align: start; }
 .releases tbody tr:hover { background-color: var(--field); }
+.releases tbody tr:has(.pick:checked):hover { background-color: var(--paper); }
 .releases .release-title { font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .releases .release-title .hint { display: inline-block; margin: .25rem .75rem 0 0; font-size: .875rem; }
 .releases .release-title a { display: inline-flex; align-items: center; min-height: 2.75rem; margin-block: -.5rem; font-size: .9375rem; }
 .releases .right { text-align: end; white-space: nowrap; }
-.releases .indexer { display: inline-block; max-width: 9rem; overflow-wrap: break-word; vertical-align: top; }
+.releases .indexer { display: inline-block; min-width: 5rem; max-width: 9rem; overflow-wrap: anywhere; vertical-align: top; }
 .releases time { white-space: nowrap; }
 .releases td .hint { display: block; margin: 0; font-size: .8125rem; white-space: nowrap; }
 .releases .release-title .hint { display: inline-block; white-space: normal; }
@@ -192,10 +194,12 @@ input[type="checkbox"]:checked::before { visibility: visible; }
   .releases thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .releases tr { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1.1rem; padding: .6rem .25rem .75rem; border-bottom: 1px solid var(--ink); }
   .releases td, .releases td.right { padding: 0; border: 0; text-align: start; font-size: .9375rem; }
+  /* A long unbroken name must wrap inside its card. */
+  .releases td { min-width: 0; overflow-wrap: anywhere; }
   .releases td.release-title { flex: 1 0 100%; font-size: 1rem; padding-bottom: .35rem; }
   .releases td[data-label]::before { content: attr(data-label) " "; font-weight: 600; color: var(--soft); }
   .releases td .hint { display: inline; margin-inline-start: .35rem; }
-  .releases .indexer { display: inline; }
+  .releases .indexer { display: inline; min-width: 0; }
   .releases .pickcell { flex: 0 0 auto; }
   .level { width: 1.75rem; height: .9rem; }
 }
@@ -241,8 +245,12 @@ summary { cursor: pointer; }
 /* The server's beat replaces this line, which restarts the timer that reveals the loss. */
 .jobs-live .lost { visibility: hidden; max-height: 0; overflow: hidden; font-weight: 700; animation: jobs-show 0s linear 16s forwards; }
 .jobs-live .ok { animation: jobs-hide 0s linear 16s forwards; }
-@keyframes jobs-show { to { visibility: visible; max-height: 8rem; padding: .6rem .75rem; border: var(--rule) dashed var(--ink); } }
+@keyframes jobs-show { to { visibility: inherit; max-height: 8rem; padding: .6rem .75rem; border: var(--rule) dashed var(--ink); } }
 @keyframes jobs-hide { to { visibility: hidden; max-height: 0; overflow: hidden; } }
+/* On the closed button the loss is a word, so it does not rest on colour. */
+.jobs-lost { display: inline-block; vertical-align: middle; visibility: hidden; max-width: 0; overflow: hidden; white-space: nowrap; animation: jobs-lost 0s linear 16s forwards; }
+@keyframes jobs-lost { to { visibility: inherit; max-width: 8rem; margin-inline-start: .5rem; } }
+.jobs-lost .mark { display: inline-block; padding: 0 .3rem; border: 2px dashed currentColor; font-size: .8125rem; }
 .jobs .link { font-weight: 700; }
 @media (prefers-reduced-motion: no-preference) {
   .line5 .run { animation: hatch 1.1s linear infinite; }
@@ -251,9 +259,13 @@ summary { cursor: pointer; }
 
 @media (max-width: 63.99rem) {
   .jobs[popover] { inset: auto 0 0; width: 100%; max-width: none; max-height: 75dvh; margin: 0; padding: 1rem 1.25rem 1.5rem; border: 0; border-top: 6px solid var(--ink); overflow: auto; }
-  .jobs[popover]::backdrop { background: rgb(0 0 0 / .5); }
   .jobs[popover] .jobs-list { max-height: none; }
+  /* Closed but still rendered: with display: none the timer would start again on opening. */
+  .jobs[popover]:not(:popover-open) { display: block; visibility: hidden; }
 }
+/* An open panel stays a sheet with its Close button, even if the window has since widened. */
+.jobs[popover]:popover-open { position: fixed; inset: auto 0 0; width: 100%; height: fit-content; max-width: none; max-height: 75dvh; margin: 0; padding: 1rem 1.25rem 1.5rem; border: 0; border-top: 6px solid var(--ink); overflow: auto; }
+.jobs[popover]::backdrop { background: rgb(0 0 0 / .5); }
 
 @media (min-width: 64rem) {
   body { display: grid; grid-template: auto auto 1fr / var(--edge) minmax(0, 1fr); }
@@ -275,7 +287,7 @@ summary { cursor: pointer; }
   .jobs-slot.on-page { grid-area: auto; border: 0; }
   /* The panel's paper runs to the foot of the fore-edge. */
   .jobs-slot:not(.on-page) { display: flex; flex-direction: column; }
-  .jobs[popover] { flex: 1; }
+  .jobs[popover]:not(:popover-open) { flex: 1; }
   main { --gap: clamp(2rem, 3.5vw, 4.5rem); grid-area: 1 / 2 / -1 / 3; padding: 2.25rem var(--gap) 4rem; }
   .tray { bottom: 0; }
 }
@@ -301,7 +313,8 @@ summary { cursor: pointer; }
 .koma p { margin-top: .75rem; max-width: 36ch; }
 .k-search { display: grid; align-content: space-between; gap: 1rem; }
 .k-search h2 { font-size: clamp(1.65rem, 3.6cqi, 2.6rem); }
-.koma :focus-visible { outline-offset: 0; }
+/* A gap and a margin of plain paper, so a filled button's ring shows over the halftone too. */
+.koma .button:focus-visible { position: relative; box-shadow: 0 0 0 9px var(--ink); }
 .k-search form { display: flex; }
 .k-search .button { padding-inline: clamp(.8rem, 4cqi, 1.75rem); font: 900 1.125rem var(--display); }
 .k-search input { flex: 1; min-height: 3.75rem; font-size: 1.125rem; font-weight: 700; border-width: 3px; border-inline-end: 0; }
@@ -314,6 +327,8 @@ summary { cursor: pointer; }
 .huge { pointer-events: none; }
 .koma .jobs { background: none; }
 .koma .jobs-list { max-height: 22rem; }
+/* A list cut short fades out, so the cut reads as more to scroll to. */
+.koma .jobs-list::after { content: ""; display: block; position: sticky; bottom: 0; height: 2.5rem; background: linear-gradient(transparent, var(--paper)); pointer-events: none; }
 @container page (min-width: 42rem) {
   .spread { grid-template-columns: repeat(12, 1fr); --cut: 3.25rem; }
   .koma { padding: 1.5rem 1.75rem; }
@@ -325,7 +340,7 @@ summary { cursor: pointer; }
 }
 /* The jobs panel reads as part of the page: ruled on a phone, a lighter panel when wide. */
 .k-jobs { border: var(--rule) solid var(--ink); }
-@container page (min-width: 42rem) { .k-jobs { border: 0; background-color: var(--field); } }
+@container page (min-width: 42rem) { .k-jobs { border: 0; background-color: var(--field); } .koma .jobs-list::after { background: linear-gradient(transparent, var(--field)); } }
 @container page (min-width: 42rem) and (max-width: 58rem) { .k-convert h2 [lang="ja"] { display: none; } }
 
 /* ---------- Settings ---------- */
@@ -397,6 +412,8 @@ summary { cursor: pointer; }
 .glyph { font: 900 7rem/.85 var(--kanji); }
 .print { position: absolute; z-index: 1; top: 5cqi; left: calc(var(--dl)); width: var(--pw); height: var(--ph); margin-top: 0; display: grid; align-content: space-between; padding: calc(var(--pw) * .07); overflow: clip; background: #e4e6e2; color: #17181a; }
 .print b { font: 900 calc(var(--pw) * .105)/1.02 var(--display); overflow-wrap: anywhere; hyphens: auto; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+/* Room for descenders, which the line clamp's clipping would cut. */
+.print b { padding-bottom: .16em; }
 .print::after { content: ""; position: absolute; inset: 68% 0 0; background: #4a4d4c; }
 .print .ramp { position: absolute; inset: auto 0 32%; height: 104px; background: #4a4d4c; }
 .print .kan { position: relative; z-index: 1; justify-self: end; font: 900 calc(var(--pw) * .34)/.8 var(--kanji); color: #e4e6e2; }
@@ -469,9 +486,14 @@ summary { cursor: pointer; }
 
 @media (forced-colors: active) {
   .screen { background: none; color: CanvasText; }
+  /* The drawn arrow is a background image, which these colours remove. */
+  select { appearance: auto; background-image: none; padding-inline-end: .75rem; }
   .ramp { display: none; }
   .button, .count, .edge [aria-current] { border: 2px solid ButtonText; }
   .line5 .was, .line5 .run, .line5 .bad, .line5 svg, .level { forced-color-adjust: none; --ink: CanvasText; --paper: Canvas; }
   input[type="checkbox"]:checked { background: Highlight; forced-color-adjust: none; }
+}
+@supports selector(:popover-open) {
+  .jobs:popover-open .button.jobs-close { display: inline-flex; margin-inline-start: auto; }
 }
 @media print { .top, .edge, .tray, .jobs-slot { display: none; } }

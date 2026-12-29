@@ -72,7 +72,7 @@ pub fn listing_page(
                 .Search => "No results for \"${html_escape(query)}\".",
                 .Latest => "No recent releases found.",
             }
-            "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2 role=\"status\">${empty}</h2></div>"
+            "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>${empty}</h2><p class=\"vh\" role=\"status\">${empty}</p></div>"
         } else {
             release_table(items.view_of(), now_ms, actions)
         },
@@ -116,7 +116,7 @@ priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actio
         <th scope="col" role="columnheader" class="right">Size</th>
         <th scope="col" role="columnheader" class="right">Seeders</th>
         <th scope="col" role="columnheader">Indexer</th>
-        <th scope="col" role="columnheader" class="right" aria-sort="descending">Age</th>
+        <th scope="col" role="columnheader" class="right" aria-sort="ascending">Age</th>
       </tr></thead>
       <tbody role="rowgroup">${rows}</tbody>
     </table>
@@ -157,7 +157,7 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
         detail.push(" <a href=\"${html_escape(link)}\" aria-label=\"Magnet link for ${title}\">Magnet link</a>")
     }
     let age = match release_age(now_ms, item.publish_date) {
-        .Some(found) => "<time datetime=\"${found.full}\">${found.relative}</time><span class=\"hint\">${found.full}</span>",
+        .Some(found) => "<time datetime=\"${found.full}\">${found.relative}</time> <span class=\"hint\">${found.full}</span>",
         .None => "—",
     }
     """

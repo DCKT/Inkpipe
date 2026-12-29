@@ -106,3 +106,102 @@ test "a finished book keeps its name, and a failed job claims no stage" {
     let half = cells(JobLine { id: 1, title: "t", stage: "Downloading", percent: .Some(50), failed: false, error: "", age: "", step: 2 })
     assert std.text.count(half, "class=\"was\"") == 2 && half.contains("<rect width=\"50%\"")
 }
+
+priv fn stylesheet() -> str {
+    let .Some(data) = embedded_data(STYLE_URL) else { assert false; return "" }
+    try { std.bytes.to_str(std.enc.base64_decode_vec(data, .Standard)?.view_of()) ?? "" } catch { _ => "" }
+}
+
+priv fn panel_page(live: bool) -> str {
+    text_of(with_jobs(page_response(200, settings_view(inkpipe.domain.AppConfig {}, .Idle)), JobsPanel { active: 2 }, live, "http://localhost:3000"))
+}
+
+test "the jobs button shows a lost connection while the panel is closed" {
+    let lost = "<span id=\"jobs-lost\" class=\"jobs-lost\"><span class=\"mark\">offline</span><span class=\"vh\">, updates disconnected</span></span>"
+    // Every beat restarts the button's timer as well as the panel's.
+    assert jobs_beat().contains(lost)
+    let page = panel_page(true)
+    let button = std.text.split(std.text.split(page, "<button class=\"jobs-button")[1], "</button>")[0].clone()
+    assert button.contains("popovertarget=\"jobs\"") && button.contains(lost)
+    // Without live updates there is nothing to lose.
+    assert !panel_page(false).contains("id=\"jobs-lost\"")
+    let style = stylesheet()
+    // A closed panel stays rendered, or its timer would start again when it opens.
+    assert style.contains(".jobs[popover]:not(:popover-open) { display: block; visibility: hidden; }")
+    assert style.contains("@keyframes jobs-show { to { visibility: inherit;")
+}
+
+test "filled buttons on the Overview keep a gap around their focus ring" {
+    let style = stylesheet()
+    assert !style.contains("outline-offset: 0;")
+    assert style.contains(".koma .button:focus-visible { position: relative; box-shadow: 0 0 0 9px var(--ink); }")
+}
+
+test "the stylesheet handles long names, a widened window, selection and forced colours" {
+    let style = stylesheet()
+    assert style.contains(".releases td { min-width: 0; overflow-wrap: anywhere; }")
+    assert style.contains(".jobs:popover-open .button.jobs-close { display: inline-flex;")
+    assert style.contains("tr:has(.pick:checked) { --soft:")
+    assert style.contains(".releases tbody tr:has(.pick:checked):hover { background-color: var(--paper); }")
+    assert style.contains("select { appearance: auto; background-image: none;")
+    assert style.contains(".print b { padding-bottom: .16em;")
+}
+
+test "headings never skip a level and one region is named Jobs" {
+    let config = inkpipe.domain.AppConfig { kcc: inkpipe.domain.KccConfig { profile: "nope" } }
+    let convert = convert_page(config.kcc, inkpipe.settings.ConverterPatch {})
+    let main = std.text.split(convert, "<main")[1].clone()
+    assert std.text.split(main, "<h3")[0].contains("<h2")
+    // The panel's own heading is hidden on the jobs page.
+    assert text_of(jobs_page(200, "")).contains("<h2 class=\"vh\">Job list</h2>")
+    let home = text_of(with_jobs(page_response(200, overview()), JobsPanel {}, false, ""))
+    assert std.text.count(home, "aria-label=\"Jobs\"") == 1
+}
+
+test "a finished page escapes the book's name" {
+    let done = convert_fragment("a", .Done { filename: "<img src=x>.kobo.cbz" }, [], "")
+    assert done.contains("<b>&lt;img src=x&gt;</b>") && !done.contains("<img")
+}
+
+test "a reloading conversion holds the press still" {
+    let link = "<link rel=\"stylesheet\" href=\"${STILL_URL}\">"
+    let reloading = convert_status_page("a", .Running, [], "", false)
+    assert reloading.contains(link) && reloading.contains("http-equiv=\"refresh\"")
+    let live = convert_status_page("a", .Running, [], "", true)
+    assert std.text.count(live, STILL_URL) == 1 && live.contains("${link}</noscript>")
+    assert !convert_status_page("a", .Done { filename: "a.cbz" }, [], "", false).contains(STILL_URL)
+}
+
+test "the jobs button opens the panel and a live update changes its count" {
+    let page = panel_page(true)
+    assert page.contains("popovertarget=\"jobs\">Jobs <span class=\"count\" id=\"jobs-badge\">2</span>")
+    assert page.contains("<section class=\"jobs\" id=\"jobs\" popover data-stock")
+    assert jobs_fragment(JobsPanel { active: 3 }).contains("<span id=\"jobs-badge\" hx-swap-oob=\"innerHTML\">3</span>")
+}
+
+test "every kanji is hidden from assistive technology" {
+    for page in every_page() {
+        let parts = std.text.split(text_of(page.clone()), "lang=\"ja\"")
+        for index in 1..parts.len() {
+            assert std.text.split(parts[index], ">")[0].contains("aria-hidden=\"true\"")
+        }
+    }
+}
+
+test "tables, hints, live regions and the skip target are marked up" {
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(inkpipe.domain.ProwlarrResult { title: "t", guid: "g", size: 1, seeders: 1, indexer: "i", categories: [], magnet_url: .None, download_url: .None, publish_date: .None })
+    let none = Vec<SelectionAction>.new()
+    let table = text_of(listing_page(200, .Search, "t", .Results { items: move items, now_ms: 0 }, none.view_of()))
+    assert table.contains("<table class=\"releases\" role=\"table\">") && table.contains("<thead role=\"rowgroup\"><tr role=\"row\">")
+    assert table.contains("<tbody role=\"rowgroup\">") && table.contains("<tr role=\"row\">")
+    assert std.text.count(table, "role=\"columnheader\"") == 5 && std.text.count(table, "role=\"cell\"") == 5
+    for label in ["Size", "Seeders", "Indexer", "Age"] { assert table.contains("data-label=\"${label}\"") }
+    assert table.contains("<a class=\"skip rev\" data-stock=\"overview\" href=\"#content\">")
+    assert table.contains("<main id=\"content\" tabindex=\"-1\">")
+    let form = convert_page(inkpipe.domain.KccConfig {}, inkpipe.settings.ConverterPatch {})
+    assert form.contains("aria-describedby=\"file-hint\"") && form.contains("id=\"file-hint\"")
+    assert convert_status_page("a", .Queued, [], "", false).contains("<div class=\"verdict\" aria-live=\"polite\">")
+    let invalid = SettingsPhase.Invalid(SettingsFormError { field: "prowlarr-url", message: "bad" })
+    assert settings_view(inkpipe.domain.AppConfig {}, invalid).contains("class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>bad</p>")
+}

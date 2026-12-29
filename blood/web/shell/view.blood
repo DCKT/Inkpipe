@@ -96,7 +96,7 @@ priv fn overview() -> str {
         <p>Make a Kobo book from a CBZ.</p>
         <p><a class="button" href="/convert">Choose a file</a></p>
       </section>
-      <section class="koma k-jobs" data-stock="overview" aria-label="Jobs">${PAGE_MARK}</section>
+      <div class="koma k-jobs" data-stock="overview">${PAGE_MARK}</div>
       <section class="koma k-latest" data-stock="latest" aria-labelledby="latest-title">
         <h2 id="latest-title"><a href="/latest">Latest</a></h2>
         <p>Recent comic releases from your indexers. They are asked when you open Latest, and can take up to 30 seconds.</p>

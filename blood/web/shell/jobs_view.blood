@@ -113,13 +113,16 @@ pub fn jobs_fragment(panel: JobsPanel) -> str {
     "<span id=\"jobs-counts\" hx-swap-oob=\"innerHTML\">${counts(panel)}</span><div id=\"jobs-list\" hx-swap-oob=\"innerHTML\">${listing(panel)}</div><span id=\"jobs-badge\" hx-swap-oob=\"innerHTML\">${badge(panel)}</span>"
 }
 
+/// The same timer for the button that opens the panel, which has no room for a sentence.
+priv const LOST: str = "<span id=\"jobs-lost\" class=\"jobs-lost\"><span class=\"mark\">offline</span><span class=\"vh\">, updates disconnected</span></span>"
+
 priv fn liveness(connected: bool) -> str {
     let first = if connected { "Live updates on." } else { "Connecting for live updates." }
     "<p id=\"jobs-live\" class=\"jobs-live\"><span class=\"ok\">${first}</span><span class=\"lost\">Updates disconnected. Retrying.</span></p>"
 }
 
-/// Sent every few seconds. Each copy restarts the timer that reveals "disconnected".
-pub fn jobs_beat() -> str { liveness(true) }
+/// Sent every few seconds. Each copy restarts the timers that reveal "disconnected".
+pub fn jobs_beat() -> str { "${liveness(true)}${LOST}" }
 
 priv fn action(label: str, question: str, target: str) -> str {
     "<details><summary>${label}</summary><form method=\"post\" action=\"${target}\"><p>${question}</p><button class=\"button small\" type=\"submit\">Yes, ${std.text.ascii_lower_str(label)}</button></form></details>"
@@ -139,11 +142,13 @@ priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
         "Remove the records of every active job? Work already running is not stopped. Use this for stuck jobs.",
         "/jobs/clear-active",
     )
-    // The badge is updated by ID, so every page with the panel has one.
+    let lost = if live { LOST.clone() } else { "" }
+    // The beat looks both up by ID, so a panel on the page holds them hidden.
     let opener = if on_page {
-        "<span id=\"jobs-badge\" hidden>${badge(panel)}</span>"
+        let spare = if live { "<span id=\"jobs-lost\" hidden></span>" } else { "" }
+        "<span id=\"jobs-badge\" hidden>${badge(panel)}</span>${spare}"
     } else {
-        "<button class=\"jobs-button rev\" data-stock=\"overview\" type=\"button\" popovertarget=\"jobs\">Jobs <span class=\"count\" id=\"jobs-badge\">${badge(panel)}</span></button>"
+        "<button class=\"jobs-button rev\" data-stock=\"overview\" type=\"button\" popovertarget=\"jobs\">Jobs <span class=\"count\" id=\"jobs-badge\">${badge(panel)}</span>${lost}</button>"
     }
     let popover = if on_page { "" } else { " popover" }
     let close = if on_page { "" } else {
@@ -156,7 +161,7 @@ priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
 /// The `/jobs` page: the panel in the main column, usable without scripts.
 pub fn jobs_page(status: u16, message: str) -> http.Response {
     let error = if message == "" { "" } else { "<div class=\"shout rev\" role=\"alert\"><p>${html_escape(message)}</p></div>" }
-    page_response(status, document(.Jobs, "Jobs", "<div class=\"jobs-page\">${PAGE_MARK}</div>", error))
+    page_response(status, document(.Jobs, "Jobs", "<h2 class=\"vh\">Job list</h2><div class=\"jobs-page\">${PAGE_MARK}</div>", error))
 }
 
 /// Whether the response is a page with room for the panel.
