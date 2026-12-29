@@ -1,9 +1,9 @@
 # SQLite store
 
 `inkpipe.store.migrate(mut db)` takes an `inkpipe.db.Connection` opened on the
-existing `inkpipe.db` within the configured data directory. When startup is
-wired, one process must own migration and finish before either process serves
-requests or runs scheduled work. Other connections use
+existing `inkpipe.db` within the configured data directory. The native server
+owns migration and finishes before opening its listener. The future watcher
+must wait for migration to finish before scheduling work. Other connections use
 `inkpipe.store.prepare_current(mut db)` to check the schema and enable foreign
 keys and WAL before using the repositories.
 

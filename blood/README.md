@@ -7,15 +7,20 @@ loopback. The watcher still prints its process name.
 ## Run the development server
 
 After the build below, start the server from `blood/` with a disposable data
-directory. Open [the conversion page](http://127.0.0.1:3000/convert).
+directory. Open [Settings](http://127.0.0.1:3000/settings) or the
+[archive check](http://127.0.0.1:3000/convert).
 
 ```sh
-INKPIPE_DATA_DIR="$(mktemp -d)" PORT=3000 ./dist/inkpipe-server
+scratch=$(cd "$(mktemp -d)" && pwd -P)
+INKPIPE_DATA_DIR="$scratch/data" PORT=3000 ./dist/inkpipe-server
 ```
 
 Set `PORT=0` to let the OS choose a free port. The server prints the port on
 standard output. It writes JSON request logs to standard error. Use Ctrl-C to
-stop it. Keep the migration probe separate from your regular Inkpipe data.
+stop it. Reuse the same directory to check persistence after restarting.
+Startup runs the SQLite migrations before opening the listener. Keep this
+development database separate from your regular Inkpipe data. The physical
+path from `pwd -P` avoids macOS symlinks such as `/var` and `/tmp`.
 
 The [browser shell](web/shell/) uses server-rendered HTML. The standalone
 Wasm target exposes the shared application name through

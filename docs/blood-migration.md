@@ -9,20 +9,30 @@ after the new server and watcher can take over a copy of the existing data and r
 
 ## Current handoff
 
-The [development server](../blood/README.md) serves Overview and an archive
-check at `/convert`. Use the Bun app for normal work. The native watcher still
-prints its name. The storage and converter packages run independently of the
-HTTP process until C4 and C5 connect them.
+The [development server](../blood/README.md) serves Overview, persistent
+settings at `/settings` and an archive check at `/convert`. Start it with a
+disposable `INKPIPE_DATA_DIR`. The server validates and upgrades that database
+before accepting connections. Use the Bun app for normal work. The native
+watcher still prints its name. C5 will connect the converter to the server.
+
+Use the [Claude Code continuation prompt](agents/continue-blood.md) to pick up
+the first-book milestone from this checkout.
 
 ### Wave 2 progress
 
-| Assignment | Evidence                                                                                                                                                                                                  | Review                                                                                                             |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| C1         | [Native HTTP server](../blood/app/server/README.md) and shared ID, settings and error codecs. Fixture handlers replay success and validation failures. Unknown API paths stay JSON.                       | Astra approved `90883df14c`.                                                                                       |
-| C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips. |
-| C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                       |
+| Assignment | Evidence                                                                                                                                                                                                  | Review                                                                                                                               |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| C1         | [Native HTTP server](../blood/app/server/README.md) and shared ID, settings and error codecs. Fixture handlers replay success and validation failures. Unknown API paths stay JSON.                       | Astra approved `90883df14c`.                                                                                                         |
+| C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips.                   |
+| C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                                         |
+| C4         | [Settings](../blood/web/shell/README.md#settings) saves all eight sections and flags unsupported Rust options. Legacy imports, section edits and export survived a restart.                               | Astra approved `67fd900d53` after restoring a 60 KiB backup through both routes and checking that larger edits preserve stored data. |
 
-The current form checks the signature and extension of a CBZ up to 48 KiB.
+Chrome verified keyboard error focus and retry on the settings page at the
+integrated C4 merge `1c562887dc`. The layout fit widths from 320 to 1,280 CSS
+pixels. The server rejects settings writes whose full JSON backup would exceed
+60 KiB, including defaults and saved credentials.
+
+The current conversion form checks the signature and extension of a CBZ up to 48 KiB.
 Requests larger than 64 KiB receive a transport-level 413. C5 must stream
 full books. The live server keeps wildcard CORS off. Its test configuration
 replays the legacy wildcard policy separately.

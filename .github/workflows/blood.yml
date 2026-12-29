@@ -123,18 +123,22 @@ jobs:
 
       - name: Smoke-test the native server on a temporary port
         run: |
-          scratch=$(mktemp -d)
-          PORT=0 INKPIPE_DATA_DIR="$scratch" ./dist/inkpipe-server > "$scratch/port" &
-          server=$!
+          scratch=$(cd "$(mktemp -d)" && pwd -P)
+          start_server() {
+            : > "$scratch/port"
+            PORT=0 INKPIPE_DATA_DIR="$scratch/data" ./dist/inkpipe-server > "$scratch/port" &
+            server=$!
+            for attempt in {1..100}; do
+              test -s "$scratch/port" && break
+              kill -0 "$server"
+              sleep 0.1
+            done
+            port=$(head -n 1 "$scratch/port")
+            [[ "$port" =~ ^[0-9]+$ ]]
+            base="http://127.0.0.1:$port"
+          }
+          start_server
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
-          for attempt in {1..100}; do
-            test -s "$scratch/port" && break
-            kill -0 "$server"
-            sleep 0.1
-          done
-          port=$(head -n 1 "$scratch/port")
-          [[ "$port" =~ ^[0-9]+$ ]]
-          base="http://127.0.0.1:$port"
           curl --noproxy '*' -fsS --max-time 10 "$base/convert" -o "$scratch/page"
           grep -Fq 'Inkpipe' "$scratch/page"
           curl --noproxy '*' -fsS --max-time 10 -F output=cbz -F cropping=off \
@@ -145,6 +149,34 @@ jobs:
             -D "$scratch/headers" -o "$scratch/body" -w '%{http_code}' "$base/api/missing")
           test "$status" = 404
           grep -iq '^content-type: application/json' "$scratch/headers"
+          curl --noproxy '*' -fsS --max-time 10 "$base/settings" -o "$scratch/settings.html"
+          grep -Fq 'Settings' "$scratch/settings.html"
+          curl --noproxy '*' -fsS --max-time 10 "$base/api/settings" -o "$scratch/before"
+          jq -e '.kcc.profile == "kobo-libra-colour" and .kcc.engine == "kcc-rust"' "$scratch/before"
+          jq -c '.[] | select(.id == "settings.import.invalid") | .request.json' \
+            fixtures/legacy/http.json > "$scratch/invalid.json"
+          status=$(curl --noproxy '*' -sS --max-time 10 -H 'Content-Type: application/json' \
+            --data-binary "@$scratch/invalid.json" -o "$scratch/error" -w '%{http_code}' \
+            "$base/api/settings/import")
+          test "$status" = 422
+          curl --noproxy '*' -fsS --max-time 10 "$base/api/settings" -o "$scratch/after"
+          cmp "$scratch/before" "$scratch/after"
+          jq -c '.[] | select(.id == "settings.update") | .request.json' \
+            fixtures/legacy/http.json > "$scratch/backup.json"
+          curl --noproxy '*' -fsS --max-time 10 -H "Origin: $base" \
+            -F "file=@$scratch/backup.json" "$base/settings" -o "$scratch/imported"
+          grep -Fq 'Settings imported.' "$scratch/imported"
+          if grep -Fq 'fixture-prowlarr' "$scratch/imported"; then exit 1; fi
+          curl --noproxy '*' -fsS --max-time 10 -H "Origin: $base" \
+            -d 'section=general&public-url=https%3A%2F%2Fbooks.example.invalid' \
+            "$base/settings" -o "$scratch/saved"
+          grep -Fq 'Settings saved.' "$scratch/saved"
+          kill "$server"
+          wait "$server" || true
+          start_server
+          curl --noproxy '*' -fsS --max-time 10 "$base/api/settings/export" -o "$scratch/export"
+          jq -e '.general.publicUrl == "https://books.example.invalid" and
+            .prowlarr.apiKey == "fixture-prowlarr" and .kcc.profile == "KoLC"' "$scratch/export"
 
       - name: Build browser WebAssembly module
         run: |
