@@ -107,9 +107,14 @@ test "a finished book keeps its name, and a failed job claims no stage" {
     assert std.text.count(half, "class=\"was\"") == 2 && half.contains("<rect width=\"50%\"")
 }
 
-priv fn stylesheet() -> str {
+priv fn stylesheet() -> str needs { std.test.Asserts } {
     let .Some(data) = embedded_data(STYLE_URL) else { assert false; return "" }
-    try { std.bytes.to_str(std.enc.base64_decode_vec(data, .Standard)?.view_of()) ?? "" } catch { _ => "" }
+    try { std.bytes.to_str(std.enc.base64_decode_vec(data, .Standard)?.view_of()) ?? "" } catch {
+        _ => {
+            std.test.fail_msg("the stylesheet is not base64")
+            ""
+        },
+    }
 }
 
 priv fn panel_page(live: bool) -> str {
