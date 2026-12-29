@@ -18,23 +18,28 @@ The optional `INKPIPE_ASSET_DIR` contains packaged, operator-controlled assets. 
 server recognizes the B2 host filenames, `app.css` and `index.html`. It serves
 GET and HEAD with the matching MIME type and refuses final-component symlinks.
 Each file is bounded to 8 MiB. The default browser layer renders the
-[application shell](../../web/shell/README.md) at `/`, `/convert` and `/settings`.
+[application shell](../../web/shell/README.md) at `/` and `/settings`.
+[Book conversion](../../features/convert/README.md) owns `/convert`.
+
+`INKPIPE_KCC_BINARY` is the absolute path of the converter, normally
+`blood/dist/bin/kcc-rust`. Without it the server starts and refuses uploads.
 
 ## Composition
 
 Provide an `http.App` that registers routes using `http.RouterBuilder` and handles
-its matched requests. Then provide an `inkpipe.server.Browser` implementation
-and the outer `inkpipe.server.Site(asset_root, false)` layer before calling
-`inkpipe.server.serve(port)`. For C3 the Browser implementation delegates
-`respond(req: http.Request) -> Option<http.Response>` to the shell. It owns
-browser method, content negotiation and HTML 404 handling. The shell can read
-the buffered body. Its native limit is 64 KiB.
+its matched requests. Then provide an `inkpipe.server.Browser` implementation,
+the outer `inkpipe.server.Site(asset_root, false)` layer and an
+`inkpipe.convert.Stop` before calling `inkpipe.convert.serve(listener, config)`.
+That listener runs a bounded pool of handlers, streams conversion requests and
+passes everything else to the application with a 64 KiB body limit. The Browser
+implementation delegates `respond(req: http.Request) -> Option<http.Response>`
+to the shell. It owns browser method, content negotiation and HTML 404 handling.
+[main.blood](main.blood) stops the server on SIGINT and SIGTERM.
 
 `Site` gives registered routes priority and keeps API and operational paths
 (`/api`, `/ws`, `/docs`, `/openapi.json` and their descendants) out of the
 browser layer. Known asset paths also bypass the browser. Startup compiles
-the routing table through the native HTTP reactor. C5 and D1 still need
-integration for streaming exchanges, long-lived event streams and sockets.
+the routing table. D1 still needs socket upgrades.
 
 Set `INKPIPE_DATA_DIR` to an absolute, symlink-free directory. The server creates
 the final directory if needed, creates new databases with owner-only permissions,

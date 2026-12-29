@@ -95,7 +95,7 @@ KCC's terminal progress renderer stays quiet on a captured stderr pipe during
 a successful conversion. B4 exposes process start, stderr when emitted and
 terminal completion counts. Per-page live progress needs another converter
 interface before the first-book milestone can claim it. The CLI loads each
-book's pages into memory and runs page work in parallel. C5 and D5 still need to
+book's pages into memory and runs page work in parallel. [Book conversion](../../features/convert/README.md) uses this queue. D5 still needs to
 set intake size limits, queue capacity and the per-job timeout for deployment.
 
 ## Fixtures

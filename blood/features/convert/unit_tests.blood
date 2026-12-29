@@ -1,0 +1,100 @@
+namespace inkpipe.convert
+
+fn parse(body: [u8], step: u64) -> (str, bool) {
+    let parser = multipart("edge")
+    let seen = std.bytes.Bytes.new()
+    let data = std.bytes.Bytes.new()
+    let at = 0u64
+    while at < body.len {
+        let end = std.num.min<u64>(at + step, body.len)
+        parser.pending.push_bytes(body[at..end])
+        at = end
+        while true {
+            data.clear()
+            match parser.next(mut data) {
+                .More => break,
+                .Head { name, filename } => seen.push_str("[${name}:${filename ?? "-"}]"),
+                .Data => seen.push_bytes(data.view_of()),
+                .PartEnd => seen.push_str(";"),
+                .Done => break,
+                .Bad => return ("bad", false),
+            }
+        }
+    }
+    (seen.to_str() ?? "", parser.complete())
+}
+
+test "multipart parts survive every chunk size and keep binary content" {
+    let body = std.bytes.of_str("--edge\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.cbz\"\r\nContent-Type: x\r\n\r\nPK\r\n--edg\r\n\r\n--edge--\r\n")
+    let wanted = "[a:-]1;[file:b.cbz]PK\r\n--edg\r\n;"
+    for step in 1..body.len() + 1 {
+        let (seen, complete) = parse(body.view_of(), step)
+        assert seen == wanted && complete
+    }
+    for broken in [
+        "--other\r\n",
+        "preamble\r\n--edge\r\n",
+        "--edge\r\nContent-Type: x\r\n\r\n",
+        "--edge\r\nContent-Disposition: form-data; name=\"a\"; extra=\"1\"\r\n\r\n",
+        "--edge\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--edgeX",
+        "--edge--\r\ntrailing",
+    ] {
+        let (seen, complete) = parse(std.bytes.of_str(broken).view_of(), 4096)
+        assert !complete
+    }
+    let endless = std.bytes.of_str("--edge\r\n")
+    for _ in 0..3000 { endless.push(65u8) }
+    let (seen, complete) = parse(endless.view_of(), 512)
+    assert seen == "bad" && !complete
+    assert multipart_boundary("multipart/form-data; boundary=\"a-b_1\"") == .Some("a-b_1")
+    for header in ["multipart/form-data", "multipart/form-data; boundary=", "text/plain; boundary=a", "multipart/form-data; boundary=a b"] {
+        assert multipart_boundary(header) is .None
+    }
+}
+
+test "download names cannot break the response header" {
+    let header = content_disposition("a\"b\r\nSet-Cookie: x\\é.cbz")
+    assert !header.contains("\r") && !header.contains("\n")
+    assert header == "attachment; filename=\"a_b__Set-Cookie: x___.cbz\"; filename*=UTF-8''a%22b%0D%0ASet-Cookie%3A%20x%5C%C3%A9.cbz"
+    assert check_filename("Book 1.CBZ") is .None
+    assert check_filename("a\r.cbz") is .Some(_)
+    assert check_filename("a\x00.cbz") is .Some(_)
+}
+
+test "options overlay saved settings without changing them" {
+    let saved = inkpipe.domain.KccConfig { profile: "KoBO", format: .Pdf }
+    assert resolve_options(saved.clone(), inkpipe.settings.ConverterPatch {}) is .Err(_)
+    let .Ok(patch) = api_patch("{\"profile\":\"KoC\",\"format\":\"CBZ\",\"cropping\":\"0\",\"eraseRainbow\":false,\"rustBinaryPath\":\"/bin/sh\"}") else {
+        assert false
+        return
+    }
+    let .Ok(options) = resolve_options(saved.clone(), patch) else { assert false; return }
+    assert options.profile is .Clara && options.format is .Cbz && options.cropping is .Off && !options.erase_rainbow
+    assert saved.profile == "KoBO" && saved.format is .Pdf
+}
+
+test "the registry bounds reservations, hands a book out once and expires only finished jobs" {
+    let registry = Registry {}
+    let limits = Limits { queue_capacity: 1, max_jobs: 3 }
+    let .Some(first) = registry.reserve("a", "/in/a", limits) else { assert false; return }
+    assert registry.snapshot("a") is .None
+    assert registry.claim("a") is .Missing
+    let .Some(second) = registry.reserve("b", "/in/b", limits) else { assert false; return }
+    assert registry.reserve("c", "/in/c", limits) is .None
+    registry.queued(first, "")
+    registry.started(first)
+    assert registry.claim("a") is .NotReady
+    let input = registry.finish(first, .Done { path: "/out/a/book", filename: "book", mime: "m" }, "ok", "/out/a", 10)
+    assert input.input_dir == "/in/a" && input.output_dir == ""
+    registry.queued(second, "")
+    let _ = registry.finish(second, .Failed { message: "no" }, "", "", 10)
+    assert registry.reserve("c", "/in/c", limits) is .Some(_)
+    // A full table drops the failure, never an unclaimed book.
+    assert registry.reserve("d", "/in/d", limits) is .Some(_)
+    assert registry.index("b") is .None && registry.index("a") is .Some(_)
+    assert registry.expire(100, 1000).is_empty()
+    let claimed = registry.claim("a")
+    assert claimed is .Taken(_)
+    assert registry.claim("a") is .Missing
+    assert registry.expire(100_000, 1000).is_empty()
+}

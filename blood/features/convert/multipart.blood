@@ -1,0 +1,118 @@
+namespace inkpipe.convert
+
+const PART_HEAD_LIMIT: u64 = 2048
+
+enum Piece {
+    /// Feed more bytes.
+    More,
+    Head { name: str, filename: Option<str> },
+    /// Bytes of the current part were appended to the caller's buffer.
+    Data,
+    PartEnd,
+    Done,
+    Bad,
+}
+
+@derive(Copy, Eq)
+enum Place { Delimiter, Head, Body, Done }
+
+/// Streaming `multipart/form-data`. Holds at most one fed chunk plus a delimiter or part head.
+struct Multipart {
+    marker: str,
+    pending: std.bytes.Bytes,
+    place: Place = .Delimiter,
+}
+
+fn multipart_boundary(content_type: str) -> Option<str> {
+    let split = std.text.find_byte_in(content_type, 0, content_type.len(), 59)
+    if split == content_type.len() { return .None }
+    if !content_type[0..split].trim().eq_ignore_ascii_case("multipart/form-data") { return .None }
+    let param = content_type[split + 1..content_type.len()].trim()
+    if !param.starts_with("boundary=") { return .None }
+    let raw = param[9..param.len()].clone()
+    let token = if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        raw[1..raw.len() - 1].clone()
+    } else { raw.clone() }
+    if token.len() == 0 || token.len() > 70 { return .None }
+    for byte in std.bytes.of_str(token).view_of() {
+        let alphanumeric = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !alphanumeric && byte != 45 && byte != 95 { return .None }
+    }
+    .Some(token)
+}
+
+fn multipart(token: str) -> Multipart {
+    // The first delimiter has no leading CRLF; supplying one makes every delimiter alike.
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("\r\n")
+    Multipart { marker: "\r\n--${token}", pending: move pending }
+}
+
+/// Only an optional CRLF may follow the closing delimiter.
+fn Multipart.complete(parser: Multipart) -> bool {
+    parser.place == .Done && (parser.pending.is_empty() || std.bytes.eq(parser.pending.view_of(), b"\r\n"))
+}
+
+fn part_head(head: str) -> Piece {
+    let line_end = std.text.find_byte_in(head, 0, head.len(), 13)
+    let line = head[0..line_end].clone()
+    let prefix = "Content-Disposition: form-data; name=\""
+    if !line.starts_with(prefix) { return .Bad }
+    let name_end = std.text.find_byte_in(line, prefix.len(), line.len(), 34)
+    if name_end == line.len() { return .Bad }
+    let name = line[prefix.len()..name_end].clone()
+    let rest = line[name_end + 1..line.len()].clone()
+    if rest == "" { return .Head { name, filename: .None } }
+    let file = "; filename=\""
+    if rest.len() <= file.len() || !rest.starts_with(file) || !rest.ends_with("\"") { return .Bad }
+    .Head { name, filename: .Some(rest[file.len()..rest.len() - 1].clone()) }
+}
+
+fn Multipart.next(mut parser: Multipart, mut data: std.bytes.Bytes) -> Piece {
+    let marker = std.bytes.of_str(parser.marker)
+    let size = parser.pending.len()
+    match parser.place {
+        .Delimiter => {
+            if size < marker.len() + 2 { return .More }
+            if !std.bytes.starts_with(parser.pending.view_of(), marker.view_of()) { return .Bad }
+            let after = parser.pending.view_range(marker.len(), marker.len() + 2)
+            if std.bytes.eq(after, b"\r\n") {
+                parser.pending.consume(marker.len() + 2)
+                parser.place = .Head
+                return parser.next(mut data)
+            }
+            if !std.bytes.eq(after, b"--") { return .Bad }
+            parser.pending.consume(marker.len() + 2)
+            parser.place = .Done
+            .Done
+        },
+        .Head => {
+            let cut = std.bytes.find(parser.pending.view_of(), 0, size, b"\r\n\r\n")
+            if cut >= PART_HEAD_LIMIT { return if size > PART_HEAD_LIMIT { .Bad } else { .More } }
+            if cut == size { return .More }
+            let head = try { std.text.from_utf8_slice(parser.pending.view_range(0, cut))? } catch {
+                std.Malformed { .. } => return .Bad,
+            }
+            parser.pending.consume(cut + 4)
+            parser.place = .Body
+            part_head(head)
+        },
+        .Body => {
+            let found = std.bytes.find(parser.pending.view_of(), 0, size, marker.view_of())
+            if found == 0 {
+                if size < marker.len() + 2 { return .More }
+                parser.place = .Delimiter
+                return .PartEnd
+            }
+            // Without a delimiter in view, hold back what could be the start of one.
+            let ready = if found < size { found }
+                else if size >= marker.len() { size - marker.len() + 1 }
+                else { 0 }
+            if ready == 0 { return .More }
+            data.push_bytes(parser.pending.view_range(0, ready))
+            parser.pending.consume(ready)
+            .Data
+        },
+        .Done => if size > 2 { .Bad } else { .More },
+    }
+}

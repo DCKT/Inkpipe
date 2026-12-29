@@ -1,0 +1,791 @@
+namespace inkpipe.convert
+
+const BOUNDARY: str = "----inkpipeTestBoundary"
+
+priv layer FixedSettings(kcc: inkpipe.domain.KccConfig): inkpipe.settings.Settings {
+    fn load() -> inkpipe.domain.AppConfig fails { inkpipe.settings.StorageFailure } {
+        inkpipe.domain.AppConfig { kcc: kcc.clone() }
+    }
+    fn edit(edit: inkpipe.settings.SectionEdit, keep_secret: bool) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {
+        assert false
+    }
+    fn replace(config: inkpipe.domain.AppConfig) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {
+        assert false
+    }
+}
+
+priv layer Pages: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut req: http.Request) -> http.Response { http.Response.text(200, "alive") }
+}
+
+/// Stops the server once a test creates `<data>/stop`, standing in for a signal.
+priv layer FileStop(path: str): Stop needs { std.sys.Fs } {
+    fn requested() -> bool {
+        try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    }
+}
+
+fn stop_server(data: str) needs { std.sys.Fs } {
+    try { std.sys.write_text("${data}/stop", "")? } catch { std.sys.IoError { .. } => assert false }
+}
+
+fn racing_download(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    try { download_reply(port, id)? } catch {
+        std.sys.IoError { .. } => Reply { status: 0, head: "", body: std.bytes.Bytes.new() },
+    }
+}
+
+priv struct Reply {
+    status: u16,
+    head: str,
+    body: std.bytes.Bytes,
+}
+
+fn Reply.text(reply: Reply) -> str { std.sys.decode_utf8_lossy(std.slice.to_vec(reply.body.view_of())) }
+
+fn Reply.has(reply: Reply, wanted: str) -> bool { reply.text().contains(wanted) }
+
+fn occurrences(text: str, needle: str) -> u64 { std.text.split(text, needle).len() - 1 }
+
+fn test_limits() -> Limits {
+    Limits { keepalive_ns: 100_000_000, job_timeout_ns: 20_000_000_000, io_timeout_ns: 5_000_000_000, workers: 8 }
+}
+
+fn cbz_settings() -> inkpipe.domain.KccConfig {
+    inkpipe.domain.KccConfig { profile: "kobo-libra-colour", format: .Cbz }
+}
+
+/// A valid ZIP, which `kcc-test-child` copies to its output. `padding` grows it.
+fn book(padding: u64 = 0) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let zip = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
+    if padding == 0 { return zip }
+    // Insert unused bytes before the central directory and move its recorded offset.
+    let end = zip.len() - 22
+    let at = std.bytes.load_u32_le(zip.view_of(), end + 16).to_u64()
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(zip.view_of()[0..at])
+    for _ in 0..padding { out.push_byte(0u8) }
+    out.push_bytes(zip.view_of()[at..end + 16])
+    out.push_u32_le((at + padding).to_u32())
+    out.push_bytes(zip.view_of()[end + 20..zip.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn test_child() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.resolve("dist/kcc-test-child")?
+}
+
+fn open_socket(port: u16) -> http.Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    http.Socket.from_fd(move fd)?
+}
+
+fn soon() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 15_000_000_000 }
+
+fn read_reply(mut socket: http.Socket) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let until = soon()
+    while read_socket(mut socket, mut rx, 32_768, until)? != 0 {}
+    let cut = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+    assert cut < rx.len()
+    let head = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_range(0, cut)))
+    // A `100 Continue` is not the answer.
+    let start = if head.starts_with("HTTP/1.1 100") { cut + 4 } else { 0 }
+    let end = std.bytes.find(rx.view_of(), start, rx.len(), b"\r\n\r\n")
+    let final_head = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_range(start, end)))
+    let status = std.text.parse_u64(final_head[9..12]) ?? 0
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(rx.view_range(end + 4, rx.len()))
+    Reply { status: status.to_u16(), head: final_head, body: move body }
+}
+
+fn exchange(port: u16, request: [u8]) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = open_socket(port)?
+    defer socket.close()
+    write_socket(mut socket, request, soon())?
+    read_reply(mut socket)?
+}
+
+fn request(port: u16, method: str, target: str, headers: str = "") -> Reply
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let wire = "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n"
+    exchange(port, std.bytes.of_str(wire).view_of())?
+}
+
+fn get(port: u16, target: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    request(port, "GET", target)?
+}
+
+fn part(mut body: std.bytes.Bytes, name: str, value: str) {
+    body.push_str("--${BOUNDARY}\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}\r\n")
+}
+
+fn file_part(mut body: std.bytes.Bytes, filename: str, content: [u8]) {
+    body.push_str("--${BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${filename}\"\r\nContent-Type: application/x-cbz\r\n\r\n")
+    body.push_bytes(content)
+    body.push_str("\r\n")
+}
+
+fn form(filename: str, content: [u8], options: str = "") -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    file_part(mut body, filename, content)
+    if options != "" { part(mut body, "options", options) }
+    body.push_str("--${BOUNDARY}--\r\n")
+    move body
+}
+
+fn post_head(port: u16, target: str, length: u64, headers: str = "") -> str {
+    "POST ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: multipart/form-data; boundary=${BOUNDARY}\r\nContent-Length: ${length}\r\n${headers}\r\n"
+}
+
+fn post(port: u16, target: str, body: [u8], headers: str = "") -> Reply
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let wire = std.bytes.Bytes.new()
+    wire.push_str(post_head(port, target, body.len, headers))
+    wire.push_bytes(body)
+    exchange(port, wire.view_of())?
+}
+
+fn job_id(reply: Reply) -> str fails { std.json.Bad } {
+    assert reply.status == 200
+    let created = std.json.decode<Created>(reply.text())?
+    assert created.id.len() == 36
+    created.id.clone()
+}
+
+fn start_job(port: u16, filename: str, options: str = "") -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.json.Bad } {
+    let body = form(filename, book()?.view_of(), options)
+    job_id(post(port, "/api/convert/start", body.view_of())?)?
+}
+
+fn progress(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    get(port, "/api/convert/progress?id=${id}")?
+}
+
+fn download_reply(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    get(port, "/api/convert/download?id=${id}")?
+}
+
+/// Read a live stream until `wanted` appears, leaving the connection open.
+fn read_until(mut socket: http.Socket, mut rx: std.bytes.Bytes, wanted: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let needle = std.bytes.of_str(wanted)
+    let until = soon()
+    while std.bytes.find(rx.view_of(), 0, rx.len(), needle.view_of()) == rx.len() {
+        assert read_socket(mut socket, mut rx, 4096, until)? > 0
+    }
+}
+
+fn send_get(port: u16, mut socket: http.Socket, target: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let wire = std.bytes.of_str("GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")
+    write_socket(mut socket, wire.view_of(), soon())?
+}
+
+fn entries(data: str, child: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list("${data}/convert/${child}")?.len()
+}
+
+fn stored(data: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    entries(data, "input")? + entries(data, "output")?
+}
+
+/// Cleanup follows the last response byte, so give it a moment.
+fn await_stored(data: str, count: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..500 {
+        if stored(data)? == count { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert stored(data)? == count
+}
+
+/// A closed event stream frees its slot shortly after the client leaves.
+fn await_stream_slot(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    for _ in 0..200 {
+        if progress(port, id)?.status == 200 { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+/// Absence can only be observed over a window.
+fn assert_stays_absent(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..50 {
+        assert !std.sys.Fs.exists(path)?
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+fn await_file(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..1000 {
+        if std.sys.Fs.exists(path)? { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert std.sys.Fs.exists(path)?
+}
+
+fn run_server(listener: std.os.Fd, data: str, converter: str, limits: Limits, asset_dir: str)
+    needs { Stop, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let assets: Option<str> = if asset_dir == "" { .None } else { .Some(asset_dir.clone()) }
+    let config = Config { data_dir: data.clone(), converter: converter.clone(), asset_dir: move assets, limits }
+    try { serve(listener, config)? } catch {
+        std.sys.IoError { .. } => assert false,
+        _ => assert false,
+    }
+}
+
+fn private_temp() -> (std.test.TempDir, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let temp = std.test.TempDir.new_in("/tmp", "inkpipe-convert")?
+    errdefer std.test.TempDir.close_quiet(move temp)
+    let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+    (move temp, data)
+}
+
+test "rejected uploads answer clearly and leave nothing behind" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.upload_bytes = 100_000
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let zip = b"PK\x03\x04"
+                for name in ["book.zip", "book.pdf", "book", "../book.cbz", "a\\b.cbz", ".hidden.cbz", "tab\tname.cbz", "%", ""] {
+                    let reply = post(port, "/api/convert/start", form(name, zip).view_of())?
+                    assert reply.status == 400 && reply.has("\"_tag\":\"ConvertError\"")
+                }
+                assert post(port, "/api/convert/start", form("x".repeat(201), zip).view_of())?.status == 400
+                assert post(port, "/api/convert/start", form("book.zip", zip).view_of())?.has("Only .cbz files are accepted")
+                for options in ["nonsense", "[]", "null", "{\"noKepub\":\"yes\"}", "{\"profile\":\"KoBO\"}",
+                                "{\"format\":\"PDF\"}", "{\"format\":\"MOBI\"}", "{\"cropping\":\"9\"}"] {
+                    let reply = post(port, "/api/convert/start", form("book.cbz", zip, options).view_of())?
+                    assert reply.status == 400 && reply.has("ConvertError")
+                }
+                assert post(port, "/api/convert/start", form("book.cbz", b"").view_of())?.has("The file is empty")
+
+                let body = std.bytes.Bytes.new()
+                part(mut body, "options", "{}")
+                body.push_str("--${BOUNDARY}--\r\n")
+                assert post(port, "/api/convert/start", body.view_of())?.has("Choose a CBZ")
+                body.clear()
+                file_part(mut body, "one.cbz", zip)
+                file_part(mut body, "two.cbz", zip)
+                body.push_str("--${BOUNDARY}--\r\n")
+                assert post(port, "/api/convert/start", body.view_of())?.status == 400
+                body.clear()
+                file_part(mut body, "one.cbz", zip)
+                part(mut body, "rustBinaryPath", "/bin/sh")
+                body.push_str("--${BOUNDARY}--\r\n")
+                assert post(port, "/api/convert/start", body.view_of())?.status == 400
+                // No closing delimiter.
+                body.clear()
+                file_part(mut body, "cut.cbz", zip)
+                assert post(port, "/api/convert/start", body.view_of())?.status == 400
+
+                assert request(port, "POST", "/api/convert/start", "Content-Type: application/json\r\nContent-Length: 0\r\n")?.status == 415
+                assert request(port, "GET", "/api/convert/start")?.status == 405
+                let good = form("book.cbz", zip)
+                for header in ["Origin: http://evil.invalid\r\n", "Origin: null\r\n", "Sec-Fetch-Site: cross-site\r\n"] {
+                    assert post(port, "/api/convert/start", good.view_of(), header)?.status == 403
+                }
+                // A browser form must prove its origin.
+                assert post(port, "/convert", good.view_of())?.status == 403
+                let rebound = "POST /api/convert/start HTTP/1.1\r\nHost: rebinding.invalid\r\nContent-Length: 0\r\n\r\n"
+                assert exchange(port, std.bytes.of_str(rebound).view_of())?.status == 403
+
+                let large = std.bytes.Bytes.new()
+                for _ in 0..150_000 { large.push_byte(65u8) }
+                let oversize = post(port, "/api/convert/start", form("big.cbz", large.view_of()).view_of())?
+                assert oversize.status == 413 && oversize.has("upload limit")
+                // Refused on its declared length, before the body arrives.
+                let declared = post_head(port, "/api/convert/start", 5_000_000_000)
+                assert exchange_partial(port, declared)? == 413
+                // Chunked framing has no declared length; the decoded size is still bounded.
+                let chunked = form("big.cbz", large.view_of())
+                let wire = std.bytes.Bytes.new()
+                wire.push_str("POST /api/convert/start HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=${BOUNDARY}\r\nTransfer-Encoding: chunked\r\n\r\n")
+                wire.push_str("${std.text.fmt_hex_u64(chunked.len(), 0)}\r\n")
+                wire.push_bytes(chunked.view_of())
+                wire.push_str("\r\n0\r\n\r\n")
+                assert exchange(port, wire.view_of())?.status == 413
+
+                let unknown = "00000000-0000-4000-8000-000000000000"
+                for id in [unknown, "", "..%2F..%2Fetc"] {
+                    let missing = progress(port, id)?
+                    assert missing.status == 404 && missing.text() == "{\"error\":\"Job not found\"}"
+                    let gone = download_reply(port, id)?
+                    assert gone.status == 404 && gone.text() == "{\"_tag\":\"NotFoundError\",\"message\":\"Conversion not found\"}"
+                }
+                assert stored(data)? == 0
+            }
+        }
+    }
+}
+
+/// Send only a head and read the status of the immediate answer.
+fn exchange_partial(port: u16, head: str) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = open_socket(port)?
+    defer socket.close()
+    write_socket(mut socket, std.bytes.of_str(head).view_of(), soon())?
+    let rx = std.bytes.Bytes.new()
+    read_until(mut socket, mut rx, "\r\n\r\n")?
+    let text = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+    let status = std.text.parse_u64(text[9..12]) ?? 0
+    status.to_u16()
+}
+
+test "a running job replays on reconnect, ends once and is downloaded by exactly one client" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.queue_capacity = 1
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let first = start_job(port, "gated.cbz")?
+                await_file("${data}/child-started")?
+                let second = start_job(port, "second.cbz")?
+                assert first != second
+                // One running and one waiting fill a capacity of one.
+                let full = post(port, "/api/convert/start", form("third.cbz", b"PK").view_of())?
+                assert full.status == 503 && full.has("Too many conversions")
+
+                {
+                    let socket = open_socket(port)?
+                    defer socket.close()
+                    send_get(port, mut socket, "/api/convert/progress?id=${first}")?
+                    let rx = std.bytes.Bytes.new()
+                    read_until(mut socket, mut rx, "Conversion started")?
+                    // Silent conversions still send keepalives, and nothing terminal.
+                    read_until(mut socket, mut rx, ": ping\n\n")?
+                    let seen = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+                    assert !seen.contains("event: done") && !seen.contains("event: error")
+                    assert seen.contains("Content-Type: text/event-stream")
+                }
+                assert get(port, "/")?.text() == "alive"
+                let early = download_reply(port, first)?
+                assert early.status == 400 && early.has("Conversion not yet complete")
+                assert download_reply(port, second)?.status == 400
+
+                let socket = open_socket(port)?
+                defer socket.close()
+                send_get(port, mut socket, "/api/convert/progress?id=${first}")?
+                let rx = std.bytes.Bytes.new()
+                read_until(mut socket, mut rx, "Conversion started")?
+                std.sys.write_text("${data}/child-release", "")?
+                let until = soon()
+                while read_socket(mut socket, mut rx, 4096, until)? != 0 {}
+                let stream = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+                let queued = stream.find("Queued") ?? stream.len()
+                let started = stream.find("Conversion started") ?? stream.len()
+                let summary = stream.find("Converted 2 of 3 pages, 1 skipped") ?? stream.len()
+                assert queued < started && started < summary && summary < stream.len()
+                assert occurrences(stream, "event: done") == 1 && occurrences(stream, "event: error") == 0
+                assert stream.ends_with("event: done\ndata: {\"message\":\"reported.cbz\"}\n\n")
+
+                // Later connections replay the whole history and the same terminal event.
+                let replay = progress(port, first)?
+                assert replay.has("Queued") && occurrences(replay.text(), "event: done") == 1
+                assert progress(port, second)?.has("event: done")
+
+                // Neither HEAD nor a rejected request consumes the book.
+                assert request(port, "HEAD", "/api/convert/download?id=${first}")?.status == 405
+                assert request(port, "GET", "/api/convert/download?id=${first}", "Sec-Fetch-Site: cross-site\r\n")?.status == 403
+                let (a, b) = all {
+                    racing_download(port, first),
+                    racing_download(port, first),
+                }
+                assert (a.status == 200 && b.status == 404) || (a.status == 404 && b.status == 200)
+                let won = if a.status == 200 { move a } else { move b }
+                assert won.head.contains("Content-Type: application/vnd.comicbook+zip")
+                assert won.head.contains("Content-Disposition: attachment; filename=\"reported.cbz\"; filename*=UTF-8''reported.cbz")
+                assert std.bytes.eq(won.body.view_of(), book()?.view_of())
+                assert download_reply(port, first)?.status == 404
+                assert progress(port, first)?.status == 404
+                assert download_reply(port, second)?.status == 200
+                await_stored(data, 0)?
+            }
+        }
+    }
+}
+
+test "a failed job reports one error, keeps no files and lets the next job succeed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.job_timeout_ns = 500_000_000
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                for (name, wanted) in [("malformed.cbz", "did not produce a readable book"), ("timeout.cbz", "timed out")] {
+                    let bad = start_job(port, name)?
+                    let failed = progress(port, bad)?
+                    assert occurrences(failed.text(), "event: error") == 1 && occurrences(failed.text(), "event: done") == 0
+                    assert failed.has(wanted) && !failed.has(data)
+                    assert progress(port, bad)?.text().replace(": ping\n\n", "") == failed.text().replace(": ping\n\n", "")
+                    let refused = download_reply(port, bad)?
+                    assert refused.status == 400 && refused.has("ConvertError")
+                    await_stored(data, 0)?
+                }
+                let good = start_job(port, "good.cbz")?
+                assert progress(port, good)?.has("event: done")
+                assert download_reply(port, good)?.status == 200
+                await_stored(data, 0)?
+            }
+        }
+    }
+}
+
+test "finished jobs expire with their files" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.job_ttl_ns = 1_500_000_000
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let done = start_job(port, "good.cbz")?
+                assert progress(port, done)?.has("event: done")
+                assert stored(data)? == 1
+                await_stored(data, 0)?
+                assert progress(port, done)?.status == 404
+                assert download_reply(port, done)?.status == 404
+                assert stored(data)? == 0
+            }
+        }
+    }
+}
+
+test "slow and aborted uploads stay bounded, and other requests are still served" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.uploads = 1
+        limits.event_streams = 1
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let body = form("good.cbz", book()?.view_of())
+                let head = std.bytes.of_str(post_head(port, "/api/convert/start", body.len()))
+                {
+                    let socket = open_socket(port)?
+                    defer socket.close()
+                    write_socket(mut socket, head.view_of(), soon())?
+                    write_socket(mut socket, body.view_range(0, body.len() - 30), soon())?
+                    await_stored(data, 1)?
+                    assert get(port, "/")?.text() == "alive"
+                    assert post(port, "/api/convert/start", body.view_of())?.status == 503
+                }
+                // The abandoned upload frees its files and its slot.
+                await_stored(data, 0)?
+                let socket = open_socket(port)?
+                defer socket.close()
+                write_socket(mut socket, head.view_of(), soon())?
+                write_socket(mut socket, body.view_range(0, 7), soon())?
+                await_stored(data, 1)?
+                assert get(port, "/")?.status == 200
+                write_socket(mut socket, body.view_range(7, body.len()), soon())?
+                let slow = job_id(read_reply(mut socket)?)?
+                assert progress(port, slow)?.has("event: done")
+                assert download_reply(port, slow)?.status == 200
+
+                // Event streams have their own bound.
+                let gated = start_job(port, "gated.cbz")?
+                {
+                    let watcher = open_socket(port)?
+                    defer watcher.close()
+                    send_get(port, mut watcher, "/api/convert/progress?id=${gated}")?
+                    let rx = std.bytes.Bytes.new()
+                    read_until(mut watcher, mut rx, "Queued")?
+                    assert progress(port, gated)?.status == 503
+                    assert get(port, "/")?.status == 200
+                }
+                std.sys.write_text("${data}/child-release", "")?
+                await_stream_slot(port, gated)?
+                assert progress(port, gated)?.has("event: done")
+            }
+        }
+    }
+}
+
+test "a disconnected download still removes the book" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                // Far larger than the socket buffers, so the server is still writing.
+                let large = book(12 * 1024 * 1024)?
+                let id = job_id(post(port, "/api/convert/start", form("good.cbz", large.view_of()).view_of())?)?
+                assert progress(port, id)?.has("event: done")
+                {
+                    let socket = open_socket(port)?
+                    defer socket.close()
+                    send_get(port, mut socket, "/api/convert/download?id=${id}")?
+                    let rx = std.bytes.Bytes.new()
+                    read_until(mut socket, mut rx, "Content-Length: ${large.len()}")?
+                    assert get(port, "/")?.status == 200
+                }
+                await_stored(data, 0)?
+                assert download_reply(port, id)?.status == 404
+            }
+        }
+    }
+}
+
+test "shutdown during a conversion kills the converter and strands no files" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // What a killed process could leave, beside a file this feature did not create.
+        std.sys.Fs.create_dir("${data}/convert")?
+        std.sys.Fs.create_dir("${data}/convert/input")?
+        std.sys.Fs.create_dir("${data}/convert/output")?
+        std.sys.Fs.create_dir("${data}/convert/input/11111111-2222-4333-8444-555555555555")?
+        std.sys.write_text("${data}/convert/input/11111111-2222-4333-8444-555555555555/old.cbz", "old")?
+        std.sys.Fs.create_dir("${data}/convert/output/kcc-old")?
+        std.sys.write_text("${data}/convert/input/keep.txt", "not ours")?
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, child, test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert get(port, "/")?.status == 200
+                assert stored(data)? == 1
+                std.sys.Fs.remove("${data}/convert/input/keep.txt")?
+
+                let running = start_job(port, "gated.cbz")?
+                await_file("${data}/child-started")?
+                let _ = start_job(port, "waiting.cbz")?
+                let watcher = open_socket(port)?
+                defer watcher.close()
+                send_get(port, mut watcher, "/api/convert/progress?id=${running}")?
+                let rx = std.bytes.Bytes.new()
+                read_until(mut watcher, mut rx, "Conversion started")?
+                let uploading = open_socket(port)?
+                defer uploading.close()
+                write_socket(mut uploading, std.bytes.of_str(post_head(port, "/api/convert/start", 1000)).view_of(), soon())?
+                write_socket(mut uploading, b"--${BOUNDARY}", soon())?
+                await_stored(data, 4)?
+
+                stop_server(data)
+                await_stored(data, 0)?
+                // A surviving converter would notice the release and finish.
+                std.sys.write_text("${data}/child-release", "")?
+                assert_stays_absent("${data}/child-finished")?
+                // The server has closed every connection and stopped listening to clients.
+                let until = soon()
+                while read_socket(mut watcher, mut rx, 4096, until)? != 0 {}
+            }
+        }
+    }
+}
+
+test "the browser form redirects to a status page that keeps choices and reports the outcome" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // Files with the right names but other contents must not enable scripts.
+        std.sys.write_text("${data}/htmx.min.js", "changed")?
+        std.sys.write_text("${data}/sse.js", "changed")?
+        let saved = inkpipe.domain.KccConfig { profile: "KoBO", format: .Cbz }
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(saved) } {
+            scope {
+                let server = fork { run_server(listener, data, child, test_limits(), data) }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let page = get(port, "/convert")?
+                assert page.status == 200 && page.has("enctype=\"multipart/form-data\"")
+                assert page.has("Unsupported device profile <code>KoBO</code>")
+                assert get(port, "/convert?profile=kobo-clara")?.has("<option value=\"kobo-clara\" selected>")
+
+                let origin = "Origin: http://127.0.0.1:${port}\r\n"
+                let body = std.bytes.Bytes.new()
+                part(mut body, "profile", "")
+                part(mut body, "format", "CBZ")
+                part(mut body, "cropping", "0")
+                part(mut body, "erase-rainbow", "")
+                part(mut body, "no-kepub", "")
+                file_part(mut body, "gated.cbz", book()?.view_of())
+                body.push_str("--${BOUNDARY}--\r\n")
+                let refused = post(port, "/convert", body.view_of(), origin)?
+                assert refused.status == 422 && refused.has("Unsupported device profile &quot;KoBO&quot;")
+                assert refused.has("<option value=\"CBZ\" selected>") && refused.has("<option value=\"0\" selected>")
+                assert refused.has("role=\"alert\"")
+                await_stored(data, 0)?
+
+                let chosen = std.bytes.Bytes.new()
+                part(mut chosen, "profile", "kobo-clara")
+                file_part(mut chosen, "gated.cbz", book()?.view_of())
+                chosen.push_str("--${BOUNDARY}--\r\n")
+                let accepted = post(port, "/convert", chosen.view_of(), origin)?
+                assert accepted.status == 303
+                let location = accepted.head[(accepted.head.find("Location: ") ?? 0) + 10..accepted.head.len()].clone()
+                let target = location[0..std.text.find_byte_in(location, 0, location.len(), '\r')].clone()
+                assert target.starts_with("/convert?id=")
+                let id = target[12..target.len()].clone()
+                await_file("${data}/child-started")?
+                let pending = get(port, target)?
+                assert pending.status == 200 && pending.has("http-equiv=\"refresh\"") && !pending.has("<script")
+                assert pending.has("Converting.")
+
+                let socket = open_socket(port)?
+                defer socket.close()
+                send_get(port, mut socket, "/convert/events?id=${id}")?
+                let rx = std.bytes.Bytes.new()
+                read_until(mut socket, mut rx, "Converting.")?
+                std.sys.write_text("${data}/child-release", "")?
+                let until = soon()
+                while read_socket(mut socket, mut rx, 4096, until)? != 0 {}
+                let stream = std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+                assert occurrences(stream, "event: close") == 1 && stream.contains("Your book is ready.")
+
+                let done = get(port, target)?
+                assert done.has("/api/convert/download?id=${id}") && !done.has("http-equiv=\"refresh\"")
+                assert done.has("href=\"/convert?profile=kobo-clara\"")
+                assert download_reply(port, id)?.status == 200
+                let gone = get(port, target)?
+                assert gone.status == 404 && gone.has("no longer available")
+                let lost = get(port, "/convert/events?id=${id}")?
+                assert lost.status == 200 && lost.has("no longer available") && lost.has("event: close")
+            }
+        }
+    }
+}
+
+test "a missing converter or a second server on the same storage refuses uploads visibly" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let other = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move other)
+        let other_port = std.sys.Net.local_port(other)?
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+            scope {
+                let server = fork { run_server(listener, data, "${data}/no-such-kcc", test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let body = form("good.cbz", b"PK")
+                let missing = post(port, "/api/convert/start", body.view_of())?
+                assert missing.status == 503 && missing.has("INKPIPE_KCC_BINARY")
+                assert get(port, "/")?.status == 200
+
+                let second = fork { run_server(other, data, child, test_limits(), "") }
+                defer std.tasks.Task.join_ok(move second)
+                defer stop_server(data)
+                let shared = post(other_port, "/api/convert/start", body.view_of())?
+                assert shared.status == 503 && shared.has("Another Inkpipe server")
+            }
+        }
+    }
+}
+
+test "the pinned converter produces KEPUB, EPUB and CBZ through the server" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let source = std.sys.Fs.read_regular_bounded("fixtures/legacy/synthetic.cbz", 64 * 1024)?
+        let expected = std.sys.Fs.read_text("fixtures/legacy/kepub-entries.txt")?
+        assert !source.is_empty() && !expected.is_empty()
+        // The native integration lane supplies the pinned release built from vendor/kcc.
+        let .Some(binary) = std.sys.Env.var("INKPIPE_KCC_TEST_BINARY") else { return }
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(inkpipe.domain.KccConfig { profile: "kobo-libra-colour" }) } {
+            scope {
+                let server = fork { run_server(listener, data, binary, test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let broken = job_id(post(port, "/api/convert/start", form("broken.cbz", b"not an archive").view_of())?)?
+                assert progress(port, broken)?.has("event: error")
+                for (options, name, mime) in [
+                    ("", "synthetic.kobo.kepub.epub", "application/epub+zip"),
+                    ("{\"noKepub\":true}", "synthetic.kobo.epub", "application/epub+zip"),
+                    ("{\"format\":\"CBZ\"}", "synthetic.kobo.cbz", "application/vnd.comicbook+zip"),
+                ] {
+                    let id = job_id(post(port, "/api/convert/start", form("synthetic.cbz", source.view_of(), options).view_of())?)?
+                    let events = progress(port, id)?
+                    assert events.has("event: done\ndata: {\"message\":\"${name}\"}")
+                    assert occurrences(events.text(), "event: done") == 1
+                    let book = download_reply(port, id)?
+                    assert book.status == 200
+                    assert book.head.contains("Content-Type: ${mime}\r\n")
+                    assert book.head.contains("filename=\"${name}\"")
+                    assert book.head.contains("Content-Length: ${book.body.len()}\r\n")
+                    let path = "${data}/${name}"
+                    std.sys.Fs.write(path, std.slice.to_vec(book.body.view_of()))?
+                    let checked = std.sys.command("/usr/bin/unzip")
+                    checked.args = ["-t", path.clone()]
+                    assert std.sys.run_bytes(checked, 100_000)?.status is .Code { code: 0 }
+                    if options == "" {
+                        let listed = std.sys.command("/usr/bin/unzip")
+                        listed.args = ["-Z1", path.clone()]
+                        let listing = std.sys.run_bytes(listed, 100_000)?
+                        assert std.sys.decode_utf8_lossy(listing.stdout.clone()) == expected
+                    }
+                }
+                let unicode = job_id(post(port, "/api/convert/start", form("第 1 巻 & co.cbz", source.view_of()).view_of())?)?
+                assert progress(port, unicode)?.has("event: done")
+                let book = download_reply(port, unicode)?
+                assert book.head.contains("filename*=UTF-8''%E7%AC%AC%201%20%E5%B7%BB%20%26%20co.kobo.kepub.epub")
+                await_stored(data, 0)?
+            }
+        }
+    }
+}

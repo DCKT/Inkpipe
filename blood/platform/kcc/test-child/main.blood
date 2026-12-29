@@ -39,7 +39,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if args[index] == "--output" { directory = args[index + 1].clone() }
     }
     let output = std.path.join(directory, "reported.cbz")
-    match std.path.file_name(input) ?? "" {
+    let name = std.path.file_name(input) ?? ""
+    // Hold the conversion until a test creates `child-release` in the data directory,
+    // four levels above `<data>/convert/input/<id>/gated*.cbz`.
+    if name.starts_with("gated") {
+        let data = input.clone()
+        for _ in 0..4 {
+            data = try { std.path.parent(data)? } catch { std.NotFound {} => return 1 }
+        }
+        std.sys.write_text(std.path.join(data, "child-started"), "")?
+        let waited = 0u64
+        while !std.sys.Fs.exists(std.path.join(data, "child-release"))? {
+            if waited >= 3000 { return 1 }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            waited += 1
+        }
+        std.sys.write_text(std.path.join(data, "child-finished"), "")?
+    }
+    match name {
         "malformed.cbz" => { std.sys.Stdio.write_out("not JSON\n")?; return 0 },
         "timeout.cbz" => { std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000_000 }); return 0 },
         "missing.cbz" => (),

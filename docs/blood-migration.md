@@ -10,13 +10,20 @@ after the new server and watcher can take over a copy of the existing data and r
 ## Current handoff
 
 The [development server](../blood/README.md) serves Overview, persistent
-settings at `/settings` and an archive check at `/convert`. Start it with a
-disposable `INKPIPE_DATA_DIR`. The server validates and upgrades that database
-before accepting connections. Use the Bun app for normal work. The native
-watcher still prints its name. C5 will connect the converter to the server.
+settings at `/settings` and [book conversion](../blood/features/convert/README.md)
+at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
+`INKPIPE_KCC_BINARY` to the built converter. The server validates and upgrades
+that database before accepting connections. Use the Bun app for normal work. The
+native watcher still prints its name.
+
+C5 is implemented on `blood/c5` and **awaits independent review and a real
+browser run**. It is not merged into `blood/wave-2`, and Wave 3 stays blocked.
+Next: review the commit, run `/convert` in a browser with and without the htmx
+files including a reconnect during conversion, then merge and re-run the checks on
+the integrated base.
 
 Use the [Claude Code continuation prompt](agents/continue-blood.md) to pick up
-the first-book milestone from this checkout.
+from this checkout.
 
 ### Wave 2 progress
 
@@ -26,16 +33,48 @@ the first-book milestone from this checkout.
 | C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips.                   |
 | C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                                         |
 | C4         | [Settings](../blood/web/shell/README.md#settings) saves all eight sections and flags unsupported Rust options. Legacy imports, section edits and export survived a restart.                               | Astra approved `67fd900d53` after restoring a 60 KiB backup through both routes and checking that larger edits preserve stored data. |
+| C5         | [Book conversion](../blood/features/convert/README.md) streams a CBZ, runs the pinned Rust KCC and serves the result once. Evidence below.                                                                | Pending. Browser run pending.                                                                                                        |
 
 Chrome verified keyboard error focus and retry on the settings page at the
 integrated C4 merge `1c562887dc`. The layout fit widths from 320 to 1,280 CSS
 pixels. The server rejects settings writes whose full JSON backup would exceed
 60 KiB, including defaults and saved credentials.
 
-The current conversion form checks the signature and extension of a CBZ up to 48 KiB.
-Requests larger than 64 KiB receive a transport-level 413. C5 must stream
-full books. The live server keeps wildcard CORS off. Its test configuration
-replays the legacy wildcard policy separately.
+#### C5 evidence
+
+Measured on arm64 macOS with Blood 0.0.25, synthetic data and disposable
+directories.
+
+- `blood --frozen check`, `test` (64 passed) and `lint` (no warnings) pass, as do
+  the HTTP proof, server, watcher and Wasm builds. The Wasm build used Android NDK
+  clang and Rust's `wasm-ld`. `bun run test` (1132 passed) and `bun run typecheck`
+  pass.
+- Loopback tests cover replay after reconnection, one terminal event, keepalive,
+  missing, running, failed, downloaded and expired IDs, two simultaneous
+  downloads, aborted, slow, oversize and rejected uploads, a failed job followed
+  by a successful one, shutdown that kills the converter, and requests served
+  during an upload. With the real converter they check KEPUB, EPUB and CBZ
+  output, `unzip -t`, the default KEPUB entry list and a non-ASCII filename. An
+  application test checks that conversion leaves saved settings unchanged.
+- The CI smoke script, run locally, converted `synthetic.cbz`, matched
+  [kepub-entries.txt](../blood/fixtures/legacy/kepub-entries.txt), got 404 on the
+  second download and left no files. Hosted CI has not run.
+- With a 256 MiB upload and download the server's sampled RSS peaked at 6 MiB.
+  This used the test converter, which copies its input, so it says nothing about
+  converter memory.
+- SIGINT during a held conversion exited 0 and left no job files or converter.
+
+Open limitations:
+
+- No page progress while converting, because captured KCC is silent. The events
+  are queued, started and the page summary.
+- Jobs are lost on restart. A hard kill can orphan a running converter. The next
+  start sweeps its files.
+- The upload form has no drag-and-drop, upload progress or automatic download.
+- Live status needs the two htmx files. Without them the page reloads itself.
+- Every response closes its connection. Non-conversion routes are serialized.
+- `inkpipe.db.Native` is now declared `shareable` so handlers can use the
+  database from their threads, each with its own connection. Review this.
 
 ### Wave 0 baseline
 
@@ -64,12 +103,12 @@ in order. Hosted Linux CI and deployment remain unverified.
   E3 stays blocked because the host cannot register a worker or
   subscribe to push. Chrome's permission override only tested the browser's denial state.
 - **Transport.** The B1 fixture handles one connection at a time and sends fixed
-  events. C1 uses the native HTTP reactor. Long-lived connections and real job state
-  still need integration. Outbound HTTPS currently supports bounded GETs via system curl.
+  events. C5 replaced the server's reactor loop with a bounded pool of handlers that
+  streams uploads and event streams. Sockets still need integration. Outbound HTTPS currently supports bounded GETs via system curl.
 - **Converter.** Rust KCC reads a RAR archive with a CBZ extension even with an empty
   `PATH`. No external RAR tool is needed. The runner reports start and completion,
-  but captured stderr provides no per-page progress on success. Resolve
-  this before claiming live conversion progress in C5.
+  but captured stderr provides no per-page progress on success. C5 reports
+  only those real events.
 
 ## What “Blood only” means
 

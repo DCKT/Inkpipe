@@ -1,10 +1,5 @@
 namespace inkpipe.web.shell
 
-priv const FORM_TYPE: str = "multipart/form-data; boundary=proof"
-priv const FORM_PREFIX: str = "--proof\r\n${OUTPUT_FIELD}\r\n\r\nepub\r\n--proof\r\n${CROPPING_FIELD}\r\n\r\noff\r\n--proof\r\n"
-priv const ARCHIVE_HEAD: str = "${FILE_PREFIX}fixture.cbz\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-priv const FORM_END: str = "\r\n--proof--\r\n"
-
 priv layer ShellApp: http.App {
     fn routes(mut _builder: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(mut request: http.Request) -> http.Response {
@@ -22,13 +17,8 @@ test "navigation shares the shell and leaves reserved and non-HTML requests to t
             assert markup.contains("href=\"/convert\"")
         } else { std.test.fail_msg("expected overview HTML") }
 
-        let conversion = http.call(.Get, "/convert?mode=preflight")
-        assert conversion.status == 200
-        if conversion.body is .Text(markup) {
-            assert markup.contains("href=\"/convert\" aria-current=\"page\"")
-            assert markup.contains("<dialog open")
-            assert markup.contains("<label class=\"field\" for=\"archive\">")
-        } else { std.test.fail_msg("expected conversion HTML") }
+        // The conversion routes belong to inkpipe.convert.
+        assert http.call(.Get, "/convert").status == 404
 
         let missing = http.call(.Get, "/missing", "Accept: text/html,application/json;q=0.9\r\n")
         assert missing.status == 404
@@ -42,79 +32,43 @@ test "navigation shares the shell and leaves reserved and non-HTML requests to t
     }
 }
 
-test "multipart success and failure render in the same form with submitted choices" {
-    provide { ShellApp } {
-        let headers = "Content-Type: ${FORM_TYPE}\r\n"
-        let valid = http.call(.Post, "/convert", headers, "${FORM_PREFIX}${ARCHIVE_HEAD}Rar!payload${FORM_END}")
-        assert valid.status == 200
-        assert valid.header("cache-control") == .Some("no-store")
-        if valid.body is .Text(markup) {
-            assert markup.contains("role=\"status\">Archive check passed.")
-            assert markup.contains("RAR signature detected in 11 bytes")
-            assert markup.contains("<option value=\"epub\" selected>")
-            assert markup.contains("<option value=\"off\" selected>")
-            assert !markup.contains("fixture.cbz")
-        } else { std.test.fail_msg("expected success HTML") }
+test "conversion pages keep choices, escape untrusted text and pick a live or reloading status" {
+    let config = inkpipe.domain.KccConfig { profile: "KoBO<\">" }
+    let page = convert_page(config, inkpipe.settings.ConverterPatch {
+        profile: .Some(.Clara), format: .Some(.Cbz), cropping: .Some(.Off), no_kepub: .Some(true),
+    }, "<script>alert(1)</script>")
+    assert page.contains("<option value=\"kobo-clara\" selected>") && page.contains("<option value=\"CBZ\" selected>")
+    assert page.contains("<option value=\"0\" selected>") && page.contains("enctype=\"multipart/form-data\"")
+    assert page.contains("&lt;script&gt;") && !page.contains("<script>alert")
+    assert page.contains("Choose a supported profile and format") && !page.contains("KoBO<")
 
-        let invalid = http.call(.Post, "/convert", headers, "${FORM_PREFIX}${ARCHIVE_HEAD}not an archive${FORM_END}")
-        assert invalid.status == 422
-        if invalid.body is .Text(markup) {
-            assert markup.contains("<dialog open")
-            assert markup.contains("<p id=\"form-error\" class=\"form-error\" role=\"alert\"")
-            assert markup.contains("aria-invalid=\"true\"")
-            assert markup.contains("<option value=\"epub\" selected>")
-            assert markup.contains("<option value=\"off\" selected>")
-            assert !markup.contains("Archive check passed")
-        } else { std.test.fail_msg("expected validation HTML") }
-    }
-}
+    let live = convert_status_page("abc", .Running, ["Queued"], "format=CBZ", true)
+    assert live.contains("sse-connect=\"/convert/events?id=abc\"") && live.contains("src=\"/htmx.min.js\"")
+    assert live.contains("<noscript><meta http-equiv=\"refresh\"")
+    let plain = convert_status_page("abc", .Queued, ["Queued"], "", false)
+    assert plain.contains("<meta http-equiv=\"refresh\" content=\"2\">") && !plain.contains("<script")
 
-test "multipart handles binary and ignores partial delimiters inside the archive" {
-    let body = std.bytes.of_str("${FORM_PREFIX}${ARCHIVE_HEAD}")
-    body.push_bytes(b"PK\x03\x04\xff\x00\r\n--proof-not-a-delimiter\r\n--proof--still-data")
-    let content_length = body.len()
-    let prefix_size = std.bytes.of_str("${FORM_PREFIX}${ARCHIVE_HEAD}").len()
-    body.push_bytes(std.bytes.of_str(FORM_END).view_of())
-    let parsed = read_submission("multipart/form-data;boundary=\"proof\"", body.view_of())
-    if parsed.outcome is .Ok(check) {
-        assert check.kind == .Zip
-        assert check.size == content_length - prefix_size
-    } else { std.test.fail_msg("expected binary ZIP preflight") }
-    let short = read_submission(FORM_TYPE, body.view_range(0, content_length))
-    assert short.outcome is .Err(.BadForm)
-}
-
-test "preflight distinguishes missing files, duplicate fields and oversized requests" {
-    let blank = std.bytes.of_str("${FORM_PREFIX}${ARCHIVE_HEAD}${FORM_END}")
-    assert read_submission(FORM_TYPE, blank.view_of()).outcome is .Err(.ArchiveRequired)
-    assert read_submission("application/json", blank.view_of()).outcome is .Err(.UnsupportedForm)
-    let duplicate = std.bytes.of_str("${FORM_PREFIX}${OUTPUT_FIELD}\r\n\r\ncbz${FORM_END}")
-    assert read_submission(FORM_TYPE, duplicate.view_of()).outcome is .Err(.BadForm)
-
-    let large = std.bytes.of_str("${FORM_PREFIX}${ARCHIVE_HEAD}")
-    for _ in 0..(ARCHIVE_LIMIT + 1) { large.push_byte(65u8) }
-    large.push_bytes(std.bytes.of_str(FORM_END).view_of())
-    let parsed = read_submission(FORM_TYPE, large.view_of())
-    assert parsed.choices.output == .Epub
-    assert parsed.choices.cropping == .Off
-    assert parsed.outcome is .Err(.ArchiveTooLarge)
-    for _ in large.len()..(BODY_LIMIT + 1) { large.push_byte(0u8) }
-    assert read_submission(FORM_TYPE, large.view_of()).outcome is .Err(.BodyTooLarge)
+    let done = convert_status_page("abc", .Done { filename: "a<b>.kepub.epub" }, [], "", true)
+    assert done.contains("/api/convert/download?id=abc") && done.contains("a&lt;b&gt;.kepub.epub")
+    assert !done.contains("http-equiv=\"refresh\"") && !done.contains("<script")
+    let failed = convert_fragment("abc", .Failed { message: "bad\nline <x>" }, ["Queued"], "format=CBZ&cropping=0")
+    assert failed.contains("bad line &lt;x&gt;") && !failed.contains("\n")
+    assert failed.contains("href=\"/convert?format=CBZ&amp;cropping=0\"")
 }
 
 test "typed request state rejects older and duplicate answers" {
-    let state: RequestState<u64, PreflightError> = RequestState {}
+    let state: RequestState<u64, str> = RequestState {}
     assert state.phase is .Idle
     let old = state.begin()
     let current = state.begin()
     state.finish(old, .Ok(1))
     assert state.phase is .Pending
-    state.finish(current, .Err(.ArchiveFormat))
-    assert state.phase is .Failed(.ArchiveFormat)
+    state.finish(current, .Err("format"))
+    assert state.phase is .Failed("format")
     state.finish(current, .Ok(2))
-    assert state.phase is .Failed(.ArchiveFormat)
+    assert state.phase is .Failed("format")
     let retry = state.begin()
-    state.finish(old, .Err(.BadForm))
+    state.finish(old, .Err("form"))
     state.finish(retry, .Ok(3))
     assert state.phase is .Succeeded(3)
 }

@@ -1,0 +1,45 @@
+namespace inkpipe.web.shell
+
+pub const BODY_LIMIT: u64 = 64 * 1024
+priv const PART_HEAD_LIMIT: u64 = 2048
+
+priv fn boundary(content_type: str) -> Option<str> {
+    let split = std.text.find_byte_in(content_type, 0, content_type.len(), 59)
+    if !content_type[0..split].trim_view().eq_ignore_ascii_case("multipart/form-data") || split == content_type.len() {
+        return .None
+    }
+    let param = content_type[split + 1..content_type.len()].trim_view()
+    if !param.starts_with("boundary=") { return .None }
+    let raw = param[9..param.len]
+    let token = if raw.len >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        raw[1..raw.len - 1]
+    } else { raw }
+    if token.len == 0 || token.len > 70 { return .None }
+    let bytes: [u8] = token
+    for byte in bytes {
+        let alphanumeric = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !alphanumeric && byte != 45 && byte != 95 { return .None }
+    }
+    .Some(token.clone())
+}
+
+/// Parsing helpers for the buffered one-file settings import.
+///
+/// A delimiter must end in CRLF or mark the end, even inside binary data.
+priv fn next_part(body: [u8], from: u64, marker: [u8]) -> u64 {
+    let cursor = from
+    while cursor < body.len {
+        let at = std.bytes.find(body, cursor, body.len, marker)
+        if at == body.len { return at }
+        let after = at + marker.len
+        if after + 2 <= body.len {
+            if body[after..after + 2] == b"\r\n" { return at }
+            if body[after..after + 2] == b"--" &&
+                (after + 2 == body.len || (after + 4 <= body.len && body[after + 2..after + 4] == b"\r\n")) {
+                return at
+            }
+        }
+        cursor = after
+    }
+    body.len
+}

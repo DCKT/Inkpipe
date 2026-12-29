@@ -13,7 +13,9 @@ priv struct StatementHandle { priv raw: u64 }
 @repr(C)
 priv struct PointerSlot { address: u64 }
 
-pub extern service Native {
+/// Shareable because a `Connection` never crosses threads and both supported libsqlite3
+/// builds are compiled thread-safe for separate connections.
+pub shareable extern service Native {
     fn open(@ptr path: [u8], mut db: PointerSlot, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
     fn close(db: DbHandle) -> i32 = "sqlite3_close_v2"
     fn busy_timeout(db: DbHandle, milliseconds: i32) -> i32 = "sqlite3_busy_timeout"

@@ -1,0 +1,128 @@
+namespace inkpipe.convert
+
+const MULTIPART_OVERHEAD: u64 = 64 * 1024
+const FILENAME_LIMIT: u64 = 200
+
+/// Operator and test configuration. Requests cannot change any of it.
+@derive(Copy)
+pub struct Limits {
+    pub upload_bytes: u64 = 1_073_741_824,
+    /// Conversions waiting behind the running one. Uploads in progress count too.
+    pub queue_capacity: u64 = 4,
+    /// Jobs kept in memory, including finished ones awaiting download.
+    pub max_jobs: u64 = 16,
+    pub job_timeout_ns: u64 = 1_800_000_000_000,
+    pub job_ttl_ns: u64 = 600_000_000_000,
+    pub keepalive_ns: u64 = 5_000_000_000,
+    /// Connection handlers. Streaming routes hold at most `uploads + event_streams + downloads`.
+    pub workers: u64 = 32,
+    pub uploads: u64 = 3,
+    pub event_streams: u64 = 12,
+    pub downloads: u64 = 6,
+    pub head_timeout_ns: u64 = 10_000_000_000,
+    /// Longest stall while reading a request body or writing a response chunk.
+    pub io_timeout_ns: u64 = 30_000_000_000,
+    pub upload_timeout_ns: u64 = 3_600_000_000_000,
+}
+
+/// A refused request, with the status and a message that is safe to show.
+pub struct Refusal {
+    status: u16,
+    message: str,
+}
+
+fn refusal(status: u16, message: str) -> Refusal { Refusal { status, message: message.clone() } }
+
+/// The uploaded name becomes a file name, a KCC title and the download name.
+fn check_filename(name: str) -> Option<Refusal> {
+    if name == "" { return .Some(refusal(400, "Choose a CBZ file to convert.")) }
+    if name.len() > FILENAME_LIMIT { return .Some(refusal(400, "The file name is too long.")) }
+    for byte in std.bytes.of_str(name).view_of() {
+        if byte < 32 || byte == 127 || byte == 47 || byte == 92 {
+            return .Some(refusal(400, "The file name contains a path or control character."))
+        }
+    }
+    if name.starts_with(".") { return .Some(refusal(400, "The file name cannot start with a dot.")) }
+    let extension = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    if extension != "cbz" { return .Some(refusal(400, "Only .cbz files are accepted")) }
+    .None
+}
+
+/// The API's optional `options` part. Other legacy keys are ignored.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Overrides {
+    profile: Option<str> = .None,
+    format: Option<inkpipe.domain.KccFormat> = .None,
+    cropping: Option<inkpipe.domain.KccMode> = .None,
+    erase_rainbow: Option<bool> = .None,
+    no_kepub: Option<bool> = .None,
+}
+
+fn api_patch(document: str) -> Result<inkpipe.settings.ConverterPatch, Refusal> {
+    if document == "" { return .Ok(inkpipe.settings.ConverterPatch {}) }
+    let bad = refusal(400, "Invalid KCC options")
+    if !document.trim().starts_with("{") { return .Err(bad) }
+    let wanted = try { std.json.decode<Overrides>(document)? } catch {
+        std.json.Bad { .. } => return .Err(bad),
+    }
+    let patch = inkpipe.settings.ConverterPatch {
+        erase_rainbow: wanted.erase_rainbow,
+        no_kepub: wanted.no_kepub,
+    }
+    if wanted.profile is .Some(saved) {
+        patch.profile = inkpipe.kcc.parse_profile(saved)
+        if patch.profile is .None { return .Err(refusal(400, "Unsupported device profile.")) }
+    }
+    if wanted.format is .Some(format) {
+        patch.format = inkpipe.kcc.parse_format(inkpipe.settings.format_name(format))
+        if patch.format is .None { return .Err(refusal(400, "Unsupported output format.")) }
+    }
+    if wanted.cropping is .Some(cropping) {
+        patch.cropping = inkpipe.kcc.parse_cropping(inkpipe.settings.cropping_name(cropping))
+    }
+    .Ok(patch)
+}
+
+/// Saved settings with the request's choices on top. Nothing is persisted.
+fn resolve_options(current: inkpipe.domain.KccConfig, patch: inkpipe.settings.ConverterPatch)
+    -> Result<inkpipe.kcc.Options, Refusal> {
+    let saved = current.clone()
+    inkpipe.settings.apply_converter(mut saved, patch)
+    if inkpipe.settings.converter_options(saved) is .Some(options) { return .Ok(options) }
+    let report = inkpipe.settings.compatibility(saved)
+    let problem = if report.unsupported_profile is .Some(profile) {
+        "device profile \"${profile}\""
+    } else if report.unsupported_format is .Some(format) {
+        "output format ${format}"
+    } else {
+        "conversion options"
+    }
+    .Err(refusal(400, "Unsupported ${problem}. Choose a supported value before converting."))
+}
+
+fn percent_encode(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for byte in std.bytes.of_str(value).view_of() {
+        if (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+            || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+            out.push_byte(byte)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(digits[(byte / 16).to_u64()])
+            out.push_byte(digits[(byte % 16).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// ASCII fallback plus the exact UTF-8 name. Neither can end the header line.
+fn content_disposition(filename: str) -> str {
+    let plain = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(filename).view_of() {
+        if byte < 32 || byte >= 127 || byte == 34 || byte == 92 { plain.push_byte(95u8) }
+        else { plain.push_byte(byte) }
+    }
+    "attachment; filename=\"${plain.to_str() ?? "book"}\"; filename*=UTF-8''${percent_encode(filename)}"
+}

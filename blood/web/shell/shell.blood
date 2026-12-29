@@ -15,26 +15,21 @@ priv fn accepts_html(accept: str) -> bool {
     false
 }
 
-priv fn page_response(status: u16, move body: str) -> http.Response {
+priv const PAGE_CSP: str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+priv fn page_response(status: u16, move body: str, policy: str = PAGE_CSP) -> http.Response {
     http.Response.text(status, move body)
         .with_content_type("text/html; charset=utf-8")
         .with_header("Cache-Control", "no-store")
         .with_header("Vary", "Accept")
-        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy", policy)
         .with_header("X-Content-Type-Options", "nosniff")
 }
 
-priv fn convert(request: http.Request) -> http.Response {
-    let state: RequestState<ArchiveCheck, PreflightError> = RequestState {}
-    if request.method() is .Post {
-        let ticket = state.begin()
-        let content_type = request.header("content-type") ?? ""
-        let Submission { choices, outcome } = read_submission(content_type, request.body_bytes())
-        state.finish(ticket, move outcome)
-        let status: u16 = if state.phase is .Failed(reason) { error_status(reason) } else { 200 }
-        return page_response(status, conversion_form(choices, state.phase))
-    }
-    page_response(200, conversion_form(Choices {}, state.phase))
+/// Headers for the conversion pages. `scripted` allows the two packaged htmx files.
+pub fn convert_response(status: u16, move body: str, scripted: bool = false) -> http.Response {
+    if !scripted { return page_response(status, move body) }
+    page_response(status, move body, "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }
 
 /// Call after registered API and static asset handling. Unmatched HTML GET/HEAD
@@ -45,7 +40,6 @@ pub fn browser_response(request: http.Request) -> Option<http.Response> {
     let read = method is .Get || method is .Head
     if path == b"/api" || std.bytes.starts_with(path, b"/api/") { return .None }
     if path == b"/" && read { return .Some(page_response(200, overview())) }
-    if path == b"/convert" && (read || method is .Post) { return .Some(convert(request)) }
     if read && accepts_html(request.header("accept") ?? "") {
         return .Some(page_response(404, missing()))
     }

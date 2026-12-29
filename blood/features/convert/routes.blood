@@ -1,0 +1,456 @@
+namespace inkpipe.convert
+
+const POLL_NS: u64 = 50_000_000
+
+/// Everything a connection handler shares.
+struct Hub {
+    limits: Limits,
+    registry: std.sync.Mutex<Registry>,
+    /// Serialises buffered application requests and settings reads, as one reactor did.
+    gate: std.sync.Mutex<u64>,
+    queue: inkpipe.kcc.Queue,
+    converter: str,
+    input_root: str,
+    /// Empty when this process owns the conversion storage.
+    unavailable: str,
+    live: bool,
+    uploads: std.sync.Atomic<u64>,
+    streams: std.sync.Atomic<u64>,
+    downloads: std.sync.Atomic<u64>,
+}
+
+@derive(std.Json)
+struct Created { id: str }
+
+@derive(std.Json)
+struct Message { message: str }
+
+@derive(std.Json)
+struct LegacyError { error: str }
+
+@derive(std.Json)
+@std.Json(tag: "_tag")
+enum ConvertFailure {
+    ConvertError { message: str },
+    NotFoundError { message: str },
+}
+
+@derive(std.Json)
+struct LogEvent { route: str, status: u16, job: str, detail: str }
+
+fn log_event(route: str, status: u16, job: str = "", detail: str = "") needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(LogEvent {
+        route: route.clone(), status, job: job.clone(), detail: detail.clone(),
+    }))
+}
+
+fn take_slot(counter: std.sync.Atomic<u64>, limit: u64) -> bool {
+    if counter.fetch_add(1, .SeqCst) < limit { return true }
+    free_slot(counter)
+    false
+}
+
+fn free_slot(counter: std.sync.Atomic<u64>) {
+    let _ = counter.fetch_add(std.u64.MAX, .SeqCst)
+}
+
+fn api_failure(status: u16, message: str) -> http.Response {
+    let body: ConvertFailure = if status == 404 {
+        .NotFoundError { message: message.clone() }
+    } else {
+        .ConvertError { message: message.clone() }
+    }
+    inkpipe.settings.no_store(http.Response.json(status, body))
+}
+
+fn saved_converter(hub: Hub) -> Result<inkpipe.domain.KccConfig, Refusal> needs { inkpipe.settings.Settings } {
+    hub.gate.with { _ =>
+        try {
+            let config = inkpipe.settings.Settings.load()?
+            .Ok(config.kcc)
+        } catch {
+            error => .Err(refusal(inkpipe.settings.storage_status(error), "Could not load settings")),
+        }
+    }
+}
+
+fn form_page(hub: Hub, status: u16, chosen: inkpipe.settings.ConverterPatch, message: str) -> http.Response
+    needs { inkpipe.settings.Settings } {
+    match saved_converter(hub) {
+        .Ok(config) => inkpipe.web.shell.convert_response(status, inkpipe.web.shell.convert_page(config, chosen, message)),
+        .Err(problem) => inkpipe.web.shell.convert_response(
+            problem.status,
+            inkpipe.web.shell.convert_page(inkpipe.domain.KccConfig {}, chosen, problem.message),
+        ),
+    }
+}
+
+fn refusal_response(hub: Hub, browser: bool, chosen: inkpipe.settings.ConverterPatch, problem: Refusal)
+    -> http.Response needs { inkpipe.settings.Settings } {
+    if !browser { return api_failure(problem.status, problem.message) }
+    let status: u16 = if problem.status == 400 { 422 } else { problem.status }
+    form_page(hub, status, chosen, problem.message)
+}
+
+/// Browser forms must prove same origin. The API also serves local tools that send no `Origin`.
+fn allowed_upload(request: http.Request, browser: bool) -> bool {
+    if !inkpipe.settings.local_request(request) { return false }
+    !browser || request.header("Origin") is .Some || request.header("Sec-Fetch-Site") == .Some("same-origin")
+}
+
+fn reject_upload(
+    hub: Hub,
+    mut socket: http.Socket,
+    start: RequestStart,
+    browser: bool,
+    chosen: inkpipe.settings.ConverterPatch,
+    problem: Refusal,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings }
+    fails { std.sys.IoError } {
+    log_event(if browser { "/convert" } else { "/api/convert/start" }, problem.status, "", problem.message)
+    let response = refusal_response(hub, browser, chosen, problem)
+    send(mut socket, move response, hub.limits)?
+    linger(mut socket, start)?
+}
+
+fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings }
+    fails { std.sys.IoError } {
+    let request = request_of(start, b"")
+    let none = inkpipe.settings.ConverterPatch {}
+    if !allowed_upload(request, browser) {
+        send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits)?
+        linger(mut socket, start)?
+        return
+    }
+    let .Some(token) = multipart_boundary(request.header("content-type") ?? "") else {
+        reject_upload(hub, mut socket, start, browser, none, refusal(415, "Send the conversion form as multipart data."))?
+        return
+    }
+    if hub.unavailable != "" {
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, hub.unavailable))?
+        return
+    }
+    let converter_present = try { std.sys.Fs.exists(hub.converter)? } catch { std.sys.IoError { .. } => false }
+    if !converter_present {
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, "The converter is unavailable. Set INKPIPE_KCC_BINARY to the absolute path of the installed kcc-rust."))?
+        return
+    }
+    if !start.head.chunked && start.head.content_length > hub.limits.upload_bytes + MULTIPART_OVERHEAD {
+        reject_upload(hub, mut socket, start, browser, none, refusal(413, "The file is larger than the upload limit."))?
+        return
+    }
+    if !take_slot(hub.uploads, hub.limits.uploads) {
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, "Too many uploads are in progress. Try again shortly."))?
+        return
+    }
+    defer free_slot(hub.uploads)
+
+    let id = try { std.text.show(std.Uuid.v4()?) } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "random"),
+    }
+    let dir = "${hub.input_root}/${id}"
+    let reserved = hub.registry.with { mut registry => registry.reserve(id, dir, hub.limits) }
+    let .Some(number) = reserved else {
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, "Too many conversions are pending. Try again shortly."))?
+        return
+    }
+    let staged = stage_upload(hub, mut socket, start, token, number, dir, browser)?
+    if staged.problem is .Some(reason) {
+        log_event(if browser { "/convert" } else { "/api/convert/start" }, reason.status, id, reason.message)
+        let response = refusal_response(hub, browser, staged.chosen, reason.clone())
+        send(mut socket, move response, hub.limits)?
+        return
+    }
+    log_event(if browser { "/convert" } else { "/api/convert/start" }, if browser { 303 } else { 200 }, id)
+    let response = if browser {
+        http.Response.status(303).with_header("Location", "/convert?id=${id}")
+    } else {
+        http.Response.json(200, Created { id: id.clone() })
+    }
+    send(mut socket, inkpipe.settings.no_store(move response), hub.limits)?
+}
+
+fn discard_upload(hub: Hub, number: u64, dir: str) needs { std.sys.Fs } {
+    hub.registry.with { mut registry => registry.abandon(number) }
+    let _ = remove_quiet(dir)
+}
+
+fn query_value(request: http.Request, name: str) -> str {
+    let query = std.bytes.to_str(request.query()) ?? ""
+    let cursor = 0u64
+    while cursor < query.len() {
+        let param = try { std.url.next_param(query, mut cursor)? } catch {
+            std.NotFound {} => break,
+            std.Malformed { .. } => break,
+        }
+        let std.url.Param { key, value } = move param
+        if key == name { return value }
+    }
+    ""
+}
+
+fn job_view(phase: Phase) -> inkpipe.web.shell.JobView {
+    match phase {
+        .Uploading => .Gone,
+        .Queued => .Queued,
+        .Running => .Running,
+        .Done { filename, .. } => .Done { filename: filename.clone() },
+        .Failed { message } => .Failed { message: message.clone() },
+    }
+}
+
+fn snapshot_of(hub: Hub, id: str) -> Option<Snapshot> {
+    hub.registry.with { registry => registry.snapshot(id) }
+}
+
+/// Wait one poll interval. `false` once the client has gone.
+fn pause(mut socket: http.Socket) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let ignored = std.bytes.Bytes.new()
+    try { read_socket(mut socket, mut ignored, 256, std.sys.Clock.now() + POLL_NS)? != 0 } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true,
+        error => fail error,
+    }
+}
+
+fn message_event(mut tx: std.bytes.Bytes, event: str, message: str) {
+    http.sse_event(mut tx, event, "", std.json.encode(Message { message: message.clone() }))
+}
+
+/// The API stream: replay, then follow, and end after exactly one `done` or `error`.
+fn progress_stream(hub: Hub, mut socket: http.Socket, id: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    http.begin_event_stream(mut tx, 200, b"")
+    let sent = 0u64
+    let written = std.sys.Clock.now()
+    loop {
+        let finished = match snapshot_of(hub, id) {
+            .None => {
+                message_event(mut tx, "error", "The conversion is no longer available")
+                true
+            },
+            .Some(job) => {
+                while sent < job.messages.len() {
+                    message_event(mut tx, "progress", job.messages[sent])
+                    sent += 1
+                }
+                match job.phase {
+                    .Done { filename, .. } => { message_event(mut tx, "done", filename); true },
+                    .Failed { message } => { message_event(mut tx, "error", message); true },
+                    _ => false,
+                }
+            },
+        }
+        if !finished && std.sys.Clock.now() - written >= hub.limits.keepalive_ns { tx.push_str(": ping\n\n") }
+        if !tx.is_empty() {
+            write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + hub.limits.io_timeout_ns)?
+            tx.clear()
+            written = std.sys.Clock.now()
+        }
+        if finished || !pause(mut socket)? { return }
+    }
+}
+
+/// The page's stream: the whole status fragment on each change, then `close`.
+fn page_stream(hub: Hub, mut socket: http.Socket, id: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    http.begin_event_stream(mut tx, 200, b"")
+    let shown = ""
+    let written = std.sys.Clock.now()
+    loop {
+        let (fragment, finished) = match snapshot_of(hub, id) {
+            .None => (inkpipe.web.shell.convert_fragment(id, .Gone, [], ""), true),
+            .Some(job) => (
+                inkpipe.web.shell.convert_fragment(id, job_view(job.phase), job.messages, job.retry),
+                job.phase is .Done { .. } || job.phase is .Failed { .. },
+            ),
+        }
+        if fragment != shown {
+            http.sse_event(mut tx, "status", "", fragment)
+            shown = move fragment
+        } else if std.sys.Clock.now() - written >= hub.limits.keepalive_ns {
+            tx.push_str(": ping\n\n")
+        }
+        if finished { http.sse_event(mut tx, "close", "", "end") }
+        if !tx.is_empty() {
+            write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + hub.limits.io_timeout_ns)?
+            tx.clear()
+            written = std.sys.Clock.now()
+        }
+        if finished || !pause(mut socket)? { return }
+    }
+}
+
+fn events(hub: Hub, mut socket: http.Socket, start: RequestStart, page: bool)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let request = request_of(start, b"")
+    let route = if page { "/convert/events" } else { "/api/convert/progress" }
+    if !(start.head.method is .Get) {
+        send(mut socket, http.Response.wrong_method("GET"), hub.limits)?
+        return
+    }
+    if !inkpipe.settings.local_request(request) {
+        send(mut socket, http.Response.status(403), hub.limits)?
+        return
+    }
+    let id = query_value(request, "id")
+    // The page stream answers an unknown ID itself: EventSource would retry a 404 forever.
+    if !page && snapshot_of(hub, id) is .None {
+        log_event(route, 404)
+        send(mut socket, inkpipe.settings.no_store(http.Response.json(404, LegacyError { error: "Job not found" })), hub.limits)?
+        return
+    }
+    if !take_slot(hub.streams, hub.limits.event_streams) {
+        log_event(route, 503)
+        send(mut socket, http.Response.status(503).with_header("Retry-After", "2"), hub.limits)?
+        return
+    }
+    defer free_slot(hub.streams)
+    log_event(route, 200)
+    if page { page_stream(hub, mut socket, id)? } else { progress_stream(hub, mut socket, id)? }
+}
+
+fn send_file(hub: Hub, mut socket: http.Socket, book: Book)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(book.path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let length = std.sys.Fs.size(file)?
+    let tx = std.bytes.Bytes.new()
+    tx.push_str("HTTP/1.1 200 OK\r\nContent-Type: ${book.mime}\r\nContent-Disposition: ${content_disposition(book.filename)}\r\n")
+    tx.push_str("Content-Length: ${length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")
+    write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + hub.limits.io_timeout_ns)?
+    let at = 0u64
+    while at < length {
+        tx.clear()
+        let count = std.sys.Fs.read_at(file, at, std.num.min<u64>(TRANSFER_BUFFER, length - at), mut tx)?
+        if count == 0 { fail std.sys.io(.UnexpectedEof, "output shortened during transfer") }
+        write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + hub.limits.io_timeout_ns)?
+        at += count
+    }
+}
+
+/// Only an accepted `GET` consumes the book. Its files go whether or not the transfer completes.
+fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let route = "/api/convert/download"
+    let request = request_of(start, b"")
+    if !(start.head.method is .Get) {
+        let mode: http.BodyMode = if start.head.method is .Head { .HeadOnly } else { .Full }
+        send(mut socket, http.Response.wrong_method("GET"), hub.limits, mode)?
+        return
+    }
+    if !inkpipe.settings.local_request(request) {
+        send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits)?
+        return
+    }
+    if !take_slot(hub.downloads, hub.limits.downloads) {
+        send(mut socket, api_failure(503, "Too many downloads are in progress. Try again shortly."), hub.limits)?
+        return
+    }
+    defer free_slot(hub.downloads)
+    let id = query_value(request, "id")
+    let claim = hub.registry.with { mut registry => registry.claim(id) }
+    match move claim {
+        .Missing => {
+            log_event(route, 404)
+            send(mut socket, api_failure(404, "Conversion not found"), hub.limits)?
+        },
+        .NotReady => {
+            log_event(route, 400)
+            send(mut socket, api_failure(400, "Conversion not yet complete"), hub.limits)?
+        },
+        .Taken(book) => {
+            defer { let _ = remove_quiet(book.directory) }
+            log_event(route, 200, id)
+            send_file(hub, mut socket, book)?
+        },
+    }
+}
+
+fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings }
+    fails { std.sys.IoError } {
+    let method = start.head.method
+    if method is .Post {
+        upload(hub, mut socket, start, true)?
+        return
+    }
+    let mode: http.BodyMode = if method is .Head { .HeadOnly } else { .Full }
+    let request = request_of(start, b"")
+    if !(method is .Get || method is .Head) {
+        send(mut socket, http.Response.wrong_method("GET, HEAD, POST"), hub.limits)?
+        return
+    }
+    if !inkpipe.settings.local_request(request) {
+        send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits, mode)?
+        return
+    }
+    let id = query_value(request, "id")
+    let response = if id == "" {
+        let chosen = match choice_patch(request.query()) {
+            .Ok(patch) => patch,
+            .Err(_) => inkpipe.settings.ConverterPatch {},
+        }
+        form_page(hub, 200, chosen, "")
+    } else {
+        match snapshot_of(hub, id) {
+            .None => inkpipe.web.shell.convert_response(404, inkpipe.web.shell.convert_status_page(id, .Gone, [], "", false)),
+            .Some(job) => inkpipe.web.shell.convert_response(
+                200,
+                inkpipe.web.shell.convert_status_page(id, job_view(job.phase), job.messages, job.retry, hub.live),
+                hub.live && (job.phase is .Queued || job.phase is .Running),
+            ),
+        }
+    }
+    log_event("/convert", response.status)
+    send(mut socket, move response, hub.limits, mode)?
+}
+
+/// Every other request: bounded buffered body, then the application's routes.
+fn application(hub: Hub, mut socket: http.Socket, start: RequestStart, router: http.Router)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.sys.IoError } {
+    let body = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + hub.limits.io_timeout_ns
+    let status = receive_body(mut socket, start, BODY_BUFFER_LIMIT, hub.limits.head_timeout_ns, until, { chunk =>
+        body.push_bytes(chunk)
+    })?
+    if status != 200 {
+        send(mut socket, http.Response.status(status), hub.limits)?
+        linger(mut socket, start)?
+        return
+    }
+    let request = request_of(start, body.view_of())
+    let response = hub.gate.with { _ => http.dispatch(router, mut request) }
+    let mode: http.BodyMode = if start.head.method is .Head { .HeadOnly } else { .Full }
+    send(mut socket, move response, hub.limits, mode)?
+}
+
+fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings }
+    fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(move peer)?
+    defer socket.close()
+    let start = match move read_head(mut socket, std.sys.Clock.now() + hub.limits.head_timeout_ns)? {
+        .Ok(value) => move value,
+        .Err(status) => {
+            send(mut socket, http.Response.status(status), hub.limits)?
+            return
+        },
+    }
+    let path = std.bytes.to_str(http.path_bytes(start.rx.view_of(), start.head)) ?? ""
+    match path {
+        "/api/convert/start" => if start.head.method is .Post {
+            upload(hub, mut socket, start, false)?
+        } else {
+            send(mut socket, http.Response.wrong_method("POST"), hub.limits)?
+        },
+        "/api/convert/progress" => events(hub, mut socket, start, false)?,
+        "/convert/events" => events(hub, mut socket, start, true)?,
+        "/api/convert/download" => download(hub, mut socket, start)?,
+        "/convert" => convert_browser(hub, mut socket, start)?,
+        _ => application(hub, mut socket, start, router)?,
+    }
+}
