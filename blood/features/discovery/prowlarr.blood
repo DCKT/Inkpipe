@@ -1,6 +1,7 @@
 namespace inkpipe.discovery
 
 /// The legacy timeout and the most a reply may hold.
+@derive(Copy)
 pub struct ProviderLimits {
     pub timeout_ms: u64 = 30_000,
     pub max_body: u64 = 16_777_216,
@@ -115,16 +116,16 @@ priv fn member(keys: [str], values: [std.json.Value], key: str) -> Option<std.js
 
 priv fn text_of(value: Option<std.json.Value>) -> str {
     match value {
-        .Some(.Str { value }) => value.clone(),
-        .Some(.Number { value }) => value.text.clone(),
-        .Some(.Bool { value }) => "${value}",
+        .Some(.Str { value: found }) => found.clone(),
+        .Some(.Number { value: found }) => found.text.clone(),
+        .Some(.Bool { value: found }) => "${found}",
         _ => "",
     }
 }
 
 priv fn link_of(value: Option<std.json.Value>) -> Option<str> {
     match value {
-        .Some(.Str { value }) => .Some(value.clone()),
+        .Some(.Str { value: found }) => .Some(found.clone()),
         _ => .None,
     }
 }

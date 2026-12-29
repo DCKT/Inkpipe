@@ -16,7 +16,7 @@ priv fn answer_once(listener: std.os.Fd, reply: str) -> str needs { std.sys.Net,
     defer socket.close()
     let head = sent_head(mut socket)?
     // A client that stops reading at its limit is expected here.
-    try { write_socket(mut socket, reply, std.sys.Clock.now() + 2_000_000_000)? } catch { std.sys.IoError { .. } => () }
+    try { write_socket(mut socket, reply, std.sys.Clock.now() + 2_000_000_000)? } catch { std.sys.IoError { .. } => { let _ = dbg("client closed early") } }
     head
 }
 
@@ -27,10 +27,12 @@ priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 }
 
 priv fn replied(url: str, name: str, value: str) -> Option<HttpReply>
-    needs { std.sys.Process, std.sys.Clock } {
+    needs { std.sys.Process, std.sys.Clock, std.test.Asserts } {
     let headers = Vec<HttpHeader>.new()
     headers.push(HttpHeader { name: name.clone(), value: value.clone() })
-    try { .Some(http_send(HttpRequest { url: url.clone(), headers: move headers })?) } catch { _ => .None }
+    try { .Some(http_send(HttpRequest { url: url.clone(), headers: move headers })?) } catch {
+        error => { std.test.fail_msg("request failed: ${error}"); .None }
+    }
 }
 
 priv fn failure(url: str, options: HttpOptions = HttpOptions {}) -> Option<HttpError>
@@ -50,7 +52,7 @@ test "a GET sends its headers verbatim and returns status and body without follo
             let server = fork {
                 try {
                     answer_once(listener, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved")?
-                } catch { _ => "" }
+                } catch { _ => { assert false; "" } }
             }
             let reply = replied("http://127.0.0.1:${port}/a/b?x=1&y=%22", "X-Api-Key", KEY)
             let received = std.tasks.Task.join_ok(move server)
@@ -73,7 +75,7 @@ test "oversized, malformed, stalled and refused requests are told apart" {
             let started = std.sys.Clock.now()
             assert failure(url, HttpOptions { timeout_ms: 200 }) is .Some(.Timeout)
             assert std.sys.Clock.now() - started < 5_000_000_000
-            let drained = fork { try { answer_once(listener, "")? } catch { _ => "" } }
+            let drained = fork { try { answer_once(listener, "")? } catch { _ => { assert false; "" } } }
             let _ = std.tasks.Task.join_ok(move drained)
 
             // Without a declared length the limit applies while reading.
@@ -84,7 +86,7 @@ test "oversized, malformed, stalled and refused requests are told apart" {
                     let _ = answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n${long}")?
                     let _ = answer_once(listener, "not http at all\r\n\r\n")?
                     answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\nshort")?
-                } catch { _ => "" }
+                } catch { _ => { assert false; "" } }
             }
             defer std.tasks.Task.join_ok(move server)
             assert failure(url, HttpOptions { max_body: 32 }) is .Some(.BodyTooLarge)
@@ -134,7 +136,7 @@ test "a header value never reaches the arguments or environment of the child" {
                     let listed = std.sys.Process.run(ps)?.stdout.clone()
                     write_socket(mut socket, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", std.sys.Clock.now() + 2_000_000_000)?
                     "${head}\u{0}${listed}"
-                } catch { _ => "" }
+                } catch { _ => { assert false; "" } }
             }
             let reply = replied("http://127.0.0.1:${port}/", "X-Api-Key", secret)
             let seen = std.tasks.Task.join_ok(move server)

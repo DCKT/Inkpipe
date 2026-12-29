@@ -19,7 +19,7 @@ pub layer Concurrent: inkpipe.convert.Unlocked {
             return secured(http.Response.json(503, inkpipe.domain.ApiError.ProwlarrHttpError { message: BUSY }))
         }
         let listing = if path == "/latest" { inkpipe.web.shell.Listing.Latest } else { inkpipe.web.shell.Listing.Search }
-        let query = parameter(req, "q") ?? ""
+        let query = search_text(req) ?? ""
         page(503, listing, query.trim(), .Failed { message: BUSY })
     }
 }
@@ -41,7 +41,7 @@ pub layer App(limits: ProviderLimits): http.App
         // A search spends the saved key, so another site must not be able to start one.
         if !inkpipe.settings.local_request(req) { return secured(http.Response.status(403)) }
         match route {
-            API_SEARCH => api(limits, .Search { query: parameter(req, "q") ?? "" }),
+            API_SEARCH => api_search(limits, req),
             API_LATEST => api(limits, .Latest),
             PAGE_SEARCH => search_page(limits, req),
             _ => listing(limits, .Latest, "", .Latest),
@@ -53,13 +53,23 @@ priv fn secured(move response: http.Response) -> http.Response {
     inkpipe.settings.no_store(move response)
 }
 
-/// The first value of `name`. `None` when it is absent or badly encoded.
-priv fn parameter(req: http.Request, name: str) -> Option<str> {
+/// The first `q`, empty when absent, or `None` when the query string is badly encoded.
+priv fn search_text(req: http.Request) -> Option<str> {
     let query = std.bytes.to_str(req.query()) ?? return .None
-    try { .Some(std.url.query_param(query, name)?) } catch {
-        NotFound => .None,
+    try { .Some(std.url.query_param(query, "q")?) } catch {
+        NotFound => .Some(""),
         std.Malformed { .. } => .None,
     }
+}
+
+priv fn api_search(limits: ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let .Some(query) = search_text(req) else {
+        return secured(http.Response.json(
+            400, inkpipe.domain.ApiError.RequestValidationError { message: "Invalid request query" },
+        ))
+    }
+    api(limits, .Search { query: query.clone() })
 }
 
 priv fn configured(limits: ProviderLimits, lookup: Lookup)
@@ -89,10 +99,8 @@ priv fn api(limits: ProviderLimits, lookup: Lookup) -> http.Response
 
 priv fn search_page(limits: ProviderLimits, req: http.Request) -> http.Response
     needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
-    let query = std.bytes.to_str(req.query()) ?? ""
-    let text = try { std.url.query_param(query, "q")? } catch {
-        NotFound => "",
-        std.Malformed { .. } => return page(400, .Search, "", .Failed { message: "The search address is not readable." }),
+    let .Some(text) = search_text(req) else {
+        return page(400, .Search, "", .Failed { message: "The search address is not readable." })
     }
     let text = text.trim()
     if text == "" { return page(200, .Search, "", .Idle) }

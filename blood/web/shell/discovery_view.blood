@@ -46,7 +46,7 @@ pub fn listing_page(
     }
     let controls = match listing {
         .Search => search_form(query),
-        .Latest => "<p class=\"page-intro\">Recent comic releases from your indexers.</p><p class=\"toolbar\"><a class=\"button\" href=\"/latest\">Refresh</a></p>",
+        .Latest => "<p class=\"page-intro\">Recent comic releases from your indexers. They can take up to 30 seconds to answer.</p><p class=\"toolbar\"><a class=\"button\" href=\"/latest\">Refresh</a></p>",
     }
     let body = match move state {
         .Idle => "<p class=\"page-intro\">Search for a book or comic to get started.</p>",
@@ -134,7 +134,7 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
         "<td role=\"cell\" data-label=\"Select\"><input type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${html_escape(item.guid)}\" aria-label=\"Select ${title}\"></td>"
     } else { "" }
     let detail = ""
-    let categories = std.text.join(item.categories.clone(), ", ")
+    let categories = std.text.join(item.categories, ", ")
     if categories != "" { detail.push("<span class=\"hint\">${html_escape(categories)}</span>") }
     // Only magnet links are offered: web addresses from the indexer proxy can carry the API key.
     if item.magnet_url is .Some(link) && link.starts_with("magnet:") {

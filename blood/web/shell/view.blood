@@ -85,6 +85,7 @@ main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw
 .releases td { overflow-wrap: anywhere; }
 .releases .release-title { font-weight: 650; }
 .releases .hint { display: block; font-weight: 400; }
+.releases time, .releases time + .hint { white-space: nowrap; }
 @media (max-width: 55rem) {
   .releases, .releases caption, .releases tbody, .releases tr, .releases td { display: block; }
   .releases thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

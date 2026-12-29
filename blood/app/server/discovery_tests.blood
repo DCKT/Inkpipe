@@ -1,0 +1,155 @@
+namespace inkpipe.server
+
+priv fn mark(path: str) needs { std.sys.Fs } {
+    try { std.sys.write_text(path, "")? } catch { std.sys.IoError { .. } => assert false }
+}
+
+priv fn await_mark(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 15_000_000_000
+    while !std.sys.Fs.exists(path)? {
+        if std.sys.Clock.now() > until { fail std.sys.io(.TimedOut, path) }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn provider_head(mut socket: http.Socket) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let head = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 15_000_000_000
+    try {
+        while std.bytes.find(head.view_of(), 0, head.len(), b"\r\n\r\n") == head.len() {
+            if socket.read(mut head, 4096, until)? == 0 { break }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+    std.bytes.to_str(head.view_of()) ?? ""
+}
+
+priv fn provider_reply(mut socket: http.Socket, title: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let body = "[{\"title\":\"${title}\",\"guid\":\"${title}\"}]"
+    let response = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    try { socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch { _ => assert false }
+}
+
+/// Holds the first search until `<data>/release` exists and answers the second at once.
+priv fn answer_out_of_order(listener: std.os.Fd, data: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer first.close()
+        let _ = provider_head(mut first)?
+        mark("${data}/first-held")
+        let second = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer second.close()
+        let _ = provider_head(mut second)?
+        provider_reply(mut second, "Newer result")
+        await_mark("${data}/release")?
+        provider_reply(mut first, "Older result")
+    } catch { _ => assert false }
+}
+
+/// Never answers. Records when the client's connection closes.
+priv fn never_answer(listener: std.os.Fd, data: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let _ = provider_head(mut socket)?
+        mark("${data}/searching")
+        let rest = std.bytes.Bytes.new()
+        try {
+            assert socket.read(mut rest, 16, std.sys.Clock.now() + 10_000_000_000)? == 0
+        } catch { _ => assert false }
+        mark("${data}/hung-up")
+    } catch { _ => assert false }
+}
+
+priv fn page_of(port: u16, target: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try { fetch(port, target)? } catch { std.sys.IoError { .. } => { assert false; "" } }
+}
+
+priv fn raw_reply(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try { text_wire(port, request)? } catch { std.sys.IoError { .. } => { assert false; "" } }
+}
+
+priv fn point_at(port: u16, provider: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let saved = send_form(port, "/api/settings/import", "application/json",
+        std.bytes.of_str("{\"prowlarr\": {\"url\": \"http://127.0.0.1:${provider}\", \"apiKey\": \"fixture-prowlarr\"}}").view_of())?
+    assert saved.starts_with("HTTP/1.1 200 ")
+}
+
+test "a slow search delays nothing and a late answer stays in its own response" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                point_at(port, provider_port)?
+                let fake = fork { answer_out_of_order(provider, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                let older = fork { page_of(port, "/search?q=older") }
+                try { await_mark("${data}/first-held")? } catch { std.sys.IoError { .. } => assert false }
+                // Served while the older search is still waiting on its provider.
+                assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+                assert page_of(port, "/").starts_with("HTTP/1.1 200 ")
+                assert page_of(port, "/api/settings").starts_with("HTTP/1.1 200 ")
+                let newer = page_of(port, "/search?q=newer")
+                assert newer.starts_with("HTTP/1.1 200 ") && newer.contains("Newer result") && newer.contains("value=\"newer\"")
+                mark("${data}/release")
+                let late = std.tasks.Task.join_ok(move older)
+                assert late.contains("Older result") && late.contains("value=\"older\"") && !late.contains("Newer result")
+                let head = raw_reply(port, "HEAD /latest HTTP/1.1\r\nHost: rebinding.invalid\r\n\r\n")
+                assert head.starts_with("HTTP/1.1 403 ") && head.ends_with("\r\n\r\n")
+                assert page_of(port, "/api/%73earch?q=x").starts_with("HTTP/1.1 404 ")
+            }
+        }
+    }
+}
+
+test "shutdown during a search stops the server and hangs up on the provider" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-stop")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent } {
+            scope {
+                let fake = fork { never_answer(provider, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                let server = fork {
+                    run_converting_server(listener, data, "")
+                    mark("${data}/served")
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                point_at(port, provider_port)?
+                let held = fork { page_of(port, "/api/latest") }
+                defer std.tasks.Task.join_ok(move held)
+                await_mark("${data}/searching")?
+                let stopped_at = std.sys.Clock.now()
+                stop_server(data)
+                await_mark("${data}/served")?
+                await_mark("${data}/hung-up")?
+                assert std.sys.Clock.now() - stopped_at < 5_000_000_000
+            }
+        }
+    }
+}
