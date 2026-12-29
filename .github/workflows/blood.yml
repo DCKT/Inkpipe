@@ -126,7 +126,8 @@ jobs:
           scratch=$(cd "$(mktemp -d)" && pwd -P)
           start_server() {
             : > "$scratch/port"
-            PORT=0 INKPIPE_DATA_DIR="$scratch/data" ./dist/inkpipe-server > "$scratch/port" &
+            PORT=0 INKPIPE_DATA_DIR="$scratch/data" INKPIPE_KCC_BINARY="$PWD/dist/bin/kcc-rust" \
+              ./dist/inkpipe-server > "$scratch/port" &
             server=$!
             for attempt in {1..100}; do
               test -s "$scratch/port" && break
@@ -140,11 +141,18 @@ jobs:
           start_server
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
           curl --noproxy '*' -fsS --max-time 10 "$base/convert" -o "$scratch/page"
-          grep -Fq 'Inkpipe' "$scratch/page"
-          curl --noproxy '*' -fsS --max-time 10 -F output=cbz -F cropping=off \
-            -F archive=@fixtures/legacy/synthetic.cbz "$base/convert" -o "$scratch/checked"
-          grep -Fq 'ZIP signature' "$scratch/checked"
-          grep -Fq 'value="cbz" selected' "$scratch/checked"
+          grep -Fq 'Book conversion' "$scratch/page"
+          id=$(curl --noproxy '*' -fsS --max-time 30 -F file=@fixtures/legacy/synthetic.cbz \
+            "$base/api/convert/start" | jq -er .id)
+          curl --noproxy '*' -fsS --max-time 60 "$base/api/convert/progress?id=$id" -o "$scratch/events"
+          test "$(grep -c '^event: done' "$scratch/events")" = 1
+          curl --noproxy '*' -fsS --max-time 30 "$base/api/convert/download?id=$id" -o "$scratch/book"
+          unzip -tq "$scratch/book"
+          diff -u fixtures/legacy/kepub-entries.txt <(unzip -Z1 "$scratch/book")
+          status=$(curl --noproxy '*' -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+            "$base/api/convert/download?id=$id")
+          test "$status" = 404
+          test -z "$(find "$scratch/data/convert" -type f ! -name lock)"
           status=$(curl --noproxy '*' -sS --max-time 10 -H 'Accept: text/html' \
             -D "$scratch/headers" -o "$scratch/body" -w '%{http_code}' "$base/api/missing")
           test "$status" = 404

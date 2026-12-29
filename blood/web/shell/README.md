@@ -1,26 +1,16 @@
 # C3 browser shell
 
-The Blood server renders Overview at `/` and Archive check at `/convert`.
+The Blood server renders Overview at `/` and Book conversion at `/convert`.
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation and page sidebar slots, a skip
-link, an in-page status toast and a 404 view. The conversion form lives in a
-labeled non-modal dialog with a Close link back to Overview. Validation errors
-appear inside the dialog and receive autofocus.
+link, an in-page status toast and a 404 view. Errors appear inside their form.
 
-## Archive check
+## Book conversion
 
-Choose an output format and whether to crop margins, then select a CBZ of up to
-48 KiB. The server recognizes the ZIP and RAR signatures used by the Rust
-converter. A successful response reports the recognized signature and size.
-Errors and successful checks return the same form with its selected options.
-The browser requires a fresh file selection if you submit the form again.
-
-The check only examines the file extension, size and signature. It discards
-the file and choices after rendering the result. It never writes an archive,
-inspects its contents, saves preferences or starts the converter. The socket
-server rejects requests above 64 KiB before the form handler can render an
-error, so those requests receive the transport's 413. Streaming real books,
-converter progress and downloads need C5.
+[convert_view.blood](convert_view.blood) renders the upload form and status page
+that [book conversion](../../features/convert/README.md) serves. The form reuses
+`converter_controls`, preselected from saved settings or from the choices of a
+failed job. Filenames and converter errors are escaped.
 
 ## Server integration
 
@@ -31,18 +21,17 @@ responds without performing filesystem, network or process operations.
 The [native server](../../app/server/main.blood) delegates to the shell through
 `ShellBrowser` after checking registered API routes and exact static assets.
 
-The shell handles GET and HEAD for `/` and `/convert`, and POST for
-`/convert`. Other GET and HEAD requests outside `/api` receive HTML 404
-when their Accept header includes `text/html`. The caller owns transport
-framing, HEAD body suppression, API routing and assets. Use the complete
-bounded body for POST.
+The shell handles GET and HEAD for `/`. Other GET and HEAD requests outside
+`/api` receive HTML 404 when their Accept header includes `text/html`. The caller
+owns transport framing, HEAD body suppression, API routing and assets.
 
 Each native form submission owns its request state and renders an independent
 document. `RequestState` provides typed idle, pending, success and failure
 phases. It accepts a typed result only for the current pending ticket, once.
 The browser controls committed navigation, so a response from an abandoned
 navigation cannot replace the current page. No POST result is stored on the
-server. This shell ships without runtime scripts.
+server. Only the conversion status page can load scripts, and only the two pinned
+htmx files.
 
 The [B2 standalone proof](../host/README.md) retains the pinned Wasm host. Its
 controls and transport demonstration run separately from this form. Live
@@ -59,28 +48,8 @@ blood --frozen check
 blood --frozen lint
 ```
 
-The five tests exercise HTML routing and the API fallback, both form outcomes
-with preserved choices, binary framing, missing and oversized input, and stale
-and duplicate typed answers.
-
-Build the C1 server with `ShellBrowser` and start it on a disposable loopback
-port using `PORT=0`. Open the printed port in a fresh browser profile. Press
-Tab to exercise the skip link and select Conversion using Enter. Exercise Back,
-Forward, direct navigation to `/convert`, and a nonexistent URL. Select EPUB
-and turn cropping off. Submit a non-archive file with a `.cbz` suffix, then
-retry with [the 871-byte fixture](../../fixtures/legacy/synthetic.cbz). On
-failure, look for the focused error within the dialog. On success, look for
-the ZIP signature and byte count in the toast. Both responses retain the
-selected choices. Repeat at a narrow viewport.
-
-Verified in headless Chrome 159 on macOS with the C1 listener and C3 renderer.
-DevTools confirmed native keyboard navigation and file chooser activation,
-a multipart POST with a 422 validation error, and a 200 retry with the ZIP
-fixture. The 320, 375 and 390 CSS-pixel mobile viewports had no horizontal
-overflow. Touch submission displayed the missing-file error. A POST response
-paused in DevTools was canceled on navigating to Overview, which stayed
-visible without the obsolete error. The run did not exercise a physical
-mobile browser or screen reader.
+The C3 browser run predates book conversion. Its keyboard, history and mobile
+results cover the shared layout, not the upload or status pages.
 
 ## Settings
 

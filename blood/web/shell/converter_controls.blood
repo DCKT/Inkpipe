@@ -49,17 +49,18 @@ priv fn saved_format(format: inkpipe.domain.KccFormat) -> str {
     }
 }
 
-priv fn converter_select(id: str, label: str, saved: str, move choices: Vec<Choice>, phase: SettingsPhase, hint: str = "") -> str {
+priv fn converter_select(id: str, label: str, saved: str, move choices: Vec<Choice>, phase: SettingsPhase, hint: str = "", chosen: str = "") -> str {
     let items = ""
     for choice in choices {
-        items.push("<option value=\"${choice.value}\">${choice.label}</option>")
+        let mark = if choice.value == chosen { " selected" } else { "" }
+        items.push("<option value=\"${choice.value}\"${mark}>${choice.label}</option>")
     }
     let note = if hint == "" { "" } else { "<p id=\"${id}-hint\" class=\"hint\">${hint}</p>" }
     """
     <div>
       <label class="field" for="${id}">${label}</label>
       <select id="${id}" name="${id}"${field_attributes(phase, id, hint != "")}>
-        <option value="" selected>Keep ${html_escape(saved)}</option>
+        <option value=""${if chosen == "" { " selected" } else { "" }}>Keep ${html_escape(saved)}</option>
         ${items}
       </select>
       ${note}
@@ -68,24 +69,45 @@ priv fn converter_select(id: str, label: str, saved: str, move choices: Vec<Choi
     """
 }
 
-priv fn converter_toggle_field(id: str, label: str, enabled: bool, phase: SettingsPhase, hint: str = "") -> str {
+priv fn converter_toggle_field(id: str, label: str, enabled: bool, phase: SettingsPhase, hint: str = "", chosen: Option<bool> = .None) -> str {
     converter_select(id, label, if enabled { "On" } else { "Off" }, [
         Choice { value: "on", label: "On" },
         Choice { value: "off", label: "Off" },
-    ], phase, hint)
+    ], phase, hint, match chosen {
+        .Some(true) => "on",
+        .Some(false) => "off",
+        .None => "",
+    })
 }
 
 /// These controls render inside the caller's form. Empty selections keep saved
 /// values, including original aliases and unsupported profiles and formats.
-pub fn converter_controls(config: inkpipe.domain.KccConfig, phase: SettingsPhase) -> str {
+pub fn converter_controls(
+    config: inkpipe.domain.KccConfig,
+    phase: SettingsPhase,
+    chosen: inkpipe.settings.ConverterPatch = inkpipe.settings.ConverterPatch {},
+) -> str {
+    let chosen_profile = match chosen.profile { .Some(value) => value.id(), .None => "" }
+    let chosen_format = match chosen.format {
+        .Some(.Auto) => "Auto",
+        .Some(.Epub) => "EPUB",
+        .Some(.Cbz) => "CBZ",
+        .None => "",
+    }
+    let chosen_crop = match chosen.cropping {
+        .Some(.Off) => "0",
+        .Some(.Enabled) => "1",
+        .Some(.LegacyAggressive) => "2",
+        .None => "",
+    }
     let profiles = profile_choices()
     let current_profile = saved_profile(config.profile, profiles)
-    let profile = converter_select("profile", "Device profile", current_profile, move profiles, phase)
+    let profile = converter_select("profile", "Device profile", current_profile, move profiles, phase, "", chosen_profile)
     let format = converter_select("format", "Output format", saved_format(config.format), [
         Choice { value: "Auto", label: "Auto" },
         Choice { value: "EPUB", label: "EPUB" },
         Choice { value: "CBZ", label: "CBZ" },
-    ], phase, "Auto and EPUB use KEPUB by default. CBZ always produces CBZ.")
+    ], phase, "Auto and EPUB use KEPUB by default. CBZ always produces CBZ.", chosen_format)
     let current_crop = match config.cropping {
         .Zero => "Off",
         .One => "On (1)",
@@ -95,9 +117,9 @@ pub fn converter_controls(config: inkpipe.domain.KccConfig, phase: SettingsPhase
         Choice { value: "0", label: "Off" },
         Choice { value: "1", label: "On (1)" },
         Choice { value: "2", label: "On (2)" },
-    ], phase, "Both On modes enable cropping in Rust KCC.")
-    let erase = converter_toggle_field("erase-rainbow", "Erase rainbow artifacts", config.erase_rainbow, phase)
-    let no_kepub = converter_toggle_field("no-kepub", "Use plain EPUB", config.no_kepub, phase, "Applies to Auto and EPUB.")
+    ], phase, "Both On modes enable cropping in Rust KCC.", chosen_crop)
+    let erase = converter_toggle_field("erase-rainbow", "Erase rainbow artifacts", config.erase_rainbow, phase, "", chosen.erase_rainbow)
+    let no_kepub = converter_toggle_field("no-kepub", "Use plain EPUB", config.no_kepub, phase, "Applies to Auto and EPUB.", chosen.no_kepub)
     """
     <div class="settings-options">
       ${profile}

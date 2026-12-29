@@ -2,18 +2,23 @@
 
 Use the [legacy app](../README.md) for normal operation during the
 [migration](../docs/blood-migration.md). The Blood server listens on IPv4
-loopback. The watcher still prints its process name.
+loopback and converts one book at a time. The watcher still prints its process
+name.
 
 ## Run the development server
 
 After the build below, start the server from `blood/` with a disposable data
-directory. Open [Settings](http://127.0.0.1:3000/settings) or the
-[archive check](http://127.0.0.1:3000/convert).
+directory. Open [Settings](http://127.0.0.1:3000/settings) or
+[Book conversion](http://127.0.0.1:3000/convert).
 
 ```sh
 scratch=$(cd "$(mktemp -d)" && pwd -P)
-INKPIPE_DATA_DIR="$scratch/data" PORT=3000 ./dist/inkpipe-server
+INKPIPE_DATA_DIR="$scratch/data" PORT=3000 \
+  INKPIPE_KCC_BINARY="$PWD/dist/bin/kcc-rust" ./dist/inkpipe-server
 ```
+
+For live status updates, also set `INKPIPE_ASSET_DIR` to a directory holding the
+two htmx files described in [book conversion](features/convert/README.md#progress).
 
 Set `PORT=0` to let the OS choose a free port. The server prints the port on
 standard output. It writes JSON request logs to standard error. Use Ctrl-C to
@@ -30,13 +35,14 @@ buffers untouched.
 
 ## Platform checks
 
-| Area | What to exercise |
-| --- | --- |
-| [HTTP](platform/http/README.md) | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
-| [Browser](web/host/README.md) | Browser integration and limits of the unmodified host |
-| [SQLite](platform/db/README.md) | Prepared statements, transactions and two native processes sharing one WAL database |
-| [Storage](platform/store/) | Migration history, upgrades and compatibility with legacy databases |
-| [Rust KCC](platform/kcc/README.md) | Book conversion, process failure, cancellation and queue recovery |
+| Area                                          | What to exercise                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [HTTP](platform/http/README.md)               | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
+| [Browser](web/host/README.md)                 | Browser integration and limits of the unmodified host                                   |
+| [SQLite](platform/db/README.md)               | Prepared statements, transactions and two native processes sharing one WAL database     |
+| [Storage](platform/store/)                    | Migration history, upgrades and compatibility with legacy databases                     |
+| [Rust KCC](platform/kcc/README.md)            | Book conversion, process failure, cancellation and queue recovery                       |
+| [Book conversion](features/convert/README.md) | Streamed upload, live status, one-time download and cleanup                             |
 
 Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.
 These checks do not require a configured Inkpipe account or a running watcher.
@@ -124,14 +130,14 @@ bun run typecheck
 
 ## Module ownership
 
-| Path | Owns | Registration |
-| --- | --- | --- |
-| `workspace.blood`, `package.lock`, and `.github/workflows/blood.yml` at the repository root for CI | Workspace membership, toolchain, dependencies, and CI | Integrator adds members and updates the lockfile. |
-| `domain/` | Shared types, validation and contracts | Add pure modules under `inkpipe.domain`. Coordinate shared contract changes with the integrator. |
-| `platform/` | HTTP, SQLite, KCC and other platform boundaries | Add an explicit workspace package for each boundary as it lands. Declare host capabilities in that package. |
-| `features/` | Feature contracts, handlers, services, UI and feature tests | Add explicit feature packages as they land. Register routes and dependencies through the application entry points. |
-| `app/server/` | Native server entry point and application composition | Integrator wires services and route registration here. |
-| `web/` | Browser entry point, host and shell | B2 owns `web/host/`. The integrator wires the shell and browser route registration here. |
-| `watcher/` | Separate native watcher entry point and scheduler composition | E2 owns scheduler implementation. The integrator wires shared services here. |
-| `tests/` | Workspace-level contract and integration tests | Register test dependencies in `tests/package.blood`. Keep module-local tests beside their sources. |
-| `fixtures/legacy/` | Captured legacy compatibility evidence | A1 owns its contents. |
+| Path                                                                                               | Owns                                                          | Registration                                                                                                       |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `workspace.blood`, `package.lock`, and `.github/workflows/blood.yml` at the repository root for CI | Workspace membership, toolchain, dependencies, and CI         | Integrator adds members and updates the lockfile.                                                                  |
+| `domain/`                                                                                          | Shared types, validation and contracts                        | Add pure modules under `inkpipe.domain`. Coordinate shared contract changes with the integrator.                   |
+| `platform/`                                                                                        | HTTP, SQLite, KCC and other platform boundaries               | Add an explicit workspace package for each boundary as it lands. Declare host capabilities in that package.        |
+| `features/`                                                                                        | Feature contracts, handlers, services, UI and feature tests   | Add explicit feature packages as they land. Register routes and dependencies through the application entry points. |
+| `app/server/`                                                                                      | Native server entry point and application composition         | Integrator wires services and route registration here.                                                             |
+| `web/`                                                                                             | Browser entry point, host and shell                           | B2 owns `web/host/`. The integrator wires the shell and browser route registration here.                           |
+| `watcher/`                                                                                         | Separate native watcher entry point and scheduler composition | E2 owns scheduler implementation. The integrator wires shared services here.                                       |
+| `tests/`                                                                                           | Workspace-level contract and integration tests                | Register test dependencies in `tests/package.blood`. Keep module-local tests beside their sources.                 |
+| `fixtures/legacy/`                                                                                 | Captured legacy compatibility evidence                        | A1 owns its contents.                                                                                              |

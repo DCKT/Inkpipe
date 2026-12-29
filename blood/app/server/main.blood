@@ -9,19 +9,6 @@ pub fn parse_port(raw: str) -> u16 fails { std.sys.IoError } {
     port.to_u16()
 }
 
-/// Runs the loopback HTTP listener with the caller's composed application.
-pub fn serve(port: u16) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio }
-    fails { std.sys.IoError, http.RouteConflict } {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
-    defer std.sys.Net.close_quiet(move listener)
-    let bound = std.sys.Net.local_port(listener)?
-    std.sys.Stdio.write_out("${bound}\n")?
-    http.serve_on(listener, http.ServeOptions {
-        max_conns: 64,
-        config: http.Config { max_body: 65_536, idle_ms: 15_000, read_progress_ms: 5_000 },
-    }, { _ => http.TickAction.Continue })?
-}
-
 layer ShellBrowser: Browser needs { inkpipe.settings.Settings } {
     fn respond(req: http.Request) -> Option<http.Response> {
         if req.path() == b"/settings" { return .Some(settings_browser(req)) }
@@ -29,17 +16,35 @@ layer ShellBrowser: Browser needs { inkpipe.settings.Settings } {
     }
 }
 
-pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+layer SignalStop(signals: std.sys.SignalWatcher): inkpipe.convert.Stop needs { std.sys.Signals } {
+    fn requested() -> bool {
+        try { std.sys.Signals.try_recv(signals)?.is_some() } catch { std.sys.IoError { .. } => true }
+    }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
     let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
         fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to an explicit data directory")
     }
-    provide { inkpipe.db.Native, std.Unsafe } {
+    // Operator configuration only. Saved settings and requests never name a program.
+    let converter = std.sys.Env.var("INKPIPE_KCC_BINARY") ?? ""
+    // Opened before any thread starts, so every thread leaves these signals to the watcher.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         init_settings(data)?
-        provide { LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(root, false) } {
-            serve(port)?
+        provide { LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(root.clone(), false) } {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let bound = std.sys.Net.local_port(listener)?
+            std.sys.Stdio.write_out("${bound}\n")?
+            let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
+            provide { SignalStop(signals) } {
+                inkpipe.convert.serve(listener, config)?
+            }
         }
     }
 }
