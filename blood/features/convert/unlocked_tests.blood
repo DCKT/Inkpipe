@@ -182,3 +182,13 @@ test "a claimed request that cannot be watched is refused and frees its slot" {
         }
     }
 }
+
+test "conversion storage that is not a directory is named" {
+    provide { std.sys.SystemFs } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        std.sys.write_text("${data}/convert", "")?
+        let named = try { private_dir("${data}/convert")?; "" } catch { std.sys.IoError { path, .. } => path }
+        assert named == "${data}/convert: conversion storage is not a directory"
+    }
+}
