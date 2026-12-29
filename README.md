@@ -53,8 +53,8 @@ Notes:
 
 ## Architecture
 
-The [Blood workspace](blood/README.md) builds alongside the current app. Its native and
-WebAssembly targets are build checks. Keep using the Bun commands below to run Inkpipe.
+The [Blood workspace](blood/README.md) includes experiments with HTTP, browser
+WebAssembly, SQLite and Rust KCC. Keep using the Bun commands below to run Inkpipe.
 The [migration plan](docs/blood-migration.md) covers the rebuild, Rust KCC integration and rollback.
 
 Monorepo: five packages managed by Bun workspaces.

@@ -14,10 +14,35 @@ after the new server and watcher can take over a copy of the existing data and r
 | A0         | [Workspace, build commands and ownership](../blood/README.md)                                                                   | Astra approved `881f32c347` after a clean local build, tests and lint. Hosted CI has yet to run.                 |
 | A1         | [Compatibility matrix](../blood/fixtures/legacy/compatibility.md) and [replay instructions](../blood/fixtures/legacy/README.md) | Astra approved `565825d51e` after checking 58 exchanges, all 37 typed operations and the live OpenAPI inventory. |
 
-The native targets currently print their process names. The Wasm module exports the
-shared application name. HTTP, browser bindings, SQLite and the converter runner are
-the four independent proofs in Wave 1. A successful Wasm build alone gives no evidence
-for background push or service worker support.
+### Wave 1 findings
+
+| Assignment | Evidence                                                                                                                               | Review                                                                                                        |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| B1         | [HTTP transport](../blood/platform/http/README.md) streamed a 128 MiB upload and download at 2,528 KiB peak server RSS on arm64 macOS. | Astra approved `c02185e0a9` after checking cancellation, file integrity and TLS failures.                     |
+| B2         | [Browser host](../blood/web/host/README.md) exercised keyboard input, file transfer, navigation and synthetic live events in Chrome.   | Astra approved the core transport proof at `e7f43bb0d0`. Background push is blocked.                          |
+| B3         | [SQLite](../blood/platform/db/README.md) preserved committed rows when a second process died mid-write.                                | Astra approved `0bfd18c73c` after checking locks, recovery and read-only access from Bun.                     |
+| B4         | [Rust KCC](../blood/platform/kcc/README.md) produced KEPUB, EPUB and CBZ and recovered from a failed job.                              | Astra approved `2cc4c93e3f` for the runner and ZIP checks, then `9018bc3617` for cold-start test diagnostics. |
+
+These are separate experiments. In a manual check, the HTTP proof returned the
+synthetic CBZ byte-for-byte. Passing that file to the Rust CLI produced a KEPUB
+whose eight entries matched the [legacy listing](../blood/fixtures/legacy/kepub-entries.txt)
+in order. The native entry points still print their names.
+Use Bun for normal operation. C1 can build the server and shared contracts on B1.
+C2 can exercise the migration ledger on disposable databases using B3. Hosted Linux CI
+and deployment remain unverified.
+
+- **Browser.** The Wasm controls keep their own state. Native HTML and unmodified htmx
+  handle the file and event streams separately. Before combining them in C3, prove how
+  an upload result or failure updates the same view as the user's choices. Preserve the
+  Blood-only rule. E3 stays blocked because the host cannot register a worker or
+  subscribe to push. Chrome's permission override only tested the browser's denial state.
+- **Transport.** The loopback server handles one connection at a time and sends fixed
+  events. Concurrent requests, long-lived connections and real job state still need
+  integration. Outbound HTTPS currently supports bounded GETs via system curl.
+- **Converter.** Rust KCC reads a RAR archive with a CBZ extension even with an empty
+  `PATH`. No external RAR tool is needed. The runner reports start and completion,
+  but captured stderr provides no per-page progress on success. Resolve
+  this before claiming live conversion progress in C5.
 
 ## What “Blood only” means
 
@@ -31,7 +56,7 @@ for background push or service worker support.
   some image options. Treat that trade as a release decision. Never silently change books.
 - Allow static assets, declarative build files, existing platform libraries and toolchain
   runtime assets. No handwritten JavaScript, including a replacement for `public/sw.js`.
-  [Blood's browser host](https://github.com/anomalyco/blood/blob/dev/pkg/ui/web/README.md)
+  [Blood's browser host](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/web/README.md)
   includes JavaScript. Prove the host can supply the needed browser bindings and a generated
   service worker. Embedding handwritten JS strings in Blood doesn't count. If even runtime
   JS is excluded, or the host lacks a needed binding, record the affected features and

@@ -13,7 +13,7 @@ port and generates a temporary certificate. Run from `blood/`:
 ```sh
 blood pkg fetch
 blood --frozen check
-blood --frozen test
+blood --frozen test inkpipe.platform.http
 blood --frozen lint
 blood --frozen build inkpipe.platform.http.main -o /tmp/inkpipe-http-proof
 upload_dir="$(mktemp -d)"

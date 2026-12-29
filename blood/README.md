@@ -1,18 +1,31 @@
 # Inkpipe in Blood
 
-The A0 workspace builds separate native server and watcher executables and a
-browser WebAssembly module. The native entry points print their process names.
+This workspace contains the [migration](../docs/blood-migration.md) experiments.
+Use the [legacy app](../README.md) for normal operation. The native server
+and watcher entry points still print their process names.
 The Wasm module exposes the same shared application name through
 `inkpipe_name(out, capacity)`. The return value is the required byte length. It
 writes UTF-8 bytes when the host supplies enough space and leaves shorter
-buffers untouched. The browser host and runtime integration begin in B2.
+buffers untouched.
+
+## Platform checks
+
+| Area | What to exercise |
+| --- | --- |
+| [HTTP](platform/http/README.md) | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
+| [Browser](web/host/README.md) | Browser integration and limits of the unmodified host |
+| [SQLite](platform/db/README.md) | Prepared statements, transactions and two native processes sharing one WAL database |
+| [Rust KCC](platform/kcc/README.md) | Book conversion, process failure, cancellation and queue recovery |
+
+Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.
+These checks do not require a configured Inkpipe account or a running watcher.
 
 ## Toolchain and checks
 
 Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
 pinned in [workspace.blood](workspace.blood). The Blood distribution supplies
-the standard library. The [lockfile](package.lock) records the current empty
-external dependency set. Workspace packages resolve from the checkout.
+the standard library. The [lockfile](package.lock) pins the HTTP package and
+its dependencies. Workspace packages resolve from the checkout.
 
 Install the exact compiler with the versioned upstream installer if it is
 missing. Add the installed executable directory to your PATH.
@@ -32,15 +45,27 @@ for the browser build (Clang and LLD 21.1.4).
 For local builds, install a native Clang and unpack the matching WASI SDK
 archive for your host after checking its published SHA-256. Set `WASI_SDK` to
 its extracted directory. Apple Clang can build the native targets, while the
-Wasm build needs a Clang with the wasm32 backend. Run from `blood/`:
+Wasm build needs a Clang with the wasm32 backend.
+
+Install the system SQLite development library, `/usr/bin/curl`, OpenSSL 3,
+`/usr/bin/unzip`, a C++ compiler and Rust (CI uses 1.93.0). The Rust build
+includes RAR support, so no standalone `rar` or `unrar` executable is required.
+Run the following from `blood/`. The initial fetch and
+Cargo build require network access unless the dependencies are cached.
 
 ```sh
 blood --version
+blood pkg fetch
+cargo test --manifest-path vendor/kcc/Cargo.toml --workspace --locked
+cargo build --manifest-path vendor/kcc/Cargo.toml --release --locked -p kcc-cli
+mkdir -p dist/bin
+install -m 755 "${CARGO_TARGET_DIR:-vendor/kcc/target}/release/kcc" dist/bin/kcc-rust
 blood --frozen check
-blood --frozen test
+blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
+INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
+  blood --frozen test
 blood --frozen lint
 
-mkdir -p dist
 blood --frozen build inkpipe.server.main -o dist/inkpipe-server
 blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
 test "$(./dist/inkpipe-server)" = 'Inkpipe server'

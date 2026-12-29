@@ -26,13 +26,16 @@ jobs:
       BLOOD_TOOLCHAIN_AUTO: "0"
       BLOOD_CC: /usr/bin/clang-18
       WASI_SDK_VERSION: "30"
+      RUSTUP_TOOLCHAIN: "1.93.0"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - name: Set up Blood and native Clang
+      - name: Set up Blood and native dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 openssl curl unzip rsync
           "$BLOOD_CC" --version | grep -F 'version 18.1.3'
           curl --fail --silent --show-error --location \
             "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
@@ -51,12 +54,48 @@ jobs:
           mkdir "$RUNNER_TEMP/wasi-sdk"
           tar -xzf "$RUNNER_TEMP/$sdk_archive" -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
 
+      - name: Verify the pinned KCC source and build the converter
+        run: |
+          # Tree of ../kcc at 785c992d2ac32bd581e1d2e6c72bf36b0149c95c.
+          test "$(git rev-parse HEAD:blood/vendor/kcc)" = 77b112511468d9ecb893412fa3ea38ac88a8f2f3
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --manifest-path vendor/kcc/Cargo.toml --workspace --locked
+          cargo build --manifest-path vendor/kcc/Cargo.toml --release --locked -p kcc-cli
+          mkdir -p dist/bin
+          install -m 755 vendor/kcc/target/release/kcc dist/bin/kcc-rust
+          rustc -vV
+          sha256sum dist/bin/kcc-rust
+          ldd dist/bin/kcc-rust
+          env -i PATH= "$PWD/dist/bin/kcc-rust" --json --jobs 1 -f cbz \
+            -o "$RUNNER_TEMP" "$PWD/platform/kcc/fixtures/mislabeled.cbz"
+          unzip -t "$RUNNER_TEMP/mislabeled.kobo.cbz"
+          env -i PATH= "$PWD/dist/bin/kcc-rust" --json --jobs 1 --profile KoLC \
+            -o "$RUNNER_TEMP" "$PWD/fixtures/legacy/synthetic.cbz"
+          unzip -t "$RUNNER_TEMP/synthetic.kobo.kepub.epub"
+          unzip -Z1 "$RUNNER_TEMP/synthetic.kobo.kepub.epub" | diff -u fixtures/legacy/kepub-entries.txt -
+
       - name: Check, test and lint
         run: |
           blood --version
+          blood pkg fetch
+          git diff --exit-code -- package.lock
           blood --frozen check
-          blood --frozen test
+          blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
+          INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
+            blood --frozen test
           blood --frozen lint
+          blood --frozen build inkpipe.platform.http.main -o dist/inkpipe-http-proof
+
+      - name: Verify SQLite recovery across processes
+        run: |
+          scratch=$(mktemp -d)
+          blood --frozen build inkpipe.db.probe.main -o "$scratch/probe"
+          "$scratch/probe" "$scratch/inkpipe.db"
+          sqlite3 -readonly "$scratch/inkpipe.db" \
+            'PRAGMA integrity_check; PRAGMA journal_mode; SELECT id, note FROM b3_probe ORDER BY id;' \
+            > "$scratch/rows"
+          printf '%s\n' ok wal '1|initial' '2|committed by child' '3|committed after interrupt' \
+            | diff -u - "$scratch/rows"
 
       - name: Build and verify native entry points
         run: |
@@ -73,3 +112,16 @@ jobs:
             blood --frozen build inkpipe.web --target wasm32-unknown-unknown --emit cdylib \
             -o dist/inkpipe-web.wasm
           file dist/inkpipe-web.wasm | grep -F 'WebAssembly'
+
+      - name: Compile the browser fixture using the pinned Blood preview host
+        run: |
+          source_dir="$RUNNER_TEMP/blood-source"
+          git clone --quiet --depth 1 --branch "v$BLOOD_VERSION" --filter=blob:none --sparse \
+            https://github.com/anomalyco/blood.git "$source_dir"
+          test "$(git -C "$source_dir" rev-parse HEAD)" = 427981f4d5a53da52eaa1f70b75170bd23c2de46
+          git -C "$source_dir" sparse-checkout set std pkg/{verify,abi,color,gpu,motion,ui} tools/ui-preview
+          cp web/host/conversion.blood.in "$RUNNER_TEMP/conversion.blood"
+          BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \
+          BLOOD_WASM_LD="$RUNNER_TEMP/wasi-sdk/bin/wasm-ld" \
+            bash "$source_dir/tools/ui-preview/build.sh" "$RUNNER_TEMP/conversion.blood" "$RUNNER_TEMP/preview"
+          file "$RUNNER_TEMP/preview/surface.wasm" | grep -F 'WebAssembly'
