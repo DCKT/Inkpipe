@@ -16,10 +16,11 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. Use the Bun app for normal work. The
 native watcher still prints its name.
 
-C5 is implemented on `blood/c5` and is **pending**. A review asked for changes,
-and the fixes **await re-review**. It is not merged into `blood/wave-2`, and Wave 3
-stays blocked. Next: re-review the fixes, then merge and re-run the checks on the
-integrated base.
+C5 is implemented on `blood/c5`. An independent Opus review asked for changes at
+`cdac5a92d1` and approved the fixes at `0dcfae4ecd`. **Astra has not reviewed it**,
+it is not merged into `blood/wave-2`, and Wave 3 stays blocked. Next: have Astra
+review `2f2621e045..0dcfae4ecd`, or accept the Opus review in its place, then merge
+and re-run the checks on the integrated base.
 
 Use the [Claude Code continuation prompt](agents/continue-blood.md) to pick up
 from this checkout.
@@ -32,7 +33,7 @@ from this checkout.
 | C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips.                   |
 | C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                                         |
 | C4         | [Settings](../blood/web/shell/README.md#settings) saves all eight sections and flags unsupported Rust options. Legacy imports, section edits and export survived a restart.                               | Astra approved `67fd900d53` after restoring a 60 KiB backup through both routes and checking that larger edits preserve stored data. |
-| C5         | [Book conversion](../blood/features/convert/README.md) streams a CBZ, runs the pinned Rust KCC and serves the result once. Evidence below.                                                                | Opus reviewed `cdac5a92d1`: revise. Fixes awaiting re-review.                                                                        |
+| C5         | [Book conversion](../blood/features/convert/README.md) streams a CBZ, runs the pinned Rust KCC and serves the result once. Evidence below.                                                                | Opus approved `0dcfae4ecd` after asking for changes at `cdac5a92d1`. Astra review pending.                                           |
 
 Chrome verified keyboard error focus and retry on the settings page at the
 integrated C4 merge `1c562887dc`. The layout fit widths from 320 to 1,280 CSS
@@ -66,7 +67,7 @@ Checks on the review fixes:
   [kepub-entries.txt](../blood/fixtures/legacy/kepub-entries.txt), got 404 on the
   second download and left no files. Hosted CI has not run.
 
-Browser run by the reviewer at `cdac5a92d1`, before the fixes, in headless Chrome
+Browser run by the integrator at `cdac5a92d1`, before the fixes, in headless Chrome
 159.0.8154.113 with a throwaway profile over loopback:
 
 - With the real `kcc-rust`, a keyboard submit of `synthetic.cbz` showed live
@@ -85,6 +86,23 @@ Browser run by the reviewer at `cdac5a92d1`, before the fixes, in headless Chrom
 - SIGTERM removed finished books that had not been downloaded, and no converter
   remained.
 
+The integrator repeated the run at `0dcfae4ecd` with the same results, apart from
+the live failure and the reload and leave/return cases, which were not repeated.
+With `convert/input` missing, the form showed "Could not store the upload. Check
+the server's data directory." and kept the output choice. The retry succeeded once
+the directory was back.
+
+Opus re-review at `0dcfae4ecd`, on arm64 macOS:
+
+- Eight of eight sequential uncached suite runs passed 74 of 74.
+- Undoing each of ten fixes in a scratch copy made its new test fail.
+- A completely full disk gave 507 on both upload routes, and uploads recovered
+  once space returned. A second open stream ended in `done` in 40 of 40 trials.
+- SIGTERM during a connection flood exited in 0.03 s or less. 47 held connections
+  delayed nothing, 60 delayed a request by about 1.8 s and 80 got 503.
+- The real ten-minute, thirty-minute and one-hour limits were not run at full
+  length.
+
 Other measurements at `cdac5a92d1`:
 
 - The reviewer saw server-only peak RSS of 7.0 MB across a 600 MB upload and
@@ -97,7 +115,10 @@ Other measurements at `cdac5a92d1`:
 
 Open limitations:
 
-- The fixes have not had a browser run.
+- Nothing has run on Linux or in hosted CI.
+- A download cut off by its ten-minute limit loses the book.
+- Reconnecting mid-conversion was exercised with the gated test child. The real
+  converter finishes the synthetic book too quickly to interrupt.
 - No page progress while converting, because captured KCC is silent. The events
   are queued, started and the page summary.
 - Jobs are lost on restart. A hard kill can orphan a running converter. The next
