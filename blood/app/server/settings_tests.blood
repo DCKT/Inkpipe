@@ -311,3 +311,28 @@ test "a file that cannot be made private is a refusal" {
         assert refused.contains("/data/inkpipe.db: cannot be made private")
     }
 }
+
+test "a database another program holds is reported as in use, not damaged" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let holder = inkpipe.db.Connection.open("${root}/inkpipe.db")?
+        defer inkpipe.db.Connection.close(move holder)
+        holder.transaction(.Immediate) { _tx =>
+            let line = refusal(root)
+            assert line.contains("inkpipe.db: is in use by another program. Try again, or stop that program")
+            assert !line.contains("disk")
+        }?
+    }
+}
+
+test "only a file gets file advice when permission is denied" {
+    let port = startup_line(std.sys.io(.Denied, "127.0.0.1:81"))
+    assert port.contains("127.0.0.1:81: ") && port.ends_with(". Use a PORT of 1024 or higher")
+    assert !port.contains("owns it")
+    assert startup_line(std.sys.io(.Denied, "/data/inkpipe.db")).contains("owns it")
+    let other = startup_line(std.sys.io(.Denied, "<stdout>"))
+    assert !other.contains("owns it") && !other.contains("PORT")
+}

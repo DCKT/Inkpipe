@@ -169,8 +169,8 @@ it at `d63fcd192a`: requests answer at once while recovery is blocked, a databas
 deleted at runtime stays deleted, startup makes the database files private (0600)
 or refuses to start, and lock errors are named truthfully. On a synthetic
 database, the Bun app kept working beside the Blood server after the change.
-Still open, all minor: a refused startup names neither the file nor the cause,
-and two guards lack a test.
+Opus then approved `e6e8323741` and `21b5287a7c`: a refused startup prints one line
+with the file, the cause and what to do, and the last two guards have tests.
 
 D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
 the unconfigured page links to Settings. After saving Prowlarr settings, a
