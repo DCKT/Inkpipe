@@ -22,8 +22,14 @@ Search and Latest against the saved Prowlarr. Title matching lives in
 | Cross-origin or non-loopback `Host`   | 403, except a followed link     |
 
 Pages answer with the same status, an explanation and a retry link. A request
-waits at most 30 seconds for up to 16 MiB. The four provider routes run outside
-the application lock, four at a time, and shutdown kills their curl children.
+waits at most 30 seconds for up to 16 MiB. A reply over 20,000 releases or
+2,000,000 JSON values is refused before it is parsed, because the parsed tree is
+the cost. A 16 MiB array of empty objects peaked at 55 MB on macOS arm64, and the
+worst accepted shapes tried at 316 MB for one request.
+
+The four provider routes run outside the application lock, four at a time. A
+client that leaves, or only closes its sending side, cancels its request, and
+shutdown does too. Either kills the curl child and frees the slot.
 
 A top-level link from another site to `/search` or `/latest` (loopback `Host`,
 `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) gets a 200 page with the
@@ -47,6 +53,12 @@ all" box and submit buttons once it is given a `SelectionAction`, and `selected`
 reads the submitted form. No action is registered yet, so there is nothing to
 tick. D5 adds download, and D7 Komga badges.
 
+Open for D5: the form posts only GUIDs, or `all`, and does not say which list the
+user saw. A fresh search can have other releases, so `all` could name ones never
+shown. The download address cannot go into the page to solve this, because
+`downloadUrl` carries the Prowlarr key. D5 has to identify the list on the server
+or submit the shown GUIDs.
+
 ## Differences from the legacy app
 
 - Redirects are reported as failures, not followed, so the key stays on the
@@ -57,7 +69,9 @@ tick. D5 adds download, and D7 Komga badges.
   timestamps Prowlarr sends.
 - Pages show the UTC date where the legacy list used the browser's locale. A
   timestamp without a zone is read as UTC.
-- The final sigma rule in lowercasing uses an approximation of Unicode's
-  case-ignorable set.
+- The final sigma rule in lowercasing approximates Unicode's `cased` and
+  case-ignorable sets. Next to a capital sigma, characters such as ß, ﬁ, 𝔸,
+  U+180E, U+0345 and some combining marks can give the other sigma than the
+  legacy app did.
 - The provider routes require a loopback `Host` and same origin and send no CORS
   headers, as settings do.

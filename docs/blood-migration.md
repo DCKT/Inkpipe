@@ -134,10 +134,19 @@ Open limitations:
 
 ### Wave 3 progress
 
-| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                          | Review  |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                            | pending |
-| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency and shutdown. Selection has no action until D5. Blood checks, 5 clean 102-test runs, `bun run test` (1132) and typecheck passed. | pending |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                            | Review                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                              | pending                                                       |
+| D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with D1 at `5efeba25cc` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. One test of a release named like the jobs marker fails until D1's fix is merged. | Opus reviewed `b7f30a1ff8`: revise. Fixes awaiting re-review. |
+
+D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
+the unconfigured page links to Settings. After saving Prowlarr settings, a
+keyboard search with Japanese and quotes gave a bookmarkable URL and three
+results, newest first. HTML in titles and a `javascript:` magnet were
+neutralised, and the API key was absent from the page and the log. Empty and
+HTTP 500 states were shown. `/settings` answered in 7 ms during a 6 s search,
+and the late answer to an abandoned search did not replace the newer page. There
+was no horizontal overflow at 320, 390 or 768 px.
 
 ### Wave 0 baseline
 
