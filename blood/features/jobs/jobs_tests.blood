@@ -1049,3 +1049,26 @@ test "a deleted database is not created again" {
         }
     }
 }
+
+test "a change is refused until recovery has run, even once the database is free" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let lock = open_lock(data)?
+        defer close_lock(lock)
+        run_sql(database, "INSERT INTO jobs (title, started_at) VALUES ('left running', 1)")
+        // The next attempt is an hour away, so only the shared answer is left.
+        provide { StoredJobs(database, lock, Changes.new(3_600_000_000_000)), Pages, Routes, NoSettings } {
+            let holder = inkpipe.db.Connection.open(database)?
+            defer inkpipe.db.Connection.close(move holder)
+            holder.transaction(.Immediate) { _tx => assert Jobs.claim() == .Blocked }?
+            let created = try { let _ = Jobs.create("too early")?; "" } catch { error => "${error}" }
+            assert created.contains("Busy")
+            let updated = try { let _ = Jobs.update(inkpipe.domain.JobId { value: 1 }, stage(.Done, 100.0))?; "" } catch { error => "${error}" }
+            assert updated.contains("Busy")
+            assert http.call(.Delete, "/api/jobs/active", "Host: localhost\r\n").status == 503
+            let jobs = Jobs.list()?
+            assert jobs.len() == 1 && jobs[0].stage == .Uploading
+        }
+    }
+}
