@@ -32,7 +32,13 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.s
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
-    provide { EmptyApi, ShellBrowser, Site(root, false) } {
-        serve(port)?
+    let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
+        fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to an explicit data directory")
+    }
+    provide { inkpipe.db.Native, std.Unsafe } {
+        init_settings(data)?
+        provide { LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(root, false) } {
+            serve(port)?
+        }
     }
 }

@@ -4,7 +4,8 @@ Build and run from `blood/` with the workspace toolchain.
 
 ```sh
 blood --frozen build inkpipe.server.main -o dist/inkpipe-server
-PORT=0 ./dist/inkpipe-server
+scratch=$(cd "$(mktemp -d)" && pwd -P)
+INKPIPE_DATA_DIR="$scratch" PORT=0 ./dist/inkpipe-server
 ```
 
 The server listens on IPv4 loopback. `PORT` defaults to 3000. Use `PORT=0` for a
@@ -35,11 +36,16 @@ browser layer. Known asset paths also bypass the browser. Startup compiles
 the routing table through the native HTTP reactor. C5 and D1 still need
 integration for streaming exchanges, long-lived event streams and sockets.
 
-The standalone server has an empty feature registry. The Blood tests replay
-`jobs.list`, `watches.get.invalidPath` and `probe.cors` from
-`fixtures/legacy/http.json` through a registered test API. Native startup
-disables the fixture's wildcard CORS policy. The tests also compare the
-shared `AppConfig` defaults to the captured `settings.get` body. Import
-decoding preserves supported legacy field values, including old profile
-names and engine fields. Fresh-install choices and persisted settings are
-owned by C4.
+Set `INKPIPE_DATA_DIR` to an absolute, symlink-free directory. The server creates
+the final directory if needed, creates new databases with owner-only permissions,
+and applies the C2 migrations before it starts listening. Use a disposable
+directory for development and tests. The directory can point to an existing
+Inkpipe database with the recognized migration ledger.
+
+The settings API provides `GET` and `POST /api/settings`,
+`GET /api/settings/export` and `POST /api/settings/import`. Imports and JSON updates
+replace the document with legacy defaults for omitted fields. A fresh database
+defaults to the Rust Kobo Libra Colour profile. Backups preserve the legacy
+engine, executable path and converter values. These settings never select a
+program to run. The native settings responses disable caching and require a
+loopback host and same-origin browser requests. Startup disables wildcard CORS.

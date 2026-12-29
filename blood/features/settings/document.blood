@@ -1,0 +1,40 @@
+namespace inkpipe.settings
+
+@derive(Copy, Show)
+pub enum InvalidDocument { BadShape, UrlCredentials }
+
+/// Imports use the legacy defaults for omitted fields and sections.
+pub fn decode_document(document: str) -> inkpipe.domain.AppConfig fails { InvalidDocument } {
+    let config = try { std.json.decode<inkpipe.domain.AppConfig>(document)? } catch {
+        std.json.Bad { .. } => fail InvalidDocument.BadShape,
+    }
+    if !std.f64.is_finite(config.kcc.gamma) || !std.f64.is_finite(config.kcc.cropping_power)
+        || !std.f64.is_finite(config.kcc.target_size) || !std.f64.is_finite(config.kcc.custom_width)
+        || !std.f64.is_finite(config.kcc.custom_height) { fail InvalidDocument.BadShape }
+    validate_url(config.prowlarr.url)?
+    validate_url(config.copyparty.url)?
+    validate_url(config.komga.url)?
+    validate_url(config.annas_archive.base_url)?
+    validate_url(config.general.public_url)?
+    config
+}
+
+/// Connection credentials belong in the dedicated fields.
+pub fn validate_url(url: str) fails { InvalidDocument } {
+    let first = url.trim()
+    let prefix = std.text.find_byte_in(first, 0, first.len(), ':')
+    let authority = if first.starts_with("//") {
+        first[2..first.len()]
+    } else if prefix < first.len() && first[prefix + 1..first.len()].starts_with("//") {
+        first[prefix + 3..first.len()]
+    } else {
+        return
+    }
+    for i in 0u64..authority.len() {
+        match std.text.byte(authority, i) {
+            '/' | '?' | '#' => return,
+            '@' => fail InvalidDocument.UrlCredentials,
+            _ => (),
+        }
+    }
+}

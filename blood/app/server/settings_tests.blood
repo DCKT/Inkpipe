@@ -1,0 +1,149 @@
+namespace inkpipe.server
+
+priv const JSON_HEADER: str = "Content-Type: application/json"
+priv const SAMPLE: str = "{
+    \"prowlarr\": {\"url\": \"https://prowlarr.invalid\", \"apiKey\": \"prowlarr-fixture\"},
+    \"alldebrid\": {\"apiKey\": \"alldebrid-fixture\"},
+    \"kcc\": {\"profile\": \"KoBO\", \"format\": \"PDF\", \"gamma\": 1.1234567890123457,
+              \"mangaStyle\": true, \"rustBinaryPath\": \"/unused/fixture\"},
+    \"copyparty\": {\"url\": \"https://copyparty.invalid\", \"uploadPath\": \"/fixture\", \"password\": \"copyparty-fixture\"},
+    \"komga\": {\"url\": \"https://komga.invalid\", \"apiKey\": \"komga-fixture\", \"defaultLibraryId\": \"lib-fixture\"},
+    \"annasArchive\": {\"baseUrl\": \"https://annas.invalid\", \"apiKey\": \"annas-fixture\"},
+    \"telegram\": {\"botToken\": \"telegram-fixture\", \"chatId\": \"chat-fixture\"},
+    \"general\": {\"publicUrl\": \"https://previous.invalid\"}
+}"
+
+test "settings import, typed section edit, restart and export preserve every unrelated value" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let expected = provide { LocalSettings(root), inkpipe.settings.Api } {
+            let fresh = inkpipe.settings.Settings.load()?
+            assert fresh.kcc.profile == "kobo-libra-colour"
+            let imported = http.call(.Post, "/api/settings/import", JSON_HEADER, SAMPLE)
+            assert imported.status == 200
+            assert imported.body.as_bytes() == b"{\"success\":true}"
+            let saved = inkpipe.settings.Settings.load()?
+            assert saved.kcc.profile == "KoBO"
+            assert saved.kcc.engine is .Container
+            assert saved.kcc.rust_binary_path == "/unused/fixture"
+            let report = inkpipe.settings.compatibility(saved.kcc)
+            assert report.unsupported_profile == .Some("KoBO")
+            assert report.unsupported_format == .Some("PDF")
+            assert inkpipe.settings.converter_options(saved.kcc) is .None
+            let snapshot = std.json.encode(saved)
+            for invalid in ["null", "[]", "{\"kcc\": null}", "{\"kcc\": {\"profile\": 42}}",
+                            "{\"kcc\": {\"gamma\": 1e9999}}", "{\"kcc\": {\"format\": \"html\"}}",
+                            "{\"prowlarr\": {\"url\": \"https://secret@fixture.invalid\"}}"] {
+                let rejected = http.call(.Post, "/api/settings/import", JSON_HEADER, invalid)
+                assert rejected.status == 422
+                assert std.json.decode_bytes<inkpipe.domain.ApiError>(rejected.body.as_bytes())? is .SettingsImportError { .. }
+                assert !std.bytes.to_str(rejected.body.as_bytes())?.contains("secret")
+                assert std.json.encode(inkpipe.settings.Settings.load()?) == snapshot
+            }
+            inkpipe.settings.Settings.edit(.General(inkpipe.domain.GeneralConfig { public_url: "https://new.invalid" }), false)?
+            saved.general.public_url = "https://new.invalid"
+            assert std.json.encode(inkpipe.settings.Settings.load()?) == std.json.encode(saved)
+            inkpipe.settings.Settings.edit(.Kcc(inkpipe.settings.ConverterPatch {
+                profile: .Some(.Clara),
+                format: .Some(.Cbz),
+                cropping: .Some(.Off),
+                erase_rainbow: .Some(false),
+            }), false)?
+            saved.kcc.profile = "kobo-clara"
+            saved.kcc.format = .Cbz
+            saved.kcc.cropping = .Zero
+            saved.kcc.erase_rainbow = false
+            std.json.encode(saved)
+        }
+
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api } {
+            let response = http.call(.Get, "/api/settings/export")
+            assert response.status == 200
+            assert (response.header("Content-Disposition") ?? "").starts_with("attachment; filename=\"inkpipe-settings-")
+            assert response.header("Cache-Control") == .Some("no-store")
+            assert response.header("Access-Control-Allow-Origin") is .None
+            assert std.bytes.to_str(response.body.as_bytes())? == expected
+            let saved = inkpipe.settings.Settings.load()?
+            let .Some(options) = inkpipe.settings.converter_options(saved.kcc) else { assert false; return }
+            assert options.output_format() is .Cbz
+            assert saved.kcc.gamma == 1.1234567890123457
+        }
+    }
+}
+
+test "settings update keeps legacy replacement defaults and rejects cross-origin requests" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api } {
+            assert http.call(.Post, "/api/settings", JSON_HEADER, SAMPLE).status == 200
+            let snapshot = std.json.encode(inkpipe.settings.Settings.load()?)
+            let headers = [
+                "Content-Type: application/json\r\nOrigin: https://another.invalid",
+                "Content-Type: application/json\r\nOrigin: null",
+                "Content-Type: application/json\r\nSec-Fetch-Site: cross-site",
+                "Content-Type: application/json\r\nOrigin: http://localhost:3001\r\nHost: localhost:3000",
+                "Content-Type: application/json\r\nHost: rebinding.invalid",
+            ]
+            for header in headers {
+                assert http.call(.Post, "/api/settings", header, "{}").status == 403
+            }
+            assert http.call(.Post, "/api/settings", "Content-Type: text/plain", "{}").status == 415
+            assert http.call(.Post, "/api/settings", JSON_HEADER, "{\"kcc\": {\"format\":false}}").status == 400
+            assert http.call(.Get, "/api/settings/export", "Host: rebinding.invalid").status == 403
+            assert std.json.encode(inkpipe.settings.Settings.load()?) == snapshot
+            assert http.call(.Post, "/api/settings", "Content-Type: application/json; charset=utf-8\r\nOrigin: http://127.0.0.1:5000\r\nHost: 127.0.0.1:5000",
+                "{\"general\": {\"publicUrl\": \"https://updated.invalid\"}}").status == 200
+            let loaded = inkpipe.settings.Settings.load()?
+            assert loaded.general.public_url == "https://updated.invalid"
+            assert loaded.prowlarr.api_key == ""
+            assert loaded.kcc.profile == "KoBO"
+            assert loaded.kcc.rust_binary_path == "bin/kcc-rust"
+        }
+    }
+}
+
+test "settings rejects linked directories, database files and sidecars" {
+    provide { std.sys.SystemFs, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let data = "${root}/data"
+        init_settings(data)?
+        std.sys.Fs.symlink(data, "${root}/dir-link")?
+        let directory = try { init_settings("${root}/dir-link/extra")?; false } catch { _ => true }
+        assert directory
+        assert !std.sys.Fs.exists("${data}/extra")?
+        std.sys.Fs.create_dir_mode("${root}/linked-db", 0o700)?
+        std.sys.Fs.symlink("${data}/inkpipe.db", "${root}/linked-db/inkpipe.db")?
+        let linked_db = try { init_settings("${root}/linked-db")?; false } catch { _ => true }
+        assert linked_db
+        std.sys.Fs.symlink("${root}/missing", "${data}/inkpipe.db-wal")?
+        let sidecar = try { init_settings(data)?; false } catch { _ => true }
+        assert sidecar
+    }
+}
+
+test "settings returns a retryable failure while another connection holds the write lock" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api } {
+            let holder = inkpipe.db.Connection.open("${root}/inkpipe.db")?
+            defer inkpipe.db.Connection.close(move holder)
+            holder.transaction(.Immediate) { _tx =>
+                assert http.call(.Post, "/api/settings", JSON_HEADER, SAMPLE).status == 503
+                assert http.call(.Get, "/api/settings").status == 200
+            }?
+            assert http.call(.Post, "/api/settings", JSON_HEADER, SAMPLE).status == 200
+        }
+    }
+}

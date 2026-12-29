@@ -1,0 +1,63 @@
+namespace inkpipe.settings
+
+@derive(Copy, Show)
+pub enum StorageFailure { Busy, Unavailable }
+
+pub enum SectionEdit {
+    Prowlarr(inkpipe.domain.ProwlarrConfig)
+    Alldebrid(inkpipe.domain.AlldebridConfig)
+    Kcc(ConverterPatch)
+    Copyparty(inkpipe.domain.CopypartyConfig)
+    Komga(inkpipe.domain.KomgaConfig)
+    AnnasArchive(inkpipe.domain.AnnasArchiveConfig)
+    Telegram(inkpipe.domain.TelegramConfig)
+    General(inkpipe.domain.GeneralConfig)
+}
+
+pub service Settings {
+    fn load() -> inkpipe.domain.AppConfig fails { StorageFailure };
+    fn edit(edit: SectionEdit, keep_secret: bool) fails { StorageFailure, InvalidDocument };
+    fn replace(config: inkpipe.domain.AppConfig) fails { StorageFailure };
+}
+
+pub fn validate_section(edit: SectionEdit) fails { InvalidDocument } {
+    match edit {
+        .Prowlarr(value) => validate_url(value.url)?,
+        .Copyparty(value) => validate_url(value.url)?,
+        .Komga(value) => validate_url(value.url)?,
+        .AnnasArchive(value) => validate_url(value.base_url)?,
+        .General(value) => validate_url(value.public_url)?,
+        _ => (),
+    }
+}
+
+pub fn apply_section(mut config: inkpipe.domain.AppConfig, move edit: SectionEdit, keep_secret: bool) {
+    match move edit {
+        .Prowlarr(value) => {
+            if keep_secret { value.api_key = config.prowlarr.api_key.clone() }
+            config.prowlarr = move value
+        },
+        .Alldebrid(value) => {
+            if keep_secret { value.api_key = config.alldebrid.api_key.clone() }
+            config.alldebrid = move value
+        },
+        .Kcc(patch) => apply_converter(mut config.kcc, patch),
+        .Copyparty(value) => {
+            if keep_secret { value.password = config.copyparty.password.clone() }
+            config.copyparty = move value
+        },
+        .Komga(value) => {
+            if keep_secret { value.api_key = config.komga.api_key.clone() }
+            config.komga = move value
+        },
+        .AnnasArchive(value) => {
+            if keep_secret { value.api_key = config.annas_archive.api_key.clone() }
+            config.annas_archive = move value
+        },
+        .Telegram(value) => {
+            if keep_secret { value.bot_token = config.telegram.bot_token.clone() }
+            config.telegram = move value
+        },
+        .General(value) => config.general = move value,
+    }
+}
