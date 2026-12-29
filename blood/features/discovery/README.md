@@ -9,7 +9,7 @@ Search and Latest against the saved Prowlarr. Title matching lives in
 | ---------------------- | ------------------------------------------------------------------------ |
 | `GET /api/search?q=`   | Releases, newest first. An absent `q` searches for the empty string.     |
 | `GET /api/latest`      | The same for categories 8010 and 7030.                                   |
-| `GET /`                | The search form. It asks Prowlarr nothing.                               |
+| `GET /search`          | The search form. It asks Prowlarr nothing.                               |
 | `GET /search?q=`       | Result page. The query is trimmed, and an empty one shows the form.      |
 | `GET /latest`          | Latest page. Following its Refresh link asks again.                      |
 
