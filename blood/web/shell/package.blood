@@ -3,6 +3,8 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "inkpipe.domain", caps: [] },
+        Dep { name: "inkpipe.kcc", caps: [.Clock, .Fs, .Process, .Random] },
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
 }

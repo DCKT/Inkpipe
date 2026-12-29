@@ -19,6 +19,7 @@ priv struct Choices {
 @derive(Copy, Eq)
 priv enum ArchiveKind { Zip, Rar }
 
+@derive(Copy)
 priv struct ArchiveCheck {
     size: u64,
     kind: ArchiveKind,
@@ -116,6 +117,7 @@ priv fn next_part(body: [u8], from: u64, marker: [u8]) -> u64 {
     body.len
 }
 
+@derive(Copy)
 priv struct Submission {
     choices: Choices,
     outcome: Result<ArchiveCheck, PreflightError>,

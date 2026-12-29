@@ -1,6 +1,7 @@
 namespace inkpipe.web.shell
 
-priv enum Page { Home, Convert, Missing }
+@derive(Copy)
+priv enum Page { Home, Convert, Settings, Missing }
 
 priv const STYLE: str = """
 :root {
@@ -66,8 +67,21 @@ main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw
 .hint { color: var(--muted); font-size: .9rem; margin-top: .45rem; }
 .fields { display: grid; gap: 1rem; margin-block: 1.25rem; }
 .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.settings-nav {
+  display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1.5rem 0;
+}
+.settings-nav a { min-height: 2.4rem; border: 1px solid var(--line); padding-inline: .7rem; }
+.settings-form { margin-top: 1rem; }
+.settings-options { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
+.settings-checkbox { display: inline-flex; gap: .5rem; align-items: center; min-height: 2.5rem; cursor: pointer; }
+.settings-checkbox input { width: 1.05rem; height: 1.05rem; accent-color: var(--accent); }
+.compatibility { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .55rem; margin-block: 1rem; }
+.compatibility h3 { margin: 0 0 .45rem; font-size: 1rem; }
+.compatibility ul { margin-block: .45rem 0; padding-inline-start: 1.4rem; }
+.compatibility code { overflow-wrap: anywhere; }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .field { display: block; font-weight: 650; margin-bottom: .35rem; }
-select, input[type="file"] {
+select, input[type="file"], input[type="text"], input[type="password"] {
   width: 100%; min-width: 0; min-height: 2.8rem; padding: .45rem .7rem;
   border: 1px solid #6a6975; border-radius: .5rem; color: var(--ink);
   background: var(--field); font: inherit;
@@ -77,7 +91,7 @@ input::file-selector-button {
   min-height: 2.15rem; margin-inline-end: .6rem; padding: 0 .6rem; border: 0;
   border-radius: .35rem; background: var(--line); color: var(--ink); font: inherit; cursor: pointer;
 }
-input[aria-invalid="true"] { border-color: var(--error); }
+[aria-invalid="true"] { border-color: var(--error); }
 .button {
   display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center;
   padding: .45rem .9rem; border-radius: .55rem; border: 1px solid transparent;
@@ -111,6 +125,7 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
     let name = inkpipe.domain.name()
     let home = current(page is .Home)
     let conversion = current(page is .Convert)
+    let settings = current(page is .Settings)
     let slot = sidebar_slot(page)
     """
     <!doctype html>
@@ -132,6 +147,7 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
           <nav aria-label="Main navigation">
             <a href="/"${home}>Overview</a>
             <a href="/convert"${conversion}>Conversion</a>
+            <a href="/settings"${settings}>Settings</a>
           </nav>
           ${slot}
         </aside>

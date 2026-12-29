@@ -1,0 +1,170 @@
+namespace inkpipe.web.shell
+
+priv const FORM_URLENCODED: str = "application/x-www-form-urlencoded"
+priv const FORM_MULTIPART: str = "multipart/form-data; boundary=backup"
+priv const JSON_PART: str = "--backup\r\nContent-Disposition: form-data; name=\"file\"; filename=\"legacy.json\"\r\nContent-Type: application/json\r\n\r\n"
+priv const JSON_END: str = "\r\n--backup--\r\n"
+
+priv fn saved_settings() -> inkpipe.domain.AppConfig {
+    inkpipe.domain.AppConfig {
+        prowlarr: inkpipe.domain.ProwlarrConfig { url: "http://localhost:9696", api_key: "secret-prowlarr" },
+        alldebrid: inkpipe.domain.AlldebridConfig { api_key: "secret-alldebrid" },
+        copyparty: inkpipe.domain.CopypartyConfig { upload_path: "\"<b> & café", password: "secret-copyparty" },
+        komga: inkpipe.domain.KomgaConfig { url: "http://legacy:secret-userinfo@localhost:25600", api_key: "secret-komga" },
+        annas_archive: inkpipe.domain.AnnasArchiveConfig { api_key: "secret-annas" },
+        telegram: inkpipe.domain.TelegramConfig { bot_token: "secret-telegram" },
+        kcc: inkpipe.domain.KccConfig { profile: "<KoBO>", format: .Pdf, rust_binary_path: "/private/bin/must-not-show" },
+    }
+}
+
+priv layer SettingsShell: http.App {
+    fn routes(mut _builder: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut request: http.Request) -> http.Response {
+        let config = saved_settings()
+        let phase: SettingsPhase = if request.method() is .Post {
+            let result = decode_settings_form(request, config)
+            match move result {
+                .Ok(_) => .Saved,
+                .Err(error) => .Invalid(move error),
+            }
+        } else { .Idle }
+        settings_page(config, phase)
+    }
+}
+
+test "settings shows every section, escapes legacy values and keeps saved secrets out of HTML" {
+    provide { SettingsShell } {
+        let response = http.call(.Get, "/settings")
+        assert response.status == 200
+        assert response.header("cache-control") == .Some("no-store")
+        if response.body is .Text(markup) {
+            assert markup.contains("<a href=\"/settings\" aria-current=\"page\">Settings</a>")
+            for id in ["general", "kcc", "prowlarr", "alldebrid", "copyparty", "komga", "annas-archive", "telegram"] {
+                assert markup.contains("name=\"section\" value=\"${id}\"")
+            }
+            assert markup.contains("href=\"/api/settings/export\"")
+            assert markup.contains("enctype=\"multipart/form-data\"")
+            assert markup.contains("Unsupported device profile <code>&lt;KoBO&gt;</code>")
+            assert markup.contains("Unsupported output format <code>PDF</code>")
+            assert markup.contains("value=\"&quot;&lt;b&gt; &amp; café\"")
+            assert markup.contains("Keep &lt;KoBO&gt; · unsupported")
+            assert markup.contains("Keep PDF · unsupported")
+            assert markup.contains("A value is saved.")
+            assert markup.contains("The saved address contains credentials.")
+            assert !markup.contains("secret-")
+            assert !markup.contains("must-not-show")
+            assert !markup.contains("<script")
+        } else { std.test.fail_msg("expected settings HTML") }
+    }
+}
+
+test "settings errors identify the affected field and escape error text" {
+    provide { SettingsShell } {
+        let response = http.call(.Post, "/settings", "Content-Type: ${FORM_URLENCODED}\r\n",
+            "section=prowlarr&prowlarr-url=not-a-url&prowlarr-key=secret-submitted")
+        assert response.status == 422
+        if response.body is .Text(markup) {
+            assert markup.contains("aria-invalid=\"true\" aria-describedby=\"prowlarr-url-error\"")
+            assert markup.contains("id=\"prowlarr-url-error\" class=\"form-error\" role=\"alert\"")
+            assert !markup.contains("secret-submitted")
+        } else { std.test.fail_msg("expected settings HTML") }
+    }
+    let failure = SettingsPhase.Invalid(SettingsFormError { field: SETTINGS_FILE_FIELD, message: "<invalid>" })
+    let markup = settings_view(saved_settings(), failure)
+    assert markup.contains("&lt;invalid&gt;")
+    assert !markup.contains("<invalid>")
+    let unavailable = SettingsPhase.Invalid(SettingsFormError {
+        field: "", message: "Could not load settings.", status: 503,
+    })
+    let unavailable_view = settings_view(inkpipe.domain.AppConfig {}, unavailable)
+    assert unavailable_view.contains("Could not load settings.")
+    assert !unavailable_view.contains("<form")
+}
+
+test "section forms decode Unicode, preserve masked fields, and require explicit secret removal" {
+    let current = saved_settings()
+    let action = settings_submission(FORM_URLENCODED,
+        "section=copyparty&copyparty-url=https%3A%2F%2Ffiles.test&copyparty-path=%2FCaf%C3%A9+books%26more&copyparty-password=",
+        current)?
+    if action is .Save { edit: .Copyparty(config), keep_secret } {
+        assert config.url == "https://files.test"
+        assert config.upload_path == "/Café books&more"
+        assert config.password == ""
+        assert keep_secret
+    } else { std.test.fail_msg("expected Copyparty edit") }
+
+    let cleared = settings_submission(FORM_URLENCODED,
+        "section=alldebrid&alldebrid-key=&alldebrid-key-clear=yes", current)?
+    if cleared is .Save { edit: .Alldebrid(config), keep_secret } {
+        assert config.api_key == ""
+        assert !keep_secret
+    } else { std.test.fail_msg("expected AllDebrid edit") }
+
+    let replacement = settings_submission(FORM_URLENCODED,
+        "section=telegram&telegram-chat=-123&telegram-token=a%2Bb", current)?
+    if replacement is .Save { edit: .Telegram(config), keep_secret } {
+        assert config.chat_id == "-123"
+        assert config.bot_token == "a+b"
+        assert !keep_secret
+    } else { std.test.fail_msg("expected Telegram edit") }
+
+    let conflict = try {
+        let _ = settings_submission(FORM_URLENCODED, "section=alldebrid&alldebrid-key=new&alldebrid-key-clear=yes", current)?
+        ""
+    } catch { failure => failure.field.clone() }
+    assert conflict == "alldebrid-key"
+}
+
+test "converter form edits only explicit selections and preserves unsupported saved settings" {
+    let current = saved_settings()
+    let report = settings_submission(FORM_URLENCODED, "section=kcc&profile=&format=&cropping=2&erase-rainbow=off", current)?
+    if report is .Save { edit: .Kcc(patch), .. } {
+        assert patch.profile is .None
+        assert patch.format is .None
+        assert patch.cropping is .Some(.LegacyAggressive)
+        assert patch.erase_rainbow is .Some(false)
+        assert patch.no_kepub is .None
+        let config = saved_settings().kcc
+        inkpipe.settings.apply_converter(mut config, patch)
+        assert config.profile == "<KoBO>"
+        assert config.format is .Pdf
+        assert config.cropping is .Two
+        assert config.rust_binary_path == "/private/bin/must-not-show"
+    } else { std.test.fail_msg("expected converter patch") }
+
+    let controls = "profile=kobo-libra-colour&format=CBZ&no-kepub=on"
+    if decode_converter_controls(controls) is .Ok(patch) {
+        assert patch.profile is .Some(.LibraColour)
+        assert patch.format is .Some(.Cbz)
+        assert patch.no_kepub is .Some(true)
+    } else { std.test.fail_msg("expected supported converter values") }
+
+    let invalid = "format=PDF"
+    if decode_converter_controls(invalid) is .Err(error) {
+        assert error.field == "format"
+    } else { std.test.fail_msg("expected an unsupported format error") }
+}
+
+test "settings upload accepts a single UTF-8 backup and rejects malformed forms" {
+    let current = saved_settings()
+    let json = "{\"komga\":{\"defaultLibraryId\":\"古い本\"}}"
+    let multipart = "${JSON_PART}${json}${JSON_END}"
+    let action = settings_submission(FORM_MULTIPART, multipart, current)?
+    if action is .Import(document) {
+        assert document == json
+    } else { std.test.fail_msg("expected JSON import") }
+
+    let extra = std.bytes.of_str("${JSON_PART}${json}\r\n${JSON_PART}${json}${JSON_END}")
+    let rejected = try { let _ = settings_upload(FORM_MULTIPART, extra.view_of())?; false }
+        catch { error => error.field == SETTINGS_FILE_FIELD && error.status == 400 }
+    assert rejected
+
+    let broken = std.bytes.of_str("section=general&public-url=%FF")
+    let duplicated = "section=general&public-url=&public-url=https%3A%2F%2Fexample.test"
+    let invalid_bytes = try { let _ = read_settings_fields(broken.view_of())?; false }
+        catch { error => error.status == 400 }
+    let duplicate_fields = try { let _ = read_settings_fields(duplicated)?; false }
+        catch { error => error.status == 400 }
+    assert invalid_bytes
+    assert duplicate_fields
+}
