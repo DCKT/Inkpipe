@@ -1,6 +1,22 @@
-namespace inkpipe.platform.http
+namespace inkpipe.fetch
 
 priv const KEY: str = "fixture \"key\" \\ # @not-a-file"
+
+priv fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, max: u64, until: u64) -> u64
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.read(mut into, max, until)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
+
+priv fn write_socket(mut socket: http.Socket, text: str, until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.write_all(std.bytes.of_str(text).view_of(), until)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
 
 priv fn sent_head(mut socket: http.Socket) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let head = std.bytes.Bytes.new()

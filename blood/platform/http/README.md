@@ -13,7 +13,8 @@ port and generates a temporary certificate. Run from `blood/`:
 ```sh
 blood pkg fetch
 blood --frozen check
-blood --frozen test inkpipe.platform.http
+blood --frozen test -k inkpipe.platform.http
+blood --frozen test -k inkpipe.fetch
 blood --frozen lint
 blood --frozen build inkpipe.platform.http.main -o /tmp/inkpipe-http-proof
 upload_dir="$(mktemp -d)"
@@ -54,7 +55,7 @@ cmp "$fixture" "$download"
 
 ## Outbound requests
 
-`http_send` in [client.blood](client.blood) is the bounded client features use. It
+`inkpipe.fetch.http_send` in [client/](client/client.blood) is the bounded client features use. It
 sends a GET over `http` or `https` with request headers, verifies certificates,
 follows no redirect, and limits time (60 s at most) and body (16 MiB at most).
 `HttpError` says whether the host was unresolved or refused, the request timed out
@@ -69,6 +70,10 @@ methods belong there when a feature needs them.
 
 The native `http.Client` was not used: its TLS is pre-alpha and unaudited, and
 curl gives one verified path for both schemes.
+
+The client is its own package, `inkpipe.fetch`, which needs only `Clock` and
+`Process`. Blood 0.0.25 also fails to build the proof's `main` with "unsupported
+generics" when another package depends on `inkpipe.platform.http`.
 
 ## Transport proof
 

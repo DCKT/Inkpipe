@@ -72,12 +72,12 @@ pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limi
     if url.contains("#") || std.text.count(url, "?") != 1 {
         fail ProwlarrError.Failed { message: "${what} failed: check the Prowlarr address in Settings" }
     }
-    let headers = Vec<inkpipe.platform.http.HttpHeader>.new()
-    headers.push(inkpipe.platform.http.HttpHeader { name: "X-Api-Key", value: config.api_key.trim() })
+    let headers = Vec<inkpipe.fetch.HttpHeader>.new()
+    headers.push(inkpipe.fetch.HttpHeader { name: "X-Api-Key", value: config.api_key.trim() })
     let reply = try {
-        inkpipe.platform.http.http_send(
-            inkpipe.platform.http.HttpRequest { url: move url, headers: move headers },
-            inkpipe.platform.http.HttpOptions { timeout_ms: limits.timeout_ms, max_body: limits.max_body },
+        inkpipe.fetch.http_send(
+            inkpipe.fetch.HttpRequest { url: move url, headers: move headers },
+            inkpipe.fetch.HttpOptions { timeout_ms: limits.timeout_ms, max_body: limits.max_body },
         )?
     } catch {
         error => fail ProwlarrError.Failed {

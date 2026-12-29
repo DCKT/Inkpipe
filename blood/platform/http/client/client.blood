@@ -1,4 +1,4 @@
-namespace inkpipe.platform.http
+namespace inkpipe.fetch
 
 // Outbound HTTP through the system curl. Curl reads the address and headers from stdin, so
 // credentials never appear in its arguments or environment.

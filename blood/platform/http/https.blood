@@ -26,7 +26,7 @@ pub fn https_get(url: str, options: HttpsOptions = HttpsOptions {}) -> HttpsResp
     needs { std.sys.Process, std.sys.Clock } fails { HttpsError } {
     if !url.starts_with("https://") { fail HttpsError.InvalidOptions }
     let reply = try {
-        http_send(HttpRequest { url: url.clone(), headers: Vec<HttpHeader>.new() }, HttpOptions {
+        inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest { url: url.clone(), headers: Vec<inkpipe.fetch.HttpHeader>.new() }, inkpipe.fetch.HttpOptions {
             timeout_ms: options.timeout_ms, max_body: options.max_body, ca_file: options.ca_file.clone(),
         })?
     } catch {
