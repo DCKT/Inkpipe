@@ -224,7 +224,7 @@ test "a reply with too many releases or values is refused before it is parsed" {
         assert excess(std.bytes.of_str(empty_rows(20_000)).view_of()) is .None
         assert excess(std.bytes.of_str(empty_rows(20_001)).view_of()) == .Some("it had more than 20000 releases")
         let nested = "[{\"a\":[${std.text.repeat("1,", 2_000_000)}1]}]"
-        assert excess(std.bytes.of_str(nested).view_of()) == .Some("it held more than 2000000 values")
+        assert excess(std.bytes.of_str(nested).view_of()) == .Some("it held more than 1000000 values")
         // Brackets and commas inside text are not structure, and an escaped quote does not end it.
         let quoted = "[{\"title\":\"\\\"${std.text.repeat(",{[", 1_000_000)}\\\\\"}]"
         assert excess(std.bytes.of_str(quoted).view_of()) is .None

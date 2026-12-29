@@ -23,9 +23,14 @@ Search and Latest against the saved Prowlarr. Title matching lives in
 
 Pages answer with the same status, an explanation and a retry link. A request
 waits at most 30 seconds for up to 16 MiB. A reply over 20,000 releases or
-2,000,000 JSON values is refused before it is parsed, because the parsed tree is
-the cost. A 16 MiB array of empty objects peaked at 55 MB on macOS arm64, and the
-worst accepted shapes tried at 316 MB for one request.
+1,000,000 JSON values is refused before it is parsed, because the parsed tree is
+the cost.
+
+Peak memory of the whole server, measured on macOS arm64 with synthetic replies
+and four requests at once: 120 MB for 16 MiB of empty objects, 632 MB for one
+object of 999,990 members, and 1.13 GB for a `/latest` page of 20,000 releases
+whose 16 MiB of titles are all `<`, which escaping turns into a 68 MB page. An
+idle server peaks at 6 MB. Other shapes could cost more than those tried.
 
 The four provider routes run outside the application lock, four at a time. A
 client that leaves, or only closes its sending side, cancels its request, and

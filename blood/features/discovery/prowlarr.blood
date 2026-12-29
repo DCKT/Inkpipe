@@ -23,7 +23,7 @@ pub const NOT_CONFIGURED: str = "Prowlarr is not configured"
 
 /// Parsing costs hundreds of bytes per value, so the reply is measured first.
 priv const MAX_RELEASES: u64 = 20_000
-priv const MAX_VALUES: u64 = 2_000_000
+priv const MAX_VALUES: u64 = 1_000_000
 
 /// Why a reply is too large to parse, from one pass that allocates nothing.
 pub fn excess(body: [u8]) -> Option<str> {
