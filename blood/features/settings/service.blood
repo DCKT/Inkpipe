@@ -17,7 +17,7 @@ pub enum SectionEdit {
 pub service Settings {
     fn load() -> inkpipe.domain.AppConfig fails { StorageFailure };
     fn edit(edit: SectionEdit, keep_secret: bool) fails { StorageFailure, InvalidDocument };
-    fn replace(config: inkpipe.domain.AppConfig) fails { StorageFailure };
+    fn replace(config: inkpipe.domain.AppConfig) fails { StorageFailure, InvalidDocument };
 }
 
 pub fn validate_section(edit: SectionEdit) fails { InvalidDocument } {

@@ -19,7 +19,6 @@ pub enum SettingsPhase {
 }
 
 priv const SETTINGS_FILE_FIELD: str = "settings-file"
-priv const SETTINGS_FILE_LIMIT: u64 = 60 * 1024
 priv const FORM_LIMIT: u64 = 24 * 1024
 priv const FORM_FIELDS: u64 = 12
 
@@ -60,6 +59,7 @@ priv fn url_has_credentials(value: str) -> bool {
     try { inkpipe.settings.validate_url(value)?; false } catch {
         inkpipe.settings.InvalidDocument.UrlCredentials => true,
         inkpipe.settings.InvalidDocument.BadShape => false,
+        inkpipe.settings.InvalidDocument.TooLarge => false,
     }
 }
 
@@ -226,7 +226,7 @@ priv fn settings_upload(content_type: str, body: [u8]) -> str fails { SettingsFo
     let suffix = body[content_end + marker.len()..body.len]
     if suffix != b"--" && suffix != b"--\r\n" { fail bad_upload }
     if content_end == content_start { fail file_error("Choose a settings JSON file with content.") }
-    if content_end - content_start > SETTINGS_FILE_LIMIT {
+    if content_end - content_start > inkpipe.settings.SETTINGS_FILE_LIMIT {
         fail file_error("Choose a JSON file of at most 60 KiB.", 413)
     }
     try { std.text.from_utf8_slice(body[content_start..content_end])? } catch {

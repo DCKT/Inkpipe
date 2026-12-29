@@ -65,6 +65,9 @@ priv fn write(req: http.Request, importing: bool) -> http.Response needs { Setti
         Settings.replace(config)?
         http.Response.json(200, Saved {})
     } catch {
+        InvalidDocument.TooLarge => bad_document(importing, .TooLarge),
+        InvalidDocument.UrlCredentials => bad_document(importing, .UrlCredentials),
+        InvalidDocument.BadShape => bad_document(importing, .BadShape),
         error => http.Response.json(
             storage_status(error),
             inkpipe.domain.ApiError.ConfigSaveError { message: "Could not save settings" },
@@ -80,13 +83,20 @@ pub fn document_error(error: InvalidDocument) -> str {
     match error {
         .BadShape => "Invalid settings format",
         .UrlCredentials => "Use the dedicated credential field instead of including credentials in a URL",
+        .TooLarge => "The complete settings backup must be at most 60 KiB.",
     }
+}
+
+pub fn document_status(error: InvalidDocument, importing: bool) -> u16 {
+    if error is .TooLarge { return 413 }
+    if importing { 422 } else { 400 }
 }
 
 priv fn bad_document(importing: bool, error: InvalidDocument) -> http.Response {
     let message = document_error(error)
-    if importing { return http.Response.json(422, inkpipe.domain.ApiError.SettingsImportError { message }) }
-    http.Response.json(400, inkpipe.domain.ApiError.RequestValidationError { message })
+    let status = document_status(error, importing)
+    if importing { return http.Response.json(status, inkpipe.domain.ApiError.SettingsImportError { message }) }
+    http.Response.json(status, inkpipe.domain.ApiError.RequestValidationError { message })
 }
 
 /// Protect the local server from DNS rebinding and cross-origin browser requests.

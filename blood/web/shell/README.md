@@ -94,9 +94,11 @@ a supported value before converting. Keep selections retain the saved value
 as imported, including original profile aliases. Rust KCC ignores the listed
 legacy fields, which are kept for round-trip export.
 
-Import accepts a local UTF-8 JSON backup file of up to 60 KiB. It replaces
-settings only after the backend validates the complete document. Download
-backup uses the legacy export API. The downloaded JSON includes credentials.
+Import accepts a local UTF-8 JSON backup file of up to 60 KiB. After an import
+or section edit, the complete backup must also fit within 60 KiB, including
+defaults and saved credentials. If it exceeds the limit, the page displays an
+error and keeps the previous settings. Download backup uses the legacy export
+API. The downloaded JSON includes credentials.
 
 The application handles routing and persistence for `/settings`: use
 `settings_page(config, phase)` for the HTML response and

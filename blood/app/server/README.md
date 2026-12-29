@@ -44,7 +44,10 @@ Inkpipe database with the recognized migration ledger.
 
 The settings API provides `GET` and `POST /api/settings`,
 `GET /api/settings/export` and `POST /api/settings/import`. Imports and JSON updates
-replace the document with legacy defaults for omitted fields. A fresh database
+replace the document with legacy defaults for omitted fields. Before saving a
+replacement or a section edit, the server checks the complete UTF-8 JSON export
+against the 60 KiB backup limit. A larger export returns HTTP 413 and leaves
+the stored settings intact. A fresh database
 defaults to the Rust Kobo Libra Colour profile. Backups preserve the legacy
 engine, executable path and converter values. These settings never select a
 program to run. The native settings responses disable caching and require a

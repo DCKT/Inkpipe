@@ -154,6 +154,52 @@ test "settings returns a retryable failure while another connection holds the wr
     }
 }
 
+test "settings enforce the full backup limit after defaults and section edits" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api, ShellBrowser, Site(.None, false) } {
+            let upload = "Content-Type: multipart/form-data; boundary=example\r\nOrigin: http://localhost"
+            let part = "--example\r\nContent-Disposition: form-data; name=\"file\"; filename=\"settings.json\"\r\n\r\n"
+            let form = "Content-Type: application/x-www-form-urlencoded\r\nOrigin: http://localhost"
+            let config = inkpipe.domain.AppConfig {}
+            config.kcc.docker_image = ""
+            let capacity = 60 * 1024 - std.json.encode(config).len()
+            let image = "x".repeat(capacity - 2)
+            let partial = "{\"kcc\":{\"dockerImage\":\"${image}\"}}"
+            assert http.call(.Post, "/settings", upload, "${part}${partial}\r\n--example--\r\n").status == 200
+
+            // A two-byte UTF-8 key fills the remaining space exactly.
+            let key = "section=alldebrid&alldebrid-key=%C3%A9"
+            assert http.call(.Post, "/settings", form, key).status == 200
+            let backup = std.bytes.to_str(http.call(.Get, "/api/settings/export").body.as_bytes())?
+            assert backup.len() == 60 * 1024
+            assert http.call(.Post, "/settings", upload, "${part}${backup}\r\n--example--\r\n").status == 200
+            assert http.call(.Post, "/api/settings/import", JSON_HEADER, backup).status == 200
+
+            let oversized = "{\"kcc\":{\"dockerImage\":\"${image}xxx\"}}"
+            assert oversized.len() < 60 * 1024
+            let rejected = http.call(.Post, "/settings", upload, "${part}${oversized}\r\n--example--\r\n")
+            assert rejected.status == 413
+            let html = std.bytes.to_str(rejected.body.as_bytes())?
+            assert html.contains("settings-file-error") && html.contains("60 KiB")
+            for path in ["/api/settings/import", "/api/settings"] {
+                let response = http.call(.Post, path, JSON_HEADER, oversized)
+                assert response.status == 413
+                assert std.bytes.to_str(response.body.as_bytes())?.contains("60 KiB")
+            }
+            assert std.json.encode(inkpipe.settings.Settings.load()?) == backup
+
+            let edit = http.call(.Post, "/settings", form, "${key}x")
+            assert edit.status == 413
+            assert std.bytes.to_str(edit.body.as_bytes())?.contains("complete settings backup")
+            assert std.json.encode(inkpipe.settings.Settings.load()?) == backup
+        }
+    }
+}
+
 test "native settings forms use the same persistent settings as the JSON API" {
     provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?

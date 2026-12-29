@@ -1,7 +1,14 @@
 namespace inkpipe.settings
 
+pub const SETTINGS_FILE_LIMIT: u64 = 60 * 1024
+
 @derive(Copy, Show)
-pub enum InvalidDocument { BadShape, UrlCredentials }
+pub enum InvalidDocument { BadShape, UrlCredentials, TooLarge }
+
+/// Count the UTF-8 bytes of the complete backup, including defaults and JSON escaping.
+pub fn validate_size(config: inkpipe.domain.AppConfig) fails { InvalidDocument } {
+    if std.json.encode(config).len() > SETTINGS_FILE_LIMIT { fail InvalidDocument.TooLarge }
+}
 
 /// Imports use the legacy defaults for omitted fields and sections.
 pub fn decode_document(document: str) -> inkpipe.domain.AppConfig fails { InvalidDocument } {

@@ -83,15 +83,20 @@ pub layer LocalSettings(root: str): inkpipe.settings.Settings
         inkpipe.settings.validate_section(edit)?
         try {
             with_settings_db(root) { db =>
-                let _ = inkpipe.store.update_config(mut db) { config => inkpipe.settings.apply_section(mut config, edit.clone(), keep_secret) }?
+                let _ = inkpipe.store.update_config(mut db) { config =>
+                    inkpipe.settings.apply_section(mut config, edit.clone(), keep_secret)
+                    inkpipe.settings.validate_size(config)?
+                }?
             }?
         } catch {
+            inkpipe.settings.InvalidDocument.TooLarge => fail inkpipe.settings.InvalidDocument.TooLarge,
             inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail inkpipe.settings.StorageFailure.Unavailable,
         }
     }
 
-    fn replace(config: inkpipe.domain.AppConfig) fails { inkpipe.settings.StorageFailure } {
+    fn replace(config: inkpipe.domain.AppConfig) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {
+        inkpipe.settings.validate_size(config)?
         try {
             with_settings_db(root) { db => inkpipe.store.save_config(mut db, config)? }?
         } catch {
