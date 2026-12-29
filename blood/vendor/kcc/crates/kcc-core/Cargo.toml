@@ -1,0 +1,17 @@
+[package]
+name = "kcc-core"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+image = "0.25.10"
+natord = "1.0.9"
+rayon = "1.12.0"
+realfft = "3.5.0"
+rustfft = "6.4"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.3"
+unrar = "0.5.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }

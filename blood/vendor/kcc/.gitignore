@@ -1,0 +1,6 @@
+target/
+*.cbz
+*.cbr
+*.epub
+*.part
+.DS_Store

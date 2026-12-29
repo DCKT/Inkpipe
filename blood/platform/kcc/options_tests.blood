@@ -1,0 +1,36 @@
+namespace inkpipe.kcc
+
+test "KCC validates real profile IDs and aliases without rewriting saved values" {
+    let aliases = [
+        ("KoMT", "kobo-mini-touch"), ("KoG", "kobo-glo"), ("KoGHD", "kobo-glo-hd"),
+        ("KoA", "kobo-aura"), ("KoAHD", "kobo-aura-hd"), ("KoAH2O", "kobo-aura-h2o"),
+        ("KoAO", "kobo-aura-one"), ("KoN", "kobo-nia"), ("KoC", "kobo-clara"),
+        ("KoCC", "kobo-clara-colour"), ("KoL", "kobo-libra"), ("kolc", "kobo-libra-colour"),
+        ("KoF", "kobo-sage"), ("KoS", "kobo-sage"), ("KoE", "kobo-elipsa"),
+    ]
+    for (alias, id) in aliases {
+        assert parse_profile(alias).map({ move profile => profile.id() }) == .Some(id.clone())
+        assert parse_profile(id).map({ move profile => profile.id() }) == .Some(id.clone())
+    }
+    assert parse_profile("KoBO").is_none()
+    assert parse_format("PDF").is_none()
+    assert parse_format("MOBI").is_none()
+    assert parse_format("KFX").is_none()
+    assert parse_cropping("9").is_none()
+}
+
+test "KCC makes typed arguments with one Unicode operand and respects format precedence" {
+    let input = "/in/第 1 巻; comic.cbz"
+    assert command("/bin/kcc-rust", input, "/out", Options {}, 100).args == [
+        "--json", "--jobs", "1", "--profile", "kobo-libra-colour", "--cropping", "1",
+        "--title", "第 1 巻; comic", "--output", "/out", input.clone(),
+    ]
+    assert command("/bin/kcc-rust", input, "/out", Options {
+        format: .Cbz, no_kepub: true, cropping: .Off, erase_rainbow: false,
+    }, 100).args == [
+        "--json", "--jobs", "1", "--profile", "kobo-libra-colour", "--cropping", "0",
+        "--title", "第 1 巻; comic", "--output", "/out", "--no-erase-rainbow", "--format", "cbz", input,
+    ]
+    assert Options { format: .Epub, no_kepub: true }.output_format() is .Epub
+    assert Options { format: .Epub }.output_format() is .Kepub
+}

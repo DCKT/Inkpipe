@@ -1,0 +1,5 @@
+Package {
+    name: "inkpipe.kcc"
+    caps: [.Clock, .Fs, .Process, .Random]
+    test_caps: [.Env]
+}
