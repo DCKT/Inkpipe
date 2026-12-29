@@ -48,10 +48,13 @@ pub struct Changes {
     lock_reported: std.sync.Atomic<bool>,
     /// Unreadable rows at the last look, so a change is logged once.
     skipped: std.sync.Atomic<u64>,
+    retry_ns: u64,
 }
 
-pub fn Changes.new() -> Changes {
+/// `retry_ns` is how long a failed recovery's answer stands before it is tried again.
+pub fn Changes.new(retry_ns: u64 = 1_000_000_000) -> Changes {
     Changes {
+        retry_ns,
         cleared: std.sync.Atomic.new(0u64), revision: std.sync.Atomic.new(0u64),
         owned: std.sync.Atomic.new(false), claiming: std.sync.Atomic.new(false),
         failure: std.sync.Atomic.new(0u64), retry_at: std.sync.Atomic.new(0u64),
@@ -94,8 +97,6 @@ pub service Jobs {
 const PRODUCER_BUSY_MS: i32 = 5000
 /// Everything else may run under the application lock, or retries by itself.
 const BUSY_MS: i32 = 250
-/// How long a failed recovery's answer stands before it is tried again.
-const RECOVERY_RETRY_NS: u64 = 1_000_000_000
 const NONE: u64 = 0
 const BUSY: u64 = 1
 const BROKEN: u64 = 2
@@ -250,7 +251,7 @@ fn recover(database: str, lock: i32, changes: Changes) -> Ownership needs { std.
 
 fn postpone(changes: Changes, failure: u64) -> Ownership needs { std.sys.Clock } {
     changes.failure.store(failure, .SeqCst)
-    changes.retry_at.store(std.sys.Clock.now() + RECOVERY_RETRY_NS, .SeqCst)
+    changes.retry_at.store(std.sys.Clock.now() + changes.retry_ns, .SeqCst)
     failed_as(failure)
 }
 
