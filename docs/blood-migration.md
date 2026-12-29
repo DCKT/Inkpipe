@@ -128,7 +128,8 @@ Open limitations:
   start sweeps its files.
 - The upload form has no drag-and-drop, upload progress or automatic download.
 - Live status needs the two htmx files. Without them the page reloads itself.
-- Every response closes its connection. Non-conversion routes are serialized.
+- Every response closes its connection. Other routes are serialized, except those
+  a feature answers outside the lock: the Prowlarr routes and the job sockets.
 - A local program holding 64 or more connections makes new requests get 503.
 
 ### Wave 3 progress

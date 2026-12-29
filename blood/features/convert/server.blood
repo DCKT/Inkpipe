@@ -134,7 +134,7 @@ fn run_converter(hub: Hub, handoff: std.sync.Channel<inkpipe.kcc.Worker>)
 }
 
 fn serve_pending(hub: Hub, pending: std.sync.Channel<std.os.Fd>, router: http.Router)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, http.App, inkpipe.settings.Settings, Unlocked, Live } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.App, inkpipe.settings.Settings, Unlocked, Live } {
     while true {
         let peer = try { pending.recv()? } catch { std.sync.ChannelClosed {} => break }
         // A client that leaves or stalls only ends its own connection.

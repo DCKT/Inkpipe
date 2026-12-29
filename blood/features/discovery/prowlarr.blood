@@ -88,7 +88,7 @@ pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limi
                 .Refused => "${what} failed: could not connect",
                 .UntrustedCertificate => "${what} failed: the certificate is not trusted",
                 .BodyTooLarge => "${what} failed: the reply was too large",
-                .Cancelled => "${what} failed: the server is stopping",
+                .Cancelled => "${what} failed: the request was cancelled",
                 .Transport { code } => "${what} failed: the connection failed (curl ${code})",
                 .InvalidResponse => "${what} failed: the reply was not HTTP",
                 .Unavailable => "${what} failed: curl could not be run",

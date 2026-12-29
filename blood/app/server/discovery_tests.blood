@@ -161,3 +161,130 @@ test "shutdown during a search stops the server and hangs up on the provider" {
         }
     }
 }
+
+/// A client that sends `request` and then only listens.
+priv fn dial(port: u16, request: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    try { std.sys.Net.send(fd, std.bytes.of_str(request).view_of())? } catch {
+        error => {
+            std.sys.Net.close_quiet(move fd)
+            fail error
+        },
+    }
+    fd
+}
+
+priv fn read_to_end(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(move fd)?
+        defer socket.close()
+        let rx = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 15_000_000_000
+        while socket.read(mut rx, 4096, until)? != 0 {}
+        std.bytes.to_str(rx.view_of()) ?? ""
+    } catch { _ => { assert false; "" } }
+}
+
+/// Leaves once every search is held: by closing, or by only ending its sending side and
+/// returning what it is then told.
+priv fn leaver(port: u16, data: str, half: bool) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let fd = dial(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
+        try { await_mark("${data}/all-held")? } catch { std.sys.IoError { .. } => assert false }
+        if !half {
+            std.sys.Net.close_quiet(move fd)
+            return ""
+        }
+        try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => assert false }
+        read_to_end(move fd)
+    } catch { std.sys.IoError { .. } => { assert false; "" } }
+}
+
+priv fn settle(path: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } {
+    try { await_mark(path)? } catch { std.sys.IoError { .. } => assert false }
+}
+
+/// Releases a fake provider still waiting to accept, so a failed test ends.
+priv fn poke(port: u16) needs { std.sys.Net } {
+    try { std.sys.Net.close_quiet(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))?) } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+/// Holds `count` searches, records each one hanging up, then answers one more.
+priv fn hold_then_answer(listener: std.os.Fd, data: str, count: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let held = Vec.new_linear<http.Socket>()
+        for _ in 0..count {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            let _ = provider_head(mut socket)?
+            held.push_linear(move socket)
+        }
+        mark("${data}/all-held")
+        std.Vec.drain_with(move held) { move socket =>
+            let rest = std.bytes.Bytes.new()
+            try {
+                assert socket.read(mut rest, 16, std.sys.Clock.now() + 10_000_000_000)? == 0
+            } catch { _ => assert false }
+            socket.close()
+        }
+        mark("${data}/all-gone")
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let _ = provider_head(mut socket)?
+        mark("${data}/next-held")
+        await_mark("${data}/release")?
+        provider_reply(mut socket, "Served afterwards")
+    } catch { _ => assert false }
+}
+
+test "a search whose client leaves ends its provider request and frees its slot" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-leave")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                point_at(port, provider_port)?
+                let fake = fork { hold_then_answer(provider, data, 4) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer poke(provider_port)
+                // Three clients close. The fourth only stops sending and is told why.
+                let first = fork { leaver(port, data, false) }
+                defer std.tasks.Task.join_ok(move first)
+                let second = fork { leaver(port, data, false) }
+                defer std.tasks.Task.join_ok(move second)
+                let third = fork { leaver(port, data, false) }
+                defer std.tasks.Task.join_ok(move third)
+                let fourth = fork { leaver(port, data, true) }
+                settle("${data}/all-held")
+                let left_at = std.sys.Clock.now()
+                let told = std.tasks.Task.join_ok(move fourth)
+                assert told.starts_with("HTTP/1.1 502 ") && told.contains("cancelled")
+                settle("${data}/all-gone")
+                assert std.sys.Clock.now() - left_at < 5_000_000_000
+                // Bytes sent after the request are not a departure.
+                let patient = fork {
+                    raw_reply(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nGET /ignored HTTP/1.1\r\n\r\n")
+                }
+                settle("${data}/next-held")
+                std.sys.Clock.sleep(std.time.millis(100))
+                mark("${data}/release")
+                let served = std.tasks.Task.join_ok(move patient)
+                assert served.starts_with("HTTP/1.1 200 ") && served.contains("Served afterwards")
+            }
+        }
+    }
+}

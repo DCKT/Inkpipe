@@ -126,7 +126,7 @@ priv fn exchange(mut child: std.sys.IoChild, config: str, options: HttpOptions) 
         if std.sys.Clock.now() >= deadline { fail HttpError.Timeout }
         let count: Option<u64> = try { .Some(child.read_stdout_within(mut out, POLL_NS)?) } catch {
             std.sys.IoError { kind: .TimedOut, .. } => .None,
-            std.sys.IoError { .. } => fail broken_pipe(),
+            std.sys.IoError { .. } => fail if std.tasks.scope_cancelled() { HttpError.Cancelled } else { broken_pipe() },
         }
         if count == .Some(0) { return out }
         if out.len() > options.max_body + 3 { fail HttpError.BodyTooLarge }
