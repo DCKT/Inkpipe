@@ -1,0 +1,9 @@
+Package {
+    name: "inkpipe.embed"
+    entry: "inkpipe.embed.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    ]
+}

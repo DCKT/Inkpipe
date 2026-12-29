@@ -1,0 +1,49 @@
+namespace inkpipe.web.shell
+
+test "the embedded files match their sources" {
+    provide { std.sys.SystemFs } {
+        let generated = std.sys.Fs.read_text(ASSET_MODULE)?
+        // Regenerate with `blood run inkpipe.embed.main`.
+        assert render_assets(ASSET_SOURCES)? == generated
+    }
+}
+
+priv layer Assets: http.App {
+    fn routes(mut _builder: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut request: http.Request) -> http.Response {
+        browser_response(request) ?? http.Response.text(404, "outer fallback")
+    }
+}
+
+test "embedded files are served with their type, long caching and no sniffing" {
+    provide { Assets } {
+        let cases = [
+            (STYLE_URL, "text/css; charset=utf-8"), (STILL_URL, "text/css; charset=utf-8"),
+            (NOSCRIPT_URL, "text/css; charset=utf-8"), (RAMP_URL, "image/svg+xml"),
+            (DELA_URL, "font/woff2"), (KANJI_URL, "font/woff2"), (ARCHIVO_URL, "font/woff2"),
+        ]
+        for (url, kind) in cases {
+            let response = http.call(.Get, url)
+            assert response.status == 200 && response.content_type == kind
+            assert response.header("cache-control") == .Some("public, max-age=31536000, immutable")
+            assert response.header("x-content-type-options") == .Some("nosniff")
+            assert http.call(.Head, url).status == 200
+            assert http.call(.Post, url).status == 404
+        }
+        assert http.call(.Get, "/assets/inkpipe-000000000000.css").status == 404
+        assert http.call(.Get, "/assets/../secret").status == 404
+    }
+}
+
+test "the stylesheet names only files the binary serves" {
+    let .Some(data) = embedded_data(STYLE_URL) else { assert false; return }
+    let style = std.bytes.to_str(std.enc.base64_decode_vec(data, .Standard)?.view_of()) ?? ""
+    let parts = std.text.split(style, "url(\"")
+    assert parts.len() > 3
+    for index in 1..parts.len() {
+        let name = std.text.split(parts[index], "\"")[0].clone()
+        assert embedded_data("/assets/${name}") is .Some(_)
+    }
+    // Nothing is fetched from anywhere else.
+    assert !style.contains("http://") && !style.contains("https://") && !style.contains("data:")
+}

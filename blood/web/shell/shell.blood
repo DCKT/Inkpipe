@@ -19,6 +19,24 @@ priv const PAGE_CSP: str = "default-src 'none'; style-src 'unsafe-inline'; base-
 
 priv const SCRIPT_CSP: str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
+priv fn asset_type(path: str) -> str {
+    if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else { "font/woff2" }
+}
+
+/// The embedded stylesheet, fonts and images. Their addresses change with their contents.
+priv fn embedded_response(path: str) -> Option<http.Response> {
+    let data = embedded_data(path) ?? return .None
+    let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch {
+        std.Malformed { .. } => return .Some(http.Response.status(500)),
+    }
+    .Some(http.Response.bytes(200, move bytes)
+        .with_header("Content-Type", asset_type(path))
+        .with_header("Cache-Control", "public, max-age=31536000, immutable")
+        .with_header("X-Content-Type-Options", "nosniff"))
+}
+
 priv fn page_response(status: u16, move body: str, policy: str = PAGE_CSP) -> http.Response {
     http.Response.text(status, move body)
         .with_content_type("text/html; charset=utf-8")
@@ -41,6 +59,9 @@ pub fn browser_response(request: http.Request) -> Option<http.Response> {
     let method = request.method()
     let read = method is .Get || method is .Head
     if path == b"/api" || std.bytes.starts_with(path, b"/api/") { return .None }
+    if read && std.bytes.starts_with(path, b"/assets/") {
+        if embedded_response(std.bytes.to_str(path) ?? "") is .Some(file) { return .Some(move file) }
+    }
     if path == b"/" && read { return .Some(listing_page(200, .Search, "", .Idle, Vec<SelectionAction>.new().view_of())) }
     if read && accepts_html(request.header("accept") ?? "") {
         return .Some(page_response(404, missing()))

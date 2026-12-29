@@ -1,0 +1,2 @@
+/* Without scripts no beat can arrive, so the jobs panel says nothing about live updates. */
+.jobs-live { display: none; }

@@ -1,0 +1,22 @@
+namespace inkpipe.server
+
+priv layer ShellOnly: Browser {
+    fn respond(req: http.Request) -> Option<http.Response> { inkpipe.web.shell.browser_response(req) }
+}
+
+test "without an asset directory the server still serves its own stylesheet and fonts" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        provide { EmptyApi, ShellOnly, Site(.None, false) } {
+            let sources = inkpipe.web.shell.ASSET_SOURCES
+            for (url, file) in [
+                (inkpipe.web.shell.DELA_URL, "dela.woff2"), (inkpipe.web.shell.ARCHIVO_URL, "archivo.woff2"),
+                (inkpipe.web.shell.KANJI_URL, "kanji.woff2"), (inkpipe.web.shell.RAMP_URL, "ramp.svg"),
+            ] {
+                let served = http.call(.Get, url)
+                assert served.status == 200
+                assert served.body.as_bytes() == std.sys.Fs.read("${sources}/${file}")?.view_of()
+            }
+            assert http.call(.Get, inkpipe.web.shell.STYLE_URL).status == 200
+        }
+    }
+}
