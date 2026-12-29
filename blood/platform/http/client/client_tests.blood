@@ -148,7 +148,8 @@ test "a header value never reaches the arguments or environment of the child" {
                     defer socket.close()
                     let head = sent_head(mut socket)?
                     let ps = std.sys.command("/bin/ps")
-                    ps.args = ["eww", "-ax", "-o", "command="]
+                    // BSD option letters, which both macOS and procps read.
+                    ps.args = ["axeww", "-o", "command="]
                     let listed = std.sys.Process.run(ps)?.stdout.clone()
                     write_socket(mut socket, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", std.sys.Clock.now() + 2_000_000_000)?
                     "${head}\u{0}${listed}"
