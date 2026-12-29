@@ -57,7 +57,7 @@ test "storage that fails during an upload is answered on both routes and leaks n
         let limits = test_limits()
         limits.uploads = 1
         limits.queue_capacity = 0
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -123,7 +123,7 @@ test "an open stream ends with the true result after another client has taken th
         let limits = test_limits()
         // Slow watchers, so the book is certainly taken between two of their looks.
         limits.poll_ns = 500_000_000
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -157,7 +157,7 @@ test "an open stream ends with the true result after another client has taken th
 }
 
 fn run_and_mark(listener: std.os.Fd, data: str, converter: str, limits: Limits)
-    needs { Stop, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    needs { Stop, Unlocked, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     run_server(listener, data, converter, limits, "")
     try { std.sys.write_text("${data}/served", "")? } catch { std.sys.IoError { .. } => assert false }
 }
@@ -172,7 +172,7 @@ test "a flood of idle connections does not hold up shutdown" {
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.workers = 1
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_and_mark(listener, data, child, limits) }
                 defer std.tasks.Task.join_ok(move server)
@@ -205,7 +205,7 @@ test "idle, partial and stalled connections delay ordinary requests only briefly
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 128 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 // The shipped limits.
                 let server = fork { run_server(listener, data, child, Limits {}, "") }
@@ -243,7 +243,7 @@ test "a download that outlasts its total limit is cut off and frees its slot" {
         limits.download_timeout_ns = 2_000_000_000
         // Far beyond the total, so only the total can end a stalled transfer.
         limits.io_timeout_ns = 60_000_000_000
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -277,7 +277,7 @@ test "HEAD answers on the streaming routes carry no body" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -320,7 +320,7 @@ test "the startup sweep removes only its own job directories" {
             "${output}/kcc-01a2c2a9-08f5-7194-a7da-9d8e32074499",
         ]
         for path in files { std.sys.write_text(path, "not ours")? }
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, test_limits(), "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -344,7 +344,7 @@ test "a table full of unclaimed books says what frees a place" {
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
         limits.max_jobs = 1
-        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()) } {
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked } {
             scope {
                 let server = fork { run_server(listener, data, child, limits, "") }
                 defer std.tasks.Task.join_ok(move server)

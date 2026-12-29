@@ -111,13 +111,13 @@ priv fn sqlite_failure(code: i32) -> inkpipe.settings.StorageFailure {
     if error.is_locked() { .Busy } else { .Unavailable }
 }
 
-/// Zero busy timeout lets SQLite reject a locked write without stopping the listener.
+/// Handler threads use the database at once, so wait a moment for another writer.
 priv fn with_settings_db<R>(
     root: str,
     run: (mut inkpipe.db.Connection) -> R fails E,
 ) -> R needs { std.sys.Fs, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError, inkpipe.db.SqliteFailure, std.Malformed, E } {
     let path = settings_path(root, false)?
-    let db = inkpipe.db.Connection.open(path, 0)?
+    let db = inkpipe.db.Connection.open(path, 1000)?
     defer inkpipe.db.Connection.close(move db)
     run(mut db)?
 }
