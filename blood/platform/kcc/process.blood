@@ -4,6 +4,7 @@ const RESULT_LIMIT: u64 = 1024 * 1024
 const DIAGNOSTIC_LIMIT: u64 = 16 * 1024
 const POLL_DELAY_NS: i64 = 2_000_000
 
+@derive(Show)
 pub enum RunError {
     InvalidConfiguration { reason: str }
     InvalidInput { reason: str }
