@@ -1,0 +1,27 @@
+namespace inkpipe.domain
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(transparent: true)
+pub struct JobId { pub value: i64 }
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(transparent: true)
+pub struct WatchId { pub value: i64 }
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(transparent: true)
+pub struct AlertId { pub value: i64 }
+
+pub fn WatchId.parse(raw: str) -> WatchId fails { ApiError } {
+    let value = try {
+        std.text.parse_i64(raw)?
+    } catch {
+        std.Malformed { .. } => fail ApiError.RequestValidationError {
+            message: "Invalid request params: Expected a finite number\n  at [\"id\"]",
+        },
+        std.Overflow { .. } => fail ApiError.RequestValidationError {
+            message: "Invalid request params: Expected a signed 64-bit integer\n  at [\"id\"]",
+        },
+    }
+    WatchId { value }
+}
