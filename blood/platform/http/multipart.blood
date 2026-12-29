@@ -1,0 +1,108 @@
+namespace inkpipe.platform.http
+
+@derive(Copy)
+priv struct MalformedUpload {}
+
+priv fn boundary(content_type: str) -> Option<str> {
+    let prefix = "multipart/form-data; boundary="
+    if !content_type.starts_with(prefix) { return .None }
+    let raw = content_type[prefix.len()..content_type.len()].trim()
+    let token = if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        raw[1..raw.len() - 1].clone()
+    } else { raw.clone() }
+    if token.len() == 0 || token.len() > 70 { return .None }
+    for byte in std.bytes.of_str(token).view_of() {
+        if !((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 45 || byte == 95) {
+            return .None
+        }
+    }
+    .Some(token)
+}
+
+@derive(Copy)
+priv enum PartPhase { Head, Data, End }
+
+/// Deliberately limited to one `file` part. Never uses the submitted filename as a path.
+priv struct Multipart {
+    phase: PartPhase = .Head,
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn Multipart.push(mut parser: Multipart, chunk: [u8], token: str, file: std.sys.AtomicFile)
+    needs { std.sys.Fs } fails { std.sys.IoError, MalformedUpload } {
+    parser.pending.push_bytes(chunk)
+    if parser.phase is .Head {
+        let cut = std.bytes.find(parser.pending.view_of(), 0, parser.pending.len(), b"\r\n\r\n")
+        if cut > HEAD_LIMIT { fail MalformedUpload {} }
+        if cut == parser.pending.len() { return }
+        let head = parser.pending.to_str_range(0, cut) ?? fail MalformedUpload {}
+        let start = "--${token}\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+        if !head.starts_with(start) { fail MalformedUpload {} }
+        let rest = head[start.len()..head.len()]
+        let filename_end = std.text.find_byte_in(rest, 0, rest.len(), 34)
+        if filename_end == 0 || filename_end == rest.len() { fail MalformedUpload {} }
+        let suffix = rest[filename_end + 1..rest.len()]
+        if suffix != "" && suffix != "\r\nContent-Type: application/octet-stream" &&
+            suffix != "\r\nContent-Type: application/zip" && suffix != "\r\nContent-Type: application/vnd.comicbook+zip" &&
+            suffix != "\r\nContent-Type: application/x-cbz" && suffix != "\r\nContent-Type: application/x-zip-compressed" {
+            fail MalformedUpload {}
+        }
+        parser.pending.consume(cut + 4)
+        parser.phase = .Data
+    }
+    if parser.phase is .Data {
+        let marker = "\r\n--${token}"
+        let final = std.bytes.of_str("${marker}--")
+        let follow = std.bytes.of_str("${marker}\r\n")
+        let bytes = parser.pending.view_of()
+        let stop = std.bytes.find(bytes, 0, bytes.len, final.view_of())
+        let extra = std.bytes.find(bytes, 0, bytes.len, follow.view_of())
+        if extra < stop { fail MalformedUpload {} }
+        if stop < bytes.len {
+            std.sys.AtomicFile.write_all(file, bytes[0..stop])?
+            parser.pending.consume(stop + final.len())
+            parser.phase = .End
+        } else if bytes.len >= final.len() {
+            let flush = bytes.len + 1 - final.len()
+            std.sys.AtomicFile.write_all(file, bytes[0..flush])?
+            parser.pending.consume(flush)
+        }
+    }
+    if parser.phase is .End && !std.bytes.starts_with(b"\r\n", parser.pending.view_of()) {
+        fail MalformedUpload {}
+    }
+}
+
+priv fn upload(mut socket: http.Socket, start: RequestStart, target: str, until: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(token) = boundary(header(start, "content-type") ?? "") else {
+        reply(mut socket, http.Response.status(415), until)?
+        return
+    }
+    let staged = std.sys.AtomicFile.create(target, 0o600)?
+    let parser = Multipart {}
+    let attempt: Result<u16, std.sys.IoError> = try {
+        .Ok(receive_body(mut socket, start, UPLOAD_LIMIT, until, { chunk =>
+            try { parser.push(chunk, token, staged)?; 200u16 } catch {
+                MalformedUpload {} => 400u16,
+                std.sys.IoError { .. } => 500u16,
+            }
+        })?)
+    } catch { e => .Err(e) }
+    match move attempt {
+        .Err(error) => {
+            staged.abort()
+            fail error
+        },
+        .Ok(status) => {
+            let complete = parser.phase is .End && parser.pending.len() != 1
+            if status != 200 || !complete {
+                staged.abort()
+                reply(mut socket, http.Response.status(if status == 200 { 400u16 } else { status }), until)?
+            } else {
+                staged.commit()?
+                reply(mut socket, http.Response.status(201), until)?
+            }
+        },
+    }
+}

@@ -1,0 +1,218 @@
+namespace inkpipe.platform.http
+
+pub const TRANSFER_BUFFER: u64 = 32_768
+priv const HEAD_LIMIT: u64 = 8_192
+priv const JSON_LIMIT: u64 = 16_384
+priv const UPLOAD_LIMIT: u64 = 256 * 1024 * 1024
+
+priv fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, max: u64, until: u64) -> u64
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.read(mut into, max, until)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
+
+priv fn write_socket(mut socket: http.Socket, bytes: [u8], until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    try { socket.write_all(bytes, until)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+}
+
+priv struct RequestStart {
+    head: http.RequestHead,
+    end: u64,
+    rx: std.bytes.Bytes,
+}
+
+priv fn read_head(mut socket: http.Socket, until: u64) -> Result<RequestStart, u16>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let scan: u64 = 0
+    loop {
+        match http.next_head(rx.view_of(), mut scan, http.ConnLimits { max_head: HEAD_LIMIT }) {
+            .Whole { head, end } => return .Ok(RequestStart { head, end, rx: move rx }),
+            .Refused { status, .. } => return .Err(status),
+            .More => (),
+        }
+        if rx.len() >= HEAD_LIMIT { return .Err(431u16) }
+        if read_socket(mut socket, mut rx, HEAD_LIMIT - rx.len(), until)? == 0 { return .Err(400u16) }
+    }
+}
+
+priv fn reply(mut socket: http.Socket, move response: http.Response, until: u64, mode: http.BodyMode = .Full)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, move response, b"", true, mode)
+    write_socket(mut socket, tx.view_of(), until)?
+}
+
+priv fn receive_body(mut socket: http.Socket, start: RequestStart, limit: u64, until: u64,
+    consume: [u8] -> u16,
+) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let cfg = http.Config { max_body: limit }
+    let conn = http.Conn.open(cfg, std.sys.Clock.now() / 1_000_000)
+    conn.rx.push_bytes(start.rx.view_of())
+    match conn.begin_body_stream(cfg, start.head, start.end, std.sys.Clock.now() / 1_000_000) {
+        .Refused { status } => return status,
+        .Complete => return 200,
+        .Streaming { .. } => (),
+    }
+    if start.head.expect_continue { write_socket(mut socket, b"HTTP/1.1 100 Continue\r\n\r\n", until)? }
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        match conn.take_body_chunk(cfg, mut chunk, std.sys.Clock.now() / 1_000_000) {
+            .Refused { status } => return status,
+            .Complete => return 200,
+            .Data { complete, .. } => {
+                let status = consume(chunk.view_of())
+                if status != 200 || complete { return status }
+            },
+            .NeedMore => (),
+        }
+        chunk.clear()
+        if read_socket(mut socket, mut chunk, TRANSFER_BUFFER, until)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "request body disconnected")
+        }
+        conn.rx.push_bytes(chunk.view_of())
+        chunk.clear()
+    }
+}
+
+priv fn header(start: RequestStart, name: str) -> Option<str> {
+    let wire = http.WireRequest { head: start.head, body: std.bytes.Span { off: 0, len: 0 } }
+    http.request_header(wire, start.rx.view_of(), name)
+}
+
+priv fn write_file(mut socket: http.Socket, path: str, content_type: str, until: u64, head_only: bool, download: bool = false)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let file = try { std.sys.Fs.open(path, .Read)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let mode: http.BodyMode = if head_only { .HeadOnly } else { .Full }
+            reply(mut socket, http.Response.status(404), until, mode)?
+            return
+        },
+        err => fail err,
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let length = std.sys.Fs.size(file)?
+    let tx = std.bytes.Bytes.new()
+    let writer = http.begin_response(mut tx, 200, b"")
+    let _ = writer.header(mut tx, "Content-Type", content_type)
+    if download { let _ = writer.header(mut tx, "Content-Disposition", "attachment; filename=proof.bin") }
+    let _ = writer.header(mut tx, "Connection", "close")
+    let _ = writer.header(mut tx, "Content-Length", "${length}")
+    writer.finish_headers(mut tx)
+    write_socket(mut socket, tx.view_of(), until)?
+    if head_only { return }
+    let at: u64 = 0
+    while at < length {
+        tx.clear()
+        let count = std.sys.Fs.read_at(file, at, std.num.min<u64>(TRANSFER_BUFFER, length - at), mut tx)?
+        if count == 0 { fail std.sys.io(.UnexpectedEof, "file shortened during transfer") }
+        write_socket(mut socket, tx.view_of(), until)?
+        at += count
+    }
+}
+
+priv fn events(mut socket: http.Socket, until: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    http.begin_event_stream(mut tx, 200, b"")
+    http.sse_event(mut tx, "progress", "1", "started")
+    write_socket(mut socket, tx.view_of(), until)?
+    std.sys.Clock.sleep(std.time.millis(30))
+    tx.clear()
+    http.sse_event(mut tx, "progress", "2", "finished")
+    write_socket(mut socket, tx.view_of(), until)?
+}
+
+priv fn upgrade(mut socket: http.Socket, start: RequestStart, snapshot: [u8], until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let key = header(start, "sec-websocket-key") ?? ""
+    let decoded = std.enc.base64_decode_vec(std.bytes.of_str(key).view_of(), .Standard) ?? []
+    if start.head.upgrade_protocol(start.rx.view_of()) != .Some("websocket") ||
+        header(start, "sec-websocket-version") != .Some("13") || decoded.len() != 16 {
+        reply(mut socket, http.Response.status(400), until)?
+        return
+    }
+    let tx = std.bytes.Bytes.new()
+    if !http.write_websocket_upgrade(mut tx, key, "", b"") {
+        reply(mut socket, http.Response.status(400), until)?
+        return
+    }
+    http.ws_encode_frame_into(mut tx, true, 1, snapshot, .None)
+    http.ws_encode_frame_into(mut tx, true, 8, b"\x03\xe8", .None)
+    write_socket(mut socket, tx.view_of(), until)?
+    tx.clear()
+    let _ = read_socket(mut socket, mut tx, 128, std.num.min<u64>(until, std.sys.Clock.now() + 1_000_000_000))?
+}
+
+priv fn json_or_missing(mut socket: http.Socket, start: RequestStart, router: http.Router, until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.sys.IoError } {
+    let body = std.bytes.Bytes.new()
+    let status: u16 = receive_body(mut socket, start, JSON_LIMIT, until, { chunk => body.push_bytes(chunk); 200u16 })?
+    if status != 200 {
+        reply(mut socket, http.Response.status(status), until)?
+        return
+    }
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(start.rx.view_range(0, start.end))
+    rx.push_bytes(body.view_of())
+    let wire = http.WireRequest {
+        head: start.head,
+        body: std.bytes.Span { off: start.end.to_u32(), len: body.len().to_u32() },
+    }
+    let request = http.Request.from_wire(wire, move rx)
+    let response = http.dispatch(router, mut request)
+    let mode: http.BodyMode = if start.head.method is .Head { .HeadOnly } else { .Full }
+    reply(mut socket, move response, until, mode)?
+}
+
+/// Handles one bounded HTTP/1.1 exchange and closes the accepted connection.
+pub fn serve_connection(move peer: std.os.Fd, dir: str, router: http.Router, assets: Option<str> = .None)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, http.App } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(move peer)?
+    defer socket.close()
+    let until = std.sys.Clock.now() + 30_000_000_000
+    let start = match move read_head(mut socket, until)? {
+        .Ok(value) => move value,
+        .Err(status) => { reply(mut socket, http.Response.status(status), until)?; return },
+    }
+    let path = http.path_bytes(start.rx.view_of(), start.head)
+    let file_path = "${dir}/proof.bin"
+    let method = start.head.method
+    if method is .Post && path == b"/upload" {
+        upload(mut socket, start, file_path, until)?
+    } else if (method is .Get || method is .Head) && path == b"/file" {
+        write_file(mut socket, file_path, "application/octet-stream", until, method is .Head, true)?
+    } else if method is .Get && path == b"/events" {
+        events(mut socket, until)?
+    } else if method is .Get && (path == b"/socket" || path == b"/socket-html") &&
+        !start.head.chunked && start.head.content_length == 0 {
+        let snapshot: [u8] = if path == b"/socket-html" { b"<span id=\"snapshot\">Connected</span>" } else { b"snapshot" }
+        upgrade(mut socket, start, snapshot, until)?
+    } else if method is .Get && path == b"/slow" {
+        std.sys.Clock.sleep(std.time.millis(200))
+        reply(mut socket, http.Response.status(204), until)?
+    } else {
+        if assets is .Some(root) && (method is .Get || method is .Head) {
+            if browser_asset(path) is .Some((name, content_type)) {
+                write_file(mut socket, "${root}/${name}", content_type, until, method is .Head)?
+                return
+            }
+        }
+        json_or_missing(mut socket, start, router, until)?
+    }
+}
+
+priv fn browser_asset(path: [u8]) -> Option<(str, str)> {
+    if path == b"/" || path == b"/convert" || path == b"/index.html" { return .Some(("index.html", "text/html; charset=utf-8")) }
+    if path == b"/surface.wasm" { return .Some(("surface.wasm", "application/wasm")) }
+    if path == b"/ui.wgsl" { return .Some(("ui.wgsl", "text/plain; charset=utf-8")) }
+    for name in ["abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js", "htmx.min.js", "sse.js", "ws.js"] {
+        if path == std.bytes.of_str("/${name}").view_of() { return .Some((name.clone(), "text/javascript; charset=utf-8")) }
+    }
+    .None
+}

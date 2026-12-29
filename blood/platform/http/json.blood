@@ -1,0 +1,20 @@
+namespace inkpipe.platform.http
+
+@derive(std.Json)
+pub struct Draft { title: str }
+
+@derive(std.Json)
+pub struct Receipt { title: str }
+
+@derive(http.Api)
+pub service ProofApi {
+    @http.post(path: "/api/receipt", status: 201)
+    @http.body(draft)
+    fn receipt(draft: Draft) -> Receipt;
+}
+
+pub layer ProofApi.Echo: ProofApi {
+    fn receipt(draft: Draft) -> Receipt {
+        Receipt { title: draft.title.clone() }
+    }
+}
