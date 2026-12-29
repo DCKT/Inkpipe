@@ -24,23 +24,12 @@ converter progress and downloads need C5.
 
 ## Server integration
 
-Add the workspace dependency `inkpipe.web.shell` to the native server package
-with the same capability ceiling as its pinned `http` dependency. The shell
+The native server depends on `inkpipe.web.shell` with the same capability
+ceiling as its pinned `http` dependency. The shell
 responds without performing filesystem, network or process operations.
 
-The C1 server delegates to the shell after registered API routes and exact
-static assets have been considered. Use this layer in the place of
-`StaticBrowser(root)`:
-
-```blood
-namespace inkpipe.server
-
-pub layer ShellBrowser: Browser {
-    fn respond(req: http.Request) -> Option<http.Response> {
-        inkpipe.web.shell.browser_response(req)
-    }
-}
-```
+The [native server](../../app/server/main.blood) delegates to the shell through
+`ShellBrowser` after checking registered API routes and exact static assets.
 
 The shell handles GET and HEAD for `/` and `/convert`, and POST for
 `/convert`. Other GET and HEAD requests outside `/api` receive HTML 404

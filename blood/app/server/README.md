@@ -4,7 +4,7 @@ Build and run from `blood/` with the workspace toolchain.
 
 ```sh
 blood --frozen build inkpipe.server.main -o dist/inkpipe-server
-PORT=0 INKPIPE_ASSET_DIR=/absolute/path/to/browser-bundle ./dist/inkpipe-server
+PORT=0 ./dist/inkpipe-server
 ```
 
 The server listens on IPv4 loopback. `PORT` defaults to 3000. Use `PORT=0` for a
@@ -13,11 +13,11 @@ request logs go to stderr. They include the matched route template, status and
 elapsed time, with no request target, body or headers. Feature logs can attach a
 typed `JobId` to `LogContext`.
 
-The optional asset directory contains packaged, operator-controlled assets. The
+The optional `INKPIPE_ASSET_DIR` contains packaged, operator-controlled assets. The
 server recognizes the B2 host filenames, `app.css` and `index.html`. It serves
 GET and HEAD with the matching MIME type and refuses final-component symlinks.
-Each file is bounded to 8 MiB. The default browser layer uses `index.html` at
-`/` and `/convert`; C3 supplies the application shell.
+Each file is bounded to 8 MiB. The default browser layer renders the
+[application shell](../../web/shell/README.md) at `/` and `/convert`.
 
 ## Composition
 

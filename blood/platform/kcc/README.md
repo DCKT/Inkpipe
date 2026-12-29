@@ -16,12 +16,8 @@ Blood 0.0.25, Rust 1.93.0, a native C++ toolchain and `/usr/bin/unzip` for the
 integration assertions. Building uses the Cargo registry or an existing Cargo cache.
 
 ```sh
-export CARGO_TARGET_DIR="$(mktemp -d)"
 blood pkg fetch
-cargo test --manifest-path vendor/kcc/Cargo.toml --workspace --locked
-cargo build --manifest-path vendor/kcc/Cargo.toml --release --locked -p kcc-cli
-mkdir -p dist/bin
-install -m 755 "$CARGO_TARGET_DIR/release/kcc" dist/bin/kcc-rust
+make kcc
 file dist/bin/kcc-rust
 shasum -a 256 dist/bin/kcc-rust
 
@@ -30,6 +26,7 @@ blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
 INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
   blood --frozen test inkpipe.kcc
 blood --frozen lint
+make clean-build
 ```
 
 Build `dist/kcc-test-child` before running the native process tests. The Blood
@@ -41,8 +38,8 @@ Linux runtime and verify dynamic dependencies with `ldd`. Cargo builds the vendo
 CLI's UnRAR C++ dependency into the converter through `unrar_sys`. RAR support uses
 the resulting library code in the KCC process.
 
-The integrated `aarch64-apple-darwin` release build has SHA-256
-`271905ad10c58dbbdf62ae8b7a9ad97ba9d214065cd1d1f34533105accf2ae83`.
+The Wave 2 `aarch64-apple-darwin` release build has SHA-256
+`7b53146f107b7090cefff9c8951418b5871bfe5be1e7aa799826c56dad45ca4b`.
 This identifies one artifact. Separate builds of the same source have produced
 different checksums. CI verifies the source tree and records each build's digest.
 `otool -L` reports `libc++.1.dylib`, `libSystem.B.dylib` and `libiconv.2.dylib`.

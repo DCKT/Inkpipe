@@ -9,6 +9,26 @@ after the new server and watcher can take over a copy of the existing data and r
 
 ## Current handoff
 
+The [development server](../blood/README.md) serves Overview and an archive
+check at `/convert`. Use the Bun app for normal work. The native watcher still
+prints its name. The storage and converter packages run independently of the
+HTTP process until C4 and C5 connect them.
+
+### Wave 2 progress
+
+| Assignment | Evidence                                                                                                                                                                                                  | Review                                                                                                             |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| C1         | [Native HTTP server](../blood/app/server/README.md) and shared ID, settings and error codecs. Fixture handlers replay success and validation failures. Unknown API paths stay JSON.                       | Astra approved `90883df14c`.                                                                                       |
+| C2         | [SQLite storage](../blood/platform/store/README.md) upgrades known schemas through 0007 and preserves old values and counters. New databases use Rust KCC and `kobo-libra-colour`.                        | Astra approved `810d754dc0` after checking rollback, rejection of unknown histories and exact numeric round-trips. |
+| C3         | [Browser shell](../blood/web/shell/README.md) keeps output and cropping selections across archive checks. Chrome passed keyboard retry, history, mobile touch and cancellation of an obsolete submission. | Astra approved `53e59586f1`.                                                                                       |
+
+The current form checks the signature and extension of a CBZ up to 48 KiB.
+Requests larger than 64 KiB receive a transport-level 413. C5 must stream
+full books. The live server keeps wildcard CORS off. Its test configuration
+replays the legacy wildcard policy separately.
+
+### Wave 0 baseline
+
 | Assignment | Evidence                                                                                                                        | Review                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | A0         | [Workspace, build commands and ownership](../blood/README.md)                                                                   | Astra approved `881f32c347` after a clean local build, tests and lint. Hosted CI has yet to run.                 |
@@ -23,22 +43,19 @@ after the new server and watcher can take over a copy of the existing data and r
 | B3         | [SQLite](../blood/platform/db/README.md) preserved committed rows when a second process died mid-write.                                | Astra approved `0bfd18c73c` after checking locks, recovery and read-only access from Bun.                     |
 | B4         | [Rust KCC](../blood/platform/kcc/README.md) produced KEPUB, EPUB and CBZ and recovered from a failed job.                              | Astra approved `2cc4c93e3f` for the runner and ZIP checks, then `9018bc3617` for cold-start test diagnostics. |
 
-These are separate experiments. In a manual check, the HTTP proof returned the
+In a manual check, the HTTP proof returned the
 synthetic CBZ byte-for-byte. Passing that file to the Rust CLI produced a KEPUB
 whose eight entries matched the [legacy listing](../blood/fixtures/legacy/kepub-entries.txt)
-in order. The native entry points still print their names.
-Use Bun for normal operation. C1 can build the server and shared contracts on B1.
-C2 can exercise the migration ledger on disposable databases using B3. Hosted Linux CI
-and deployment remain unverified.
+in order. Hosted Linux CI and deployment remain unverified.
 
 - **Browser.** The Wasm controls keep their own state. Native HTML and unmodified htmx
-  handle the file and event streams separately. Before combining them in C3, prove how
-  an upload result or failure updates the same view as the user's choices. Preserve the
-  Blood-only rule. E3 stays blocked because the host cannot register a worker or
+  handle the file and event streams separately. The C3 shell uses native form
+  submissions and Blood-rendered pages to keep choices and outcomes together.
+  E3 stays blocked because the host cannot register a worker or
   subscribe to push. Chrome's permission override only tested the browser's denial state.
-- **Transport.** The loopback server handles one connection at a time and sends fixed
-  events. Concurrent requests, long-lived connections and real job state still need
-  integration. Outbound HTTPS currently supports bounded GETs via system curl.
+- **Transport.** The B1 fixture handles one connection at a time and sends fixed
+  events. C1 uses the native HTTP reactor. Long-lived connections and real job state
+  still need integration. Outbound HTTPS currently supports bounded GETs via system curl.
 - **Converter.** Rust KCC reads a RAR archive with a CBZ extension even with an empty
   `PATH`. No external RAR tool is needed. The runner reports start and completion,
   but captured stderr provides no per-page progress on success. Resolve

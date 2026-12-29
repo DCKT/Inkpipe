@@ -35,7 +35,7 @@ jobs:
       - name: Set up Blood and native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 openssl curl unzip rsync
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 openssl curl unzip rsync jq
           "$BLOOD_CC" --version | grep -F 'version 18.1.3'
           curl --fail --silent --show-error --location \
             "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
@@ -59,10 +59,8 @@ jobs:
           # Tree of ../kcc at 785c992d2ac32bd581e1d2e6c72bf36b0149c95c.
           test "$(git rev-parse HEAD:blood/vendor/kcc)" = 77b112511468d9ecb893412fa3ea38ac88a8f2f3
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo test --manifest-path vendor/kcc/Cargo.toml --workspace --locked
-          cargo build --manifest-path vendor/kcc/Cargo.toml --release --locked -p kcc-cli
-          mkdir -p dist/bin
-          install -m 755 vendor/kcc/target/release/kcc dist/bin/kcc-rust
+          make kcc
+          make clean-build
           rustc -vV
           sha256sum dist/bin/kcc-rust
           ldd dist/bin/kcc-rust
@@ -97,13 +95,56 @@ jobs:
           printf '%s\n' ok wal '1|initial' '2|committed by child' '3|committed after interrupt' \
             | diff -u - "$scratch/rows"
 
+      - name: Check the migration ledger on a disposable database
+        run: |
+          scratch=$(mktemp -d /tmp/inkpipe-store.XXXXXX)
+          db="$scratch/inkpipe.db"
+          touch "$db"
+          blood --frozen build inkpipe.store.probe.main -o "$scratch/migrate"
+          "$scratch/migrate" --disposable "$db"
+          sqlite3 -readonly "$db" \
+            'PRAGMA integrity_check; PRAGMA journal_mode; PRAGMA foreign_key_check;
+             SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id;' \
+            > "$scratch/actual"
+          {
+            printf '%s\n' ok wal
+            jq -r '.migrations[] | "\(.migration_id)|\(.name)"' fixtures/legacy/persistence.json
+          } > "$scratch/expected"
+          diff -u "$scratch/expected" "$scratch/actual"
+          test "$(sqlite3 -readonly "$db" 'SELECT profile, engine FROM kcc_config WHERE id = 1')" \
+            = 'kobo-libra-colour|kcc-rust'
+
       - name: Build and verify native entry points
         run: |
           mkdir -p dist
           blood --frozen build inkpipe.server.main -o dist/inkpipe-server
           blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
-          test "$(./dist/inkpipe-server)" = 'Inkpipe server'
           test "$(./dist/inkpipe-watcher)" = 'Inkpipe watcher'
+
+      - name: Smoke-test the native server on a temporary port
+        run: |
+          scratch=$(mktemp -d)
+          PORT=0 INKPIPE_DATA_DIR="$scratch" ./dist/inkpipe-server > "$scratch/port" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..100}; do
+            test -s "$scratch/port" && break
+            kill -0 "$server"
+            sleep 0.1
+          done
+          port=$(head -n 1 "$scratch/port")
+          [[ "$port" =~ ^[0-9]+$ ]]
+          base="http://127.0.0.1:$port"
+          curl --noproxy '*' -fsS --max-time 10 "$base/convert" -o "$scratch/page"
+          grep -Fq 'Inkpipe' "$scratch/page"
+          curl --noproxy '*' -fsS --max-time 10 -F output=cbz -F cropping=off \
+            -F archive=@fixtures/legacy/synthetic.cbz "$base/convert" -o "$scratch/checked"
+          grep -Fq 'ZIP signature' "$scratch/checked"
+          grep -Fq 'value="cbz" selected' "$scratch/checked"
+          status=$(curl --noproxy '*' -sS --max-time 10 -H 'Accept: text/html' \
+            -D "$scratch/headers" -o "$scratch/body" -w '%{http_code}' "$base/api/missing")
+          test "$status" = 404
+          grep -iq '^content-type: application/json' "$scratch/headers"
 
       - name: Build browser WebAssembly module
         run: |

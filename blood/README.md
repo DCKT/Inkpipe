@@ -1,9 +1,24 @@
 # Inkpipe in Blood
 
-This workspace contains the [migration](../docs/blood-migration.md) experiments.
-Use the [legacy app](../README.md) for normal operation. The native server
-and watcher entry points still print their process names.
-The Wasm module exposes the same shared application name through
+Use the [legacy app](../README.md) for normal operation during the
+[migration](../docs/blood-migration.md). The Blood server listens on IPv4
+loopback. The watcher still prints its process name.
+
+## Run the development server
+
+After the build below, start the server from `blood/` with a disposable data
+directory. Open [the conversion page](http://127.0.0.1:3000/convert).
+
+```sh
+INKPIPE_DATA_DIR="$(mktemp -d)" PORT=3000 ./dist/inkpipe-server
+```
+
+Set `PORT=0` to let the OS choose a free port. The server prints the port on
+standard output. It writes JSON request logs to standard error. Use Ctrl-C to
+stop it. Keep the migration probe separate from your regular Inkpipe data.
+
+The [browser shell](web/shell/) uses server-rendered HTML. The standalone
+Wasm target exposes the shared application name through
 `inkpipe_name(out, capacity)`. The return value is the required byte length. It
 writes UTF-8 bytes when the host supplies enough space and leaves shorter
 buffers untouched.
@@ -15,6 +30,7 @@ buffers untouched.
 | [HTTP](platform/http/README.md) | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
 | [Browser](web/host/README.md) | Browser integration and limits of the unmodified host |
 | [SQLite](platform/db/README.md) | Prepared statements, transactions and two native processes sharing one WAL database |
+| [Storage](platform/store/) | Migration history, upgrades and compatibility with legacy databases |
 | [Rust KCC](platform/kcc/README.md) | Book conversion, process failure, cancellation and queue recovery |
 
 Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.
@@ -56,10 +72,7 @@ Cargo build require network access unless the dependencies are cached.
 ```sh
 blood --version
 blood pkg fetch
-cargo test --manifest-path vendor/kcc/Cargo.toml --workspace --locked
-cargo build --manifest-path vendor/kcc/Cargo.toml --release --locked -p kcc-cli
-mkdir -p dist/bin
-install -m 755 "${CARGO_TARGET_DIR:-vendor/kcc/target}/release/kcc" dist/bin/kcc-rust
+make kcc
 blood --frozen check
 blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
 INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
@@ -68,7 +81,6 @@ blood --frozen lint
 
 blood --frozen build inkpipe.server.main -o dist/inkpipe-server
 blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
-test "$(./dist/inkpipe-server)" = 'Inkpipe server'
 test "$(./dist/inkpipe-watcher)" = 'Inkpipe watcher'
 
 BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
@@ -76,6 +88,19 @@ BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
   -o dist/inkpipe-web.wasm
 file dist/inkpipe-web.wasm
 ```
+
+### Keeping builds small
+
+From the repository root, run `make -C blood clean-build` after installing
+the converter. This clears only `blood/vendor/kcc/target`. It keeps
+`blood/dist/bin/kcc-rust`, the server, the watcher and the sibling KCC
+checkout. Reuse those binaries for Blood-only changes. Run `make -C blood kcc`
+when the pinned Rust source or toolchain changes. This uses one build
+directory and skips debug symbols and incremental files for the Rust tests.
+
+Blood stores compiler caches separately. Inspect their size with
+`blood cache prune --max-gb 1 --dry-run` before pruning. This command applies
+to the entire selected compiler cache, which can include other projects.
 
 If you already have a compatible Wasm-enabled Clang and `wasm-ld`, pass their
 paths as `BLOOD_CC` and `BLOOD_WASM_LD` on the Wasm build only. One verified

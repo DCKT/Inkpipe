@@ -22,11 +22,17 @@ pub fn serve(port: u16) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Po
     }, { _ => http.TickAction.Continue })?
 }
 
+layer ShellBrowser: Browser {
+    fn respond(req: http.Request) -> Option<http.Response> {
+        inkpipe.web.shell.browser_response(req)
+    }
+}
+
 pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
-    provide { EmptyApi, StaticBrowser(root), Site(root, false) } {
+    provide { EmptyApi, ShellBrowser, Site(root, false) } {
         serve(port)?
     }
 }
