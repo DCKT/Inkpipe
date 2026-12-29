@@ -63,5 +63,6 @@ fn current_panel() -> inkpipe.web.shell.JobsPanel needs { Jobs, std.sys.Clock } 
         JobFailure.NotOwner => inkpipe.web.shell.JobsPanel { unavailable: true },
     }
     if owner is .Elsewhere { panel.notice = READ_ONLY.clone() }
+    if owner is .Unlockable { panel.notice = LOCK_FAILED.clone() }
     move panel
 }
