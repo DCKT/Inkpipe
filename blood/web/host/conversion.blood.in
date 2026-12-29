@@ -1,0 +1,27 @@
+/// Local conversion preferences exercised through the WebAssembly accessibility host.
+namespace preview
+
+@derive(Copy)
+enum Msg { RightToLeft, SplitSpreads }
+
+struct Model {
+    right_to_left: bool = false
+    split_spreads: bool = false
+}
+
+/// Renders the local preview preferences.
+pub fn draw(model: Model, mut view: ui.View<Msg>) {
+    view.col("conversion-preferences", ui.Box {}, |mut view| {
+        ui.kit.switch(mut view, "right-to-left", "Right-to-left reading", model.right_to_left, Msg.RightToLeft, .Dark)
+        ui.kit.switch(mut view, "split-spreads", "Split double-page spreads", model.split_spreads, Msg.SplitSpreads, .Dark)
+    })
+}
+
+/// Applies one preference action to the preview model.
+pub fn on(mut model: Model, move action: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match action {
+        Msg.RightToLeft => model.right_to_left = !model.right_to_left
+        Msg.SplitSpreads => model.split_spreads = !model.split_spreads
+    }
+    cmds
+}

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true}'>
+  <title>Inkpipe conversion host proof</title>
+  <style>
+    :root { color-scheme: dark; font: 1rem/1.5 system-ui, sans-serif; background: #101015; color: #eee; }
+    body { max-width: 42rem; margin: 3rem auto; padding: 0 1rem; }
+    section { border-top: 1px solid #474753; padding: 1rem 0; }
+    a { color: #b6d2ff; }
+    label { display: block; margin-bottom: .5rem; }
+    input { max-width: 100%; }
+    #surface { position: relative; overflow: hidden; border-radius: .5rem; background: #1d1d25; }
+  </style>
+  <script defer src="/htmx.min.js" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"></script>
+  <script defer src="/sse.js" integrity="sha384-A986SAtodyH8eg8x8irJnYUk7i9inVQqYigD6qZ9evobksGNIXfeFvDwLSHcp31N"></script>
+  <script defer src="/ws.js" integrity="sha384-1RwI/nvUSrMRuNj7hX1+27J8XDdCoSLf0EjEyF69nacuWyiJYoQ/j39RT1mSnd2G"></script>
+  <script type="module" src="/host.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Inkpipe conversion host proof</h1>
+    <nav aria-label="Proof navigation">
+      <a href="/">Home</a> · <a href="/convert">Conversion</a>
+    </nav>
+    <section aria-labelledby="preferences">
+      <h2 id="preferences">Local preview preferences</h2>
+      <p id="status" role="status">Opening Blood…</p>
+      <p id="error" role="alert" hidden></p>
+      <div id="surface" data-height="104" role="group" aria-labelledby="preferences">
+        <canvas id="back" aria-hidden="true"></canvas>
+        <canvas id="labels" aria-hidden="true"></canvas>
+        <div id="access"></div>
+      </div>
+    </section>
+    <section aria-labelledby="transfer">
+      <h2 id="transfer">Fixture file transfer</h2>
+      <form method="post" action="/upload" enctype="multipart/form-data"
+        hx-post="/upload" hx-encoding="multipart/form-data" hx-swap="none">
+        <label for="archive">Comic archive</label>
+        <input id="archive" name="file" type="file" required>
+        <button type="submit">Upload</button>
+      </form>
+      <p><a id="download" href="/file" download>Download the uploaded file</a></p>
+    </section>
+    <section aria-labelledby="connections">
+      <h2 id="connections">Fixture live updates</h2>
+      <p hx-ext="sse" sse-connect="/events">Progress: <span id="progress" role="status" sse-swap="progress">Waiting</span></p>
+      <p hx-ext="ws" ws-connect="/socket-html" role="status">Snapshot: <span id="snapshot">Waiting</span></p>
+    </section>
+  </main>
+</body>
+</html>
