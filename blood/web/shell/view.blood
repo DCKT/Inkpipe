@@ -1,7 +1,7 @@
 namespace inkpipe.web.shell
 
 @derive(Copy)
-priv enum Page { Home, Convert, Settings, Missing }
+priv enum Page { Search, Latest, Convert, Settings, Missing }
 
 priv const STYLE: str = """
 :root {
@@ -75,6 +75,24 @@ main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw
 .settings-options { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
 .settings-checkbox { display: inline-flex; gap: .5rem; align-items: center; min-height: 2.5rem; cursor: pointer; }
 .settings-checkbox input { width: 1.05rem; height: 1.05rem; accent-color: var(--accent); }
+.search { margin-top: 1rem; }
+.search-row { display: flex; flex-wrap: wrap; gap: .75rem; }
+.search-row input { flex: 1 1 12rem; width: auto; }
+.toolbar { margin-block: 1rem; }
+.releases { width: 100%; border-collapse: collapse; margin-top: 1.5rem; font-size: .92rem; }
+.releases caption { text-align: start; color: var(--muted); padding-bottom: .5rem; }
+.releases th, .releases td { padding: .6rem .5rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
+.releases td { overflow-wrap: anywhere; }
+.releases .release-title { font-weight: 650; }
+.releases .hint { display: block; font-weight: 400; }
+@media (max-width: 55rem) {
+  .releases, .releases caption, .releases tbody, .releases tr, .releases td { display: block; }
+  .releases thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .releases tr { border: 1px solid var(--line); border-radius: .55rem; padding: .5rem .75rem; margin-bottom: .6rem; }
+  .releases td { padding: .15rem 0; border: 0; }
+  .releases td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+  .releases .hint { display: inline; }
+}
 .progress { margin-block: 1rem; padding-inline-start: 1.4rem; color: var(--muted); }
 .compatibility { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .55rem; margin-block: 1rem; }
 .compatibility h3 { margin: 0 0 .45rem; font-size: 1rem; }
@@ -124,7 +142,8 @@ priv fn current(active: bool) -> str {
 
 priv fn document(page: Page, heading: str, move content: str, move status: str = "", move head: str = "") -> str {
     let name = inkpipe.domain.name()
-    let home = current(page is .Home)
+    let search = current(page is .Search)
+    let latest = current(page is .Latest)
     let conversion = current(page is .Convert)
     let settings = current(page is .Settings)
     let slot = sidebar_slot(page)
@@ -147,7 +166,8 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
             ${name}
           </a>
           <nav aria-label="Main navigation">
-            <a href="/"${home}>Overview</a>
+            <a href="/"${search}>Search</a>
+            <a href="/latest"${latest}>Latest</a>
             <a href="/convert"${conversion}>Conversion</a>
             <a href="/settings"${settings}>Settings</a>
           </nav>
@@ -164,22 +184,12 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
     """
 }
 
-priv fn overview() -> str {
-    document(.Home, "Overview", """
-    <section class="panel" aria-labelledby="convert-title">
-      <h2 id="convert-title">Book conversion</h2>
-      <p class="hint">Convert a CBZ for your Kobo and download it.</p>
-      <a class="button" href="/convert">Convert a book</a>
-    </section>
-    """)
-}
-
 priv fn missing() -> str {
     document(.Missing, "Page not found", """
     <section class="panel" aria-labelledby="missing-title">
       <h2 id="missing-title">This page is unavailable</h2>
-      <p class="hint">Check the address or return to the overview.</p>
-      <a class="button" href="/">Back to overview</a>
+      <p class="hint">Check the address or return to search.</p>
+      <a class="button" href="/">Back to search</a>
     </section>
     """)
 }

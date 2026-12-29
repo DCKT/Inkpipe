@@ -39,7 +39,7 @@ pub fn browser_response(request: http.Request) -> Option<http.Response> {
     let method = request.method()
     let read = method is .Get || method is .Head
     if path == b"/api" || std.bytes.starts_with(path, b"/api/") { return .None }
-    if path == b"/" && read { return .Some(page_response(200, overview())) }
+    if path == b"/" && read { return .Some(listing_page(200, .Search, "", .Idle, Vec<SelectionAction>.new().view_of())) }
     if read && accepts_html(request.header("accept") ?? "") {
         return .Some(page_response(404, missing()))
     }
