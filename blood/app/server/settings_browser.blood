@@ -1,0 +1,80 @@
+namespace inkpipe.server
+
+pub fn settings_browser(request: http.Request) -> http.Response needs { inkpipe.settings.Settings } {
+    let method = request.method()
+    if !(method is .Get || method is .Head || method is .Post) {
+        return http.Response.wrong_method("GET, HEAD, POST")
+    }
+    if !inkpipe.settings.local_request(request) {
+        return inkpipe.settings.no_store(http.Response.status(403))
+    }
+    if method is .Post && request.header("Origin") is .None
+        && request.header("Sec-Fetch-Site") != .Some("same-origin") {
+        return inkpipe.settings.no_store(http.Response.status(403))
+    }
+
+    let current = try { inkpipe.settings.Settings.load()? } catch {
+        error => return inkpipe.web.shell.settings_page(
+            inkpipe.domain.AppConfig {},
+            settings_error(error, "Could not load settings"),
+        ),
+    }
+    if !(method is .Post) { return inkpipe.web.shell.settings_page(current, .Idle) }
+
+    let action = match move inkpipe.web.shell.decode_settings_form(request, current) {
+        .Ok(value) => move value,
+        .Err(error) => return inkpipe.web.shell.settings_page(current, .Invalid(error)),
+    }
+    let outcome = save_settings_form(action)
+    if outcome is .Invalid { return inkpipe.web.shell.settings_page(current, outcome) }
+
+    let updated = try { inkpipe.settings.Settings.load()? } catch {
+        error => return inkpipe.web.shell.settings_page(
+            inkpipe.domain.AppConfig {},
+            settings_error(error, "Settings saved, but the updated values could not be loaded"),
+        ),
+    }
+    inkpipe.web.shell.settings_page(updated, outcome)
+}
+
+priv fn save_settings_form(move action: inkpipe.web.shell.SettingsAction) -> inkpipe.web.shell.SettingsPhase
+    needs { inkpipe.settings.Settings } {
+    match move action {
+        .Save { edit, keep_secret } => try {
+            inkpipe.settings.Settings.edit(edit, keep_secret)?
+            .Saved
+        } catch {
+            inkpipe.settings.InvalidDocument.UrlCredentials => .Invalid(inkpipe.web.shell.SettingsFormError {
+                field: "",
+                message: inkpipe.settings.document_error(.UrlCredentials),
+            }),
+            inkpipe.settings.InvalidDocument.BadShape => .Invalid(inkpipe.web.shell.SettingsFormError {
+                field: "",
+                message: inkpipe.settings.document_error(.BadShape),
+            }),
+            error => settings_error(error, "Could not save settings"),
+        },
+        .Import(document) => {
+            let config = try { inkpipe.settings.decode_document(document)? } catch {
+                error => return .Invalid(inkpipe.web.shell.SettingsFormError {
+                    field: "settings-file",
+                    message: inkpipe.settings.document_error(error),
+                }),
+            }
+            try {
+                inkpipe.settings.Settings.replace(config)?
+                .Imported
+            } catch {
+                error => settings_error(error, "Could not import settings"),
+            }
+        },
+    }
+}
+
+priv fn settings_error(error: inkpipe.settings.StorageFailure, message: str) -> inkpipe.web.shell.SettingsPhase {
+    .Invalid(inkpipe.web.shell.SettingsFormError {
+        field: "",
+        message: message.clone(),
+        status: inkpipe.settings.storage_status(error),
+    })
+}

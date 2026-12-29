@@ -18,7 +18,7 @@ The optional `INKPIPE_ASSET_DIR` contains packaged, operator-controlled assets. 
 server recognizes the B2 host filenames, `app.css` and `index.html`. It serves
 GET and HEAD with the matching MIME type and refuses final-component symlinks.
 Each file is bounded to 8 MiB. The default browser layer renders the
-[application shell](../../web/shell/README.md) at `/` and `/convert`.
+[application shell](../../web/shell/README.md) at `/`, `/convert` and `/settings`.
 
 ## Composition
 
@@ -48,4 +48,6 @@ replace the document with legacy defaults for omitted fields. A fresh database
 defaults to the Rust Kobo Libra Colour profile. Backups preserve the legacy
 engine, executable path and converter values. These settings never select a
 program to run. The native settings responses disable caching and require a
-loopback host and same-origin browser requests. Startup disables wildcard CORS.
+loopback host and same-origin browser requests. Browser forms edit one section
+at a time. Leave a credential field blank to keep its stored value. Startup
+disables wildcard CORS.

@@ -22,8 +22,9 @@ pub fn serve(port: u16) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Po
     }, { _ => http.TickAction.Continue })?
 }
 
-layer ShellBrowser: Browser {
+layer ShellBrowser: Browser needs { inkpipe.settings.Settings } {
     fn respond(req: http.Request) -> Option<http.Response> {
+        if req.path() == b"/settings" { return .Some(settings_browser(req)) }
         inkpipe.web.shell.browser_response(req)
     }
 }

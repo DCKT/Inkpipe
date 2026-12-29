@@ -153,3 +153,45 @@ test "settings returns a retryable failure while another connection holds the wr
         }
     }
 }
+
+test "native settings forms use the same persistent settings as the JSON API" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api, ShellBrowser, Site(.None, false) } {
+            let imported = http.call(.Post, "/api/settings/import", JSON_HEADER, SAMPLE)
+            assert imported.status == 200
+            let page = http.call(.Get, "/settings")
+            let html = std.bytes.to_str(page.body.as_bytes())?
+            assert page.status == 200 && page.header("Cache-Control") == .Some("no-store")
+            assert html.contains("KoBO") && html.contains("PDF")
+            assert !html.contains("prowlarr-fixture") && !html.contains("/unused/fixture")
+
+            let form = "section=general&public-url=https%3A%2F%2Fforms.invalid"
+            let content_type = "Content-Type: application/x-www-form-urlencoded"
+            assert http.call(.Post, "/settings", "${content_type}\r\nOrigin: http://another.invalid", form).status == 403
+            assert http.call(.Post, "/settings", content_type, form).status == 403
+            assert inkpipe.settings.Settings.load()?.general.public_url == "https://previous.invalid"
+            let edited = http.call(.Post, "/settings", "${content_type}\r\nOrigin: http://localhost", form)
+            assert edited.status == 200
+            assert std.bytes.to_str(edited.body.as_bytes())?.contains("Settings saved.")
+            let saved = inkpipe.settings.Settings.load()?
+            assert saved.general.public_url == "https://forms.invalid"
+            assert saved.prowlarr.api_key == "prowlarr-fixture"
+            assert saved.kcc.profile == "KoBO"
+
+            let upload = "Content-Type: multipart/form-data; boundary=example\r\nOrigin: http://localhost"
+            let part = "--example\r\nContent-Disposition: form-data; name=\"file\"; filename=\"settings.json\"\r\nContent-Type: application/json\r\n\r\n"
+            let rejected = http.call(.Post, "/settings", upload, "${part}{\"kcc\":{\"profile\":42}}\r\n--example--\r\n")
+            assert rejected.status == 422
+            assert std.bytes.to_str(rejected.body.as_bytes())?.contains("Invalid settings format")
+            assert inkpipe.settings.Settings.load()?.general.public_url == "https://forms.invalid"
+            let completed = http.call(.Post, "/settings", upload, "${part}{\"kcc\":{\"profile\":\"KoBO\"}}\r\n--example--\r\n")
+            assert completed.status == 200
+            assert std.bytes.to_str(completed.body.as_bytes())?.contains("Settings imported.")
+            assert inkpipe.settings.Settings.load()?.general.public_url == ""
+        }
+    }
+}
