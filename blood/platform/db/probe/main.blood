@@ -1,0 +1,117 @@
+namespace inkpipe.db.probe
+
+@derive(Copy, Show)
+priv enum ProbeFailure {
+    Usage
+    PathExists
+    UnexpectedRow
+    WriterTimeout
+    WriterWasNotBlocked
+    MissingUncommittedWalFrames
+}
+
+/// The parent takes a path inside an empty temporary directory and leaves the database for
+/// an independent check with Bun's SQLite. The parent starts the two writer invocations itself.
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ProbeFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, std.sys.IoError, std.sys.Nonzero } {
+    let args = std.os.args()
+    provide { inkpipe.db.Native, std.Unsafe } {
+        if args.len() == 1 {
+            run_probe(std.sys.Process.self_path()?, args[0])?
+            std.sys.Stdio.write_out("SQLite WAL and recovery probe passed\n")?
+        } else if args.len() == 2 && args[1] == "commit" {
+            let db = inkpipe.db.Connection.open(args[0])?
+            defer inkpipe.db.Connection.close(move db)
+            db.transaction(.Immediate) { tx => insert(mut tx, "committed by child")? }?
+        } else if args.len() == 2 && args[1] == "interrupt" {
+            hold_writer(args[0])?
+        } else {
+            fail ProbeFailure.Usage
+        }
+    }
+}
+
+priv fn insert(mut db: inkpipe.db.Connection, note: str) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    db.execute("INSERT INTO b3_probe (note) VALUES (?1)", [.Text(note.clone())])?
+}
+
+priv fn expect_row(mut db: inkpipe.db.Connection, sql: str, expected: str) needs { inkpipe.db.Native, std.Unsafe } fails { ProbeFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    db.with_statement(sql, []) { stmt =>
+        if stmt.step()? != .Row { fail ProbeFailure.UnexpectedRow }
+        let .Text(value) = stmt.column(0)? else { fail ProbeFailure.UnexpectedRow }
+        if value != expected || stmt.step()? != .Done { fail ProbeFailure.UnexpectedRow }
+    }?
+}
+
+priv fn writer_command(executable: str, path: str, mode: str) -> std.sys.Command {
+    let command = std.sys.command(executable)
+    std.sys.arg(mut command, path)
+    std.sys.arg(mut command, mode)
+    std.sys.timeout(mut command, 15000000000u64)
+    command
+}
+
+priv fn run_probe(executable: str, path: str) needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ProbeFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, std.sys.IoError, std.sys.Nonzero } {
+    let marker = "$path.writer-ready"
+    let wal = "$path-wal"
+    if std.sys.Fs.exists(path)? || std.sys.Fs.exists(marker)? { fail ProbeFailure.PathExists }
+    let db = inkpipe.db.Connection.open(path, 100)?
+    defer inkpipe.db.Connection.close(move db)
+    db.enable_wal()?
+    db.execute("CREATE TABLE b3_probe (id INTEGER PRIMARY KEY, note TEXT NOT NULL, scratch BLOB)")?
+    insert(mut db, "initial")?
+
+    db.transaction(.Deferred) { reader =>
+        let query = "SELECT CAST(count(*) AS TEXT) FROM b3_probe"
+        expect_row(mut reader, query, "1")?
+        let _ = std.sys.Process.run(writer_command(executable, path, "commit"))?
+        expect_row(mut reader, query, "1")?
+    }?
+    let latest = "SELECT note FROM b3_probe ORDER BY id DESC LIMIT 1"
+    expect_row(mut db, latest, "committed by child")?
+
+    let committed_wal_size = std.sys.Fs.stat(wal)?.len
+    {
+        let child = std.sys.spawn_stdin(writer_command(executable, path, "interrupt"))?
+        // Force-kill and reap the child while its write transaction is still open.
+        defer std.sys.PipeChild.abort(move child)
+        let deadline = std.sys.Clock.now() + 5000000000u64
+        while !std.sys.Fs.exists(marker)? {
+            if std.sys.Clock.now() >= deadline { fail ProbeFailure.WriterTimeout }
+            std.time.sleep(std.time.millis(10))
+        }
+        if std.sys.Fs.stat(wal)?.len <= committed_wal_size {
+            fail ProbeFailure.MissingUncommittedWalFrames
+        }
+        expect_row(mut db, latest, "committed by child")?
+        try {
+            db.transaction(.Immediate) { writer => insert(mut writer, "unexpected write")? }?
+            fail ProbeFailure.WriterWasNotBlocked
+        } catch {
+            inkpipe.db.SqliteFailure { code } => {
+                let error = inkpipe.db.SqliteFailure { code }
+                if !error.is_locked() { fail error }
+            }
+            _ => ?
+        }
+    }
+
+    expect_row(mut db, "PRAGMA integrity_check", "ok")?
+    expect_row(mut db, "PRAGMA journal_mode", "wal")?
+    expect_row(mut db, "SELECT CAST(count(*) AS TEXT) FROM b3_probe", "2")?
+    insert(mut db, "committed after interrupt")?
+    std.sys.Fs.remove(marker)?
+}
+
+priv fn hold_writer(path: str) needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Fs } fails { ProbeFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, std.sys.IoError } {
+    let db = inkpipe.db.Connection.open(path)?
+    defer inkpipe.db.Connection.close(move db)
+    // The write exceeds the cache so SQLite spills uncommitted pages into the WAL.
+    db.execute("PRAGMA cache_size = 8")?
+    db.execute("PRAGMA cache_spill = 8")?
+    db.transaction(.Immediate) { writer =>
+        writer.execute("INSERT INTO b3_probe (note, scratch) VALUES (?1, zeroblob(4194304))", [.Text("interrupted write")])?
+        std.sys.Fs.write("$path.writer-ready", Vec<u8>.new())?
+        std.time.sleep(std.time.seconds(15))
+        fail ProbeFailure.WriterTimeout
+    }?
+}

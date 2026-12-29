@@ -1,0 +1,37 @@
+namespace inkpipe.db
+
+@derive(Copy)
+@repr(transparent)
+priv struct DbHandle { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+priv struct StatementHandle { priv raw: u64 }
+
+// Output slots for the native 64-bit targets in this workspace.
+@derive(Copy)
+@repr(C)
+priv struct PointerSlot { address: u64 }
+
+pub extern service Native {
+    fn open(@ptr path: [u8], mut db: PointerSlot, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: DbHandle) -> i32 = "sqlite3_close_v2"
+    fn busy_timeout(db: DbHandle, milliseconds: i32) -> i32 = "sqlite3_busy_timeout"
+    fn prepare(db: DbHandle, @ptr sql: [u8], size: i32, mut stmt: PointerSlot, mut tail: PointerSlot) -> i32 = "sqlite3_prepare_v2"
+    fn finalize(stmt: StatementHandle) -> i32 = "sqlite3_finalize"
+    fn step(stmt: StatementHandle) -> i32 = "sqlite3_step"
+    fn bind_parameter_count(stmt: StatementHandle) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind_null(stmt: StatementHandle, index: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int(stmt: StatementHandle, index: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_real(stmt: StatementHandle, index: i32, value: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_text(stmt: StatementHandle, index: i32, @ptr value: [u8], size: u64, release: std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> ()>, encoding: u8) -> i32 = "sqlite3_bind_text64"
+    fn bind_blob(stmt: StatementHandle, index: i32, @ptr value: [u8], size: u64, release: std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> ()>) -> i32 = "sqlite3_bind_blob64"
+    fn column_count(stmt: StatementHandle) -> i32 = "sqlite3_column_count"
+    fn column_type(stmt: StatementHandle, index: i32) -> i32 = "sqlite3_column_type"
+    fn column_int(stmt: StatementHandle, index: i32) -> i64 = "sqlite3_column_int64"
+    fn column_real(stmt: StatementHandle, index: i32) -> f64 = "sqlite3_column_double"
+    fn column_text(stmt: StatementHandle, index: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
+    fn column_blob(stmt: StatementHandle, index: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
+    fn column_bytes(stmt: StatementHandle, index: i32) -> i32 = "sqlite3_column_bytes"
+    fn get_autocommit(db: DbHandle) -> i32 = "sqlite3_get_autocommit"
+}

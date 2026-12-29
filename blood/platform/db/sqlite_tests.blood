@@ -1,0 +1,111 @@
+namespace inkpipe.db
+
+test "native SQLite executes a bound prepared statement" {
+    provide { Native, std.Unsafe } {
+        let db = Connection.open(":memory:")?
+        defer Connection.close(move db)
+        db.with_statement("SELECT ?1", [.Integer(9223372036854775807)]) { stmt =>
+            assert stmt.step()? == .Row
+            let .Integer(value) = stmt.column(0)? else { assert false; return }
+            assert value == 9223372036854775807
+            assert stmt.step()? == .Done
+        }?
+    }
+}
+
+test "SQLite storage classes round-trip, including empty and embedded-NUL bytes" {
+    provide { Native, std.Unsafe } {
+        let db = Connection.open(":memory:")?
+        defer Connection.close(move db)
+        let blob = Vec<u8>.new()
+        blob.push(0)
+        blob.push(255)
+        let text = std.text.from_utf8_slice([195u8, 169, 0, 39, 59])?
+        db.with_statement(
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6",
+            [.Null, .Real(1.25), .Text(text.clone()), .Blob(move blob), .Text(""), .Blob(Vec<u8>.new())],
+        ) { stmt =>
+            assert stmt.step()? == .Row
+            assert stmt.column(0)? is .Null
+            let .Real(number) = stmt.column(1)? else { assert false; return }
+            assert number == 1.25
+            let .Text(stored_text) = stmt.column(2)? else { assert false; return }
+            let .Blob(stored_blob) = stmt.column(3)? else { assert false; return }
+            let .Text(empty_text) = stmt.column(4)? else { assert false; return }
+            let .Blob(empty_blob) = stmt.column(5)? else { assert false; return }
+            assert stmt.step()? == .Done
+            assert stored_text == text
+            assert stored_blob.len() == 2
+            assert stored_blob[0] == 0
+            assert stored_blob[1] == 255
+            assert empty_text == ""
+            assert empty_blob.len() == 0
+        }?
+    }
+}
+
+test "invalid SQL, missing binds, and trailing statements are refused" {
+    provide { Native, std.Unsafe } {
+        let db = Connection.open(":memory:")?
+        defer Connection.close(move db)
+        let invalid = try { db.execute("SELECT FROM")?; false } catch {
+            SqliteFailure { code } => code == 1
+            _ => ?
+        }
+        let missing = try { db.execute("SELECT ?1")?; false } catch {
+            InvalidSqliteUse.ParameterCount => true
+            _ => ?
+        }
+        let multiple = try { db.execute("SELECT 1; SELECT 2")?; false } catch {
+            InvalidSqliteUse.MultipleStatements => true
+            _ => ?
+        }
+        let empty = try { db.execute(" -- no statement")?; false } catch {
+            InvalidSqliteUse.EmptySql => true
+            _ => ?
+        }
+        assert invalid && missing && multiple && empty
+        db.execute("SELECT 1; \n")?
+    }
+}
+
+test "statement and commit errors roll back the entire transaction" {
+    provide { Native, std.Unsafe } {
+        let db = Connection.open(":memory:")?
+        defer Connection.close(move db)
+        db.execute("PRAGMA foreign_keys = ON")?
+        db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")?
+        db.execute("CREATE TABLE child (parent_id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")?
+        let statement_error = try {
+            db.transaction(.Immediate) { tx =>
+                tx.execute("INSERT INTO parent VALUES (1)")?
+                tx.execute("INSERT INTO parent VALUES (1)")?
+            }?
+            false
+        } catch {
+            SqliteFailure { code } => code == 19
+            _ => ?
+        }
+        let commit_error = try {
+            db.transaction(.Immediate) { tx =>
+                tx.execute("INSERT INTO parent VALUES (1)")?
+                tx.execute("INSERT INTO child VALUES (2)")?
+            }?
+            false
+        } catch {
+            SqliteFailure { code } => code == 19
+            _ => ?
+        }
+        assert statement_error && commit_error
+        db.transaction(.Immediate) { tx =>
+            tx.execute("INSERT INTO parent VALUES (1)")?
+            tx.execute("INSERT INTO child VALUES (1)")?
+        }?
+        db.with_statement("SELECT parent_id FROM child", []) { stmt =>
+            assert stmt.step()? == .Row
+            let .Integer(id) = stmt.column(0)? else { assert false; return }
+            assert id == 1
+            assert stmt.step()? == .Done
+        }?
+    }
+}
