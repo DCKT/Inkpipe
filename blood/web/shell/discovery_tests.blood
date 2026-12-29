@@ -96,3 +96,27 @@ test "empty, unconfigured and failed pages say what to do next" {
     let failed = markup(listing_page(502, .Search, "a b&c", .Failed { message: "<down>" }, none.view_of()))
     assert failed.contains("role=\"alert\"><p>&lt;down&gt;</p>") && failed.contains("href=\"/search?q=a+b%26c\">Try again</a>")
 }
+
+test "outside text never forges the place of the jobs panel" {
+    let mark = "<!--inkpipe:jobs--><!--inkpipe:jobs-page-->"
+    let categories = Vec<str>.new()
+    categories.push(mark.clone())
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(inkpipe.domain.ProwlarrResult {
+        title: mark.clone(), guid: mark.clone(), magnet_url: .Some("magnet:?dn=${mark}"), download_url: .None,
+        size: 1, seeders: 1, indexer: mark.clone(), categories: move categories, publish_date: .Some(mark.clone()),
+    })
+    let actions = Vec<SelectionAction>.new()
+    actions.push(SelectionAction { label: "Get", path: "/get" })
+    let empty = Vec<inkpipe.domain.ProwlarrResult>.new()
+    let pages = [
+        listing_page(200, .Search, mark, .Results { items: move items, now_ms: 0 }, actions.view_of()),
+        listing_page(200, .Search, mark, .Results { items: move empty, now_ms: 0 }, actions.view_of()),
+        listing_page(502, .Search, mark, .Failed { message: mark.clone() }, actions.view_of()),
+        listing_page(200, .Search, mark, .Linked, actions.view_of()),
+    ]
+    // Only the shell's own place for the sidebar is left.
+    for page in pages {
+        assert std.text.count(markup(page), "<!--inkpipe:") == 1
+    }
+}

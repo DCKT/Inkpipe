@@ -20,6 +20,7 @@ pub layer JobsLive(live: bool, limits: SocketLimits): inkpipe.convert.Live
         if !inkpipe.web.shell.wants_jobs(response) { return move response }
         // Titles stay private to local pages, whichever page carries the panel.
         if !inkpipe.settings.local_request(req) { return inkpipe.web.shell.without_jobs(move response) }
-        inkpipe.web.shell.with_jobs(move response, current_panel(), live)
+        let origin = "http://${std.text.ascii_lower_str(req.header("Host") ?? "")}"
+        inkpipe.web.shell.with_jobs(move response, current_panel(), live, origin)
     }
 }

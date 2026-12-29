@@ -8,6 +8,8 @@ struct Hub {
     /// Serialises buffered application requests and settings reads, as one reactor did.
     gate: std.sync.Mutex<u64>,
     unlocked: std.sync.Atomic<u64>,
+    /// Set once accepting has stopped. Requests still waiting for `gate` then give up.
+    stopping: std.sync.Atomic<bool>,
     open_live: std.sync.Atomic<u64>,
     queue: inkpipe.kcc.Queue,
     converter: str,
@@ -471,7 +473,10 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
     }
     let request = request_of(start, body.view_of())
     let response = if !Unlocked.claims(start.head.method, path) {
-        hub.gate.with { _ => http.dispatch(router, mut request) }
+        hub.gate.with { _ =>
+            if hub.stopping.load(.SeqCst) { http.Response.text(503, "Inkpipe is shutting down.") }
+            else { http.dispatch(router, mut request) }
+        }
     } else if take_slot(hub.unlocked, hub.limits.unlocked) {
         defer free_slot(hub.unlocked)
         answer_watched(hub, client, start, body.view_of(), router)?

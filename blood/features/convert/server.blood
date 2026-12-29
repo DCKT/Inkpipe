@@ -257,6 +257,7 @@ pub fn serve(listener: std.os.Fd, config: Config)
         registry: std.sync.Mutex.new(Registry {}),
         gate: std.sync.Mutex.new(0u64),
         unlocked: std.sync.Atomic.new(0u64),
+        stopping: std.sync.Atomic.new(false),
         open_live: std.sync.Atomic.new(0u64),
         queue: move queue,
         converter: move converter,
@@ -285,6 +286,7 @@ pub fn serve(listener: std.os.Fd, config: Config)
         try { accept_until(hub, listener, pending)? } catch {
             error => failed = .Some(move error),
         }
+        hub.stopping.store(true, .SeqCst)
         // Kill the converter first and let it report, then release every waiting handler.
         hub.queue.shutdown()
         std.tasks.Task.join_ok(move converting)

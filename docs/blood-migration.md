@@ -136,8 +136,18 @@ Open limitations:
 
 | Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Review                                                        |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                                                                                | pending                                                       |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                                                                                | Opus reviewed `5efeba25cc`: revise. Fixes awaiting re-review. |
 | D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with D1 at `5efeba25cc` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. Five full runs each passed 120 of 121 tests: a release named like the jobs marker is altered in the JSON API until D1's fix is merged. `bun run test` (1132) and typecheck passed. | Opus reviewed `b7f30a1ff8`: revise. Fixes awaiting re-review. |
+
+D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
+converged after clear completed; text half-typed in Settings survived a panel
+update with no reload; a row inserted by SQL appeared within 15 s; after SIGTERM
+"Updates disconnected" showed after about 11 s, and after a restart the panel
+reconnected in 1.4 s and 11.8 s in two runs, with interrupted jobs shown as
+failed; clear completed worked from the keyboard with its confirmation; a
+conversion ran beside the live panel; HTML in a title was shown as text; no
+horizontal overflow at 320 or 390 px; without assets the static panel had no
+scripts.
 
 D2 browser check at `b7f30a1ff8` (integrator, headless Chrome, fake Prowlarr):
 the unconfigured page links to Settings. After saving Prowlarr settings, a

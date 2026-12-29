@@ -1,8 +1,26 @@
 namespace inkpipe.jobs
 
-/// The database could not be read or written.
 @derive(Copy, Show)
-pub enum JobFailure { Unavailable }
+pub enum JobFailure {
+    /// The database could not be read or written.
+    Unavailable,
+    /// Another writer held the database for too long.
+    Busy,
+    /// Another server owns the jobs of this data directory.
+    NotOwner,
+}
+
+/// Whether this server may change jobs.
+@derive(Copy, Eq, Show)
+pub enum Ownership {
+    Owned,
+    /// Another server holds the lock. Asked again on every operation.
+    Elsewhere,
+    /// The lock is ours, but interrupted jobs could not be failed yet.
+    Unready,
+}
+
+pub const READ_ONLY: str = "Another Inkpipe server is using this data directory for jobs. They are read-only here."
 
 /// Moves after every stored change. `cleared` also moves when jobs were removed, even none.
 @derive(Copy, Eq)
@@ -11,15 +29,34 @@ pub struct Version {
     pub revision: u64,
 }
 
-/// The counters publishers and subscribers share. Subscribers read the database again when
-/// they move, so publishing never waits for a subscriber and nothing is queued for one.
+/// What the publishers and subscribers of one server share. Subscribers read the database
+/// again when the counters move, so publishing never waits for one and nothing is queued.
 pub struct Changes {
     cleared: std.sync.Atomic<u64>,
     revision: std.sync.Atomic<u64>,
+    /// Set once the lock is ours and interrupted jobs are failed.
+    owned: std.sync.Atomic<bool>,
+    claiming: std.sync.Atomic<bool>,
 }
 
 pub fn Changes.new() -> Changes {
-    Changes { cleared: std.sync.Atomic.new(0u64), revision: std.sync.Atomic.new(0u64) }
+    Changes {
+        cleared: std.sync.Atomic.new(0u64), revision: std.sync.Atomic.new(0u64),
+        owned: std.sync.Atomic.new(false), claiming: std.sync.Atomic.new(false),
+    }
+}
+
+/// The open `jobs.lock` of the data directory. Whoever locks it may change the jobs.
+/// A layer cannot hold a descriptor across threads, so this is its number: hand it to
+/// `close_lock` when done.
+pub fn open_lock(data: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
+    std.os.into_raw(move lock)
+}
+
+/// Releases the lock.
+pub fn close_lock(lock: i32) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(std.os.from_raw(lock))
 }
 
 /// The job service of the running server, safe to call from any thread.
@@ -27,6 +64,8 @@ pub fn Changes.new() -> Changes {
 /// Force-clear deletes the records of running jobs and stops nothing. A producer learns of
 /// it when `update` answers `false`, and must then abandon the work. IDs are never reused.
 pub service Jobs {
+    /// Take the jobs over if nobody owns them. The first time, this fails interrupted ones.
+    fn claim() -> Ownership
     /// A new job in the `Uploading` stage.
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure }
     /// `false` once the job has been deleted. Progress is kept between 0 and 100.
@@ -38,15 +77,25 @@ pub service Jobs {
     fn version() -> Version
 }
 
-/// Jobs in the migrated database at `path`. Each change is committed, then announced.
-pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, inkpipe.db.Native, std.Unsafe } {
+/// Producers run on their own threads and can wait for another writer.
+const PRODUCER_BUSY_MS: i32 = 5000
+/// Everything else may run under the application lock, or retries by itself.
+const BUSY_MS: i32 = 250
+const INTERRUPTED: str = "Interrupted by a server restart"
+
+/// Each change is committed, then announced. Only the owner changes jobs.
+pub layer StoredJobs(database: str, lock: i32, changes: Changes): Jobs needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    fn claim() -> Ownership { claim_jobs(database, lock, changes) }
+
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
         let now = std.sys.Clock.wall().ns / 1_000_000
         let job = try {
-            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            let db = inkpipe.db.Connection.open(database, PRODUCER_BUSY_MS)?
             defer inkpipe.db.Connection.close(move db)
             inkpipe.store.create_job(mut db, title, now)?
         } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail JobFailure.Unavailable,
         }
         bump(changes.revision)
@@ -54,12 +103,14 @@ pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, i
     }
 
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
         let stored = bounded(change)
         let job = try {
-            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            let db = inkpipe.db.Connection.open(database, PRODUCER_BUSY_MS)?
             defer inkpipe.db.Connection.close(move db)
             inkpipe.store.update_job(mut db, id, stored.clone())?
         } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail JobFailure.Unavailable,
         }
         if job is .None { return false }
@@ -68,21 +119,25 @@ pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, i
     }
 
     fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {
+        let _ = claim_jobs(database, lock, changes)
         try {
-            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            let db = inkpipe.db.Connection.open(database, BUSY_MS)?
             defer inkpipe.db.Connection.close(move db)
             inkpipe.store.list_jobs(mut db)?
         } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail JobFailure.Unavailable,
         }
     }
 
     fn clear_completed() -> i64 fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
         let deleted = try {
-            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            let db = inkpipe.db.Connection.open(database, BUSY_MS)?
             defer inkpipe.db.Connection.close(move db)
             inkpipe.store.delete_completed_jobs(mut db)?
         } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail JobFailure.Unavailable,
         }
         bump(changes.cleared)
@@ -91,11 +146,13 @@ pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, i
     }
 
     fn clear_active() -> i64 fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
         let deleted = try {
-            let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+            let db = inkpipe.db.Connection.open(database, BUSY_MS)?
             defer inkpipe.db.Connection.close(move db)
             inkpipe.store.delete_active_jobs(mut db)?
         } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
             _ => fail JobFailure.Unavailable,
         }
         bump(changes.cleared)
@@ -104,24 +161,70 @@ pub layer StoredJobs(path: str, changes: Changes): Jobs needs { std.sys.Clock, i
     }
 
     fn version() -> Version {
+        // Sockets ask this often, so an open page notices when the jobs become ours.
+        let _ = claim_jobs(database, lock, changes)
         Version { cleared: changes.cleared.load(.SeqCst), revision: changes.revision.load(.SeqCst) }
     }
 }
 
-/// Producers, pages and subscribers use the database at once, so wait for another writer.
-const BUSY_MS: i32 = 5000
-const INTERRUPTED: str = "Interrupted by a server restart"
+fn require(owner: Ownership) fails { JobFailure } {
+    match owner {
+        .Owned => (),
+        .Elsewhere => fail JobFailure.NotOwner,
+        .Unready => fail JobFailure.Unavailable,
+    }
+}
 
-/// Jobs run inside the server, so none that is still active at startup can progress.
-/// Call before serving, and only from the process that owns the data directory.
-pub fn fail_interrupted(path: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { JobFailure } {
+fn claim_jobs(database: str, lock: i32, changes: Changes) -> Ownership needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    if changes.owned.load(.SeqCst) { return .Owned }
+    // One thread recovers. The others wait for its answer rather than give a wrong one.
+    loop {
+        let (taken, _) = changes.claiming.compare_exchange(false, true, .SeqCst, .SeqCst)
+        if !taken { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    defer changes.claiming.store(false, .SeqCst)
+    recover(database, lock, changes)
+}
+
+/// Runs while `claiming` is set. Jobs run inside the owning server, so once the lock is ours none
+/// that is still active can progress.
+fn recover(database: str, lock: i32, changes: Changes) -> Ownership needs { std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    if changes.owned.load(.SeqCst) { return .Owned }
+    let fd = std.os.from_raw(lock)
+    let locked = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move fd)
+    if !locked { return .Elsewhere }
+    let failed = try { fail_interrupted(database)? } catch {
+        JobFailure.Unavailable => return .Unready,
+        JobFailure.Busy => return .Unready,
+        JobFailure.NotOwner => return .Unready,
+    }
+    changes.owned.store(true, .SeqCst)
+    // Open panels showed the jobs as read-only.
+    bump(changes.revision)
+    if failed > 0 {
+        std.sys.Stdio.eprintln("Marked ${failed} interrupted job(s) as FAILED")
+    }
+    .Owned
+}
+
+fn fail_interrupted(database: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { JobFailure } {
     try {
-        let db = inkpipe.db.Connection.open(path, BUSY_MS)?
+        let db = inkpipe.db.Connection.open(database, BUSY_MS)?
         defer inkpipe.db.Connection.close(move db)
         inkpipe.store.fail_active_jobs(mut db, INTERRUPTED)?.len()
     } catch {
+        inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
         _ => fail JobFailure.Unavailable,
     }
+}
+
+fn sqlite_failure(code: i32) -> JobFailure {
+    let error = inkpipe.db.SqliteFailure { code }
+    if error.is_locked() { .Busy } else { .Unavailable }
 }
 
 fn bump(counter: std.sync.Atomic<u64>) {

@@ -1,7 +1,6 @@
 namespace inkpipe.jobs
 
 const PANEL_REFRESH_NS: u64 = 15_000_000_000
-const RETRY_NS: u64 = 2_000_000_000
 
 /// Tests inject shorter ones.
 @derive(Copy)
@@ -15,6 +14,8 @@ pub struct SocketLimits {
     pub write_ns: u64 = 5_000_000_000,
     /// How often the page socket says it is still there.
     pub beat_ns: u64 = 5_000_000_000,
+    /// How long after a failed read the next one is tried.
+    pub retry_ns: u64 = 1_000_000_000,
     /// Largest message accepted from a client, which has nothing to say.
     pub message_bytes: u64 = 4096,
 }
@@ -87,13 +88,17 @@ fn job_messages(mut told: Told, mut tx: std.bytes.Bytes) needs { Jobs } fails { 
     told.version = .Some(version)
 }
 
-fn panel_message(mut told: Told, mut tx: std.bytes.Bytes) needs { Jobs, std.sys.Clock } {
-    told.version = .Some(Jobs.version())
-    let fragment = inkpipe.web.shell.jobs_fragment(current_panel())
+/// `false` when the jobs could not be read. The version then stays unseen, so it is retried.
+fn panel_message(mut told: Told, mut tx: std.bytes.Bytes) -> bool needs { Jobs, std.sys.Clock } {
+    let version = Jobs.version()
+    let panel = current_panel()
+    let fragment = inkpipe.web.shell.jobs_fragment(panel)
     if fragment != told.fragment {
         text_frame(mut tx, fragment)
         told.fragment = move fragment
     }
+    told.version = if panel.unavailable { .None } else { .Some(version) }
+    !panel.unavailable
 }
 
 /// One client frame already decoded. `false` ends the session after `tx` is sent.
@@ -130,6 +135,16 @@ fn answer(frame: http.WsFrame, mut message: Option<u64>, mut tx: std.bytes.Bytes
     true
 }
 
+/// The decoder refuses text that is not UTF-8 along with broken headers. It is the text if
+/// the same frame decodes as binary.
+fn bad_text(frame: [u8], limit: u64) -> bool {
+    if frame.len == 0 || frame[0] != 0x81u8 { return false }
+    let binary = std.bytes.Bytes.new()
+    binary.push_byte(0x82u8)
+    binary.push_bytes(frame[1..frame.len])
+    http.ws_decode_frame(binary.view_of(), limit) is .Frame { .. }
+}
+
 /// Handle every whole frame in `rx` and keep the rest.
 fn receive(mut rx: std.bytes.Bytes, mut message: Option<u64>, mut tx: std.bytes.Bytes, limit: u64) -> bool {
     let at = 0u64
@@ -137,7 +152,7 @@ fn receive(mut rx: std.bytes.Bytes, mut message: Option<u64>, mut tx: std.bytes.
         match http.ws_decode_frame(rx.view_range(at, rx.len()), limit) {
             .Incomplete => break true,
             .Malformed => {
-                close_frame(mut tx, 1002)
+                close_frame(mut tx, if bad_text(rx.view_range(at, rx.len()), limit) { 1007 } else { 1002 })
                 break false
             },
             .TooLarge { .. } => {
@@ -227,21 +242,25 @@ fn session(mut socket: http.Socket, request: http.Request, pending: [u8], panel:
     let pinged = heard
     let beaten = 0u64
     let looked = 0u64
+    // A deadline, not a time in the past, so that no subtraction can go below zero.
+    let retry_at = 0u64
     loop {
         let now = std.sys.Clock.now()
         if panel {
             // Ages change without the jobs, so the panel is also rendered now and then.
-            if told.version != .Some(Jobs.version()) || now - looked >= PANEL_REFRESH_NS {
-                panel_message(mut told, mut tx)
+            if now >= retry_at && (told.version != .Some(Jobs.version()) || now - looked >= PANEL_REFRESH_NS) {
                 looked = now
+                if !panel_message(mut told, mut tx) { retry_at = now + limits.retry_ns }
             }
             if now - beaten >= limits.beat_ns {
                 text_frame(mut tx, inkpipe.web.shell.jobs_beat())
                 beaten = now
             }
-        } else if now - looked >= limits.poll_ns {
-            try { job_messages(mut told, mut tx)? ; looked = now } catch {
-                JobFailure.Unavailable => looked = now + RETRY_NS,
+        } else if now >= retry_at {
+            try { job_messages(mut told, mut tx)? } catch {
+                JobFailure.Unavailable => retry_at = now + limits.retry_ns,
+                JobFailure.Busy => retry_at = now + limits.retry_ns,
+                JobFailure.NotOwner => retry_at = now + limits.retry_ns,
             }
         }
         let open = receive(mut rx, mut message, mut tx, limits.message_bytes)

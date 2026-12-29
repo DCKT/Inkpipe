@@ -14,17 +14,18 @@ test "the composed server recovers jobs and serves them beside the other routes"
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
         init_settings(data)?
         let database = "${data}/inkpipe.db"
-        provide { inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()) } {
+        let before = inkpipe.jobs.open_lock(data)?
+        provide { inkpipe.jobs.StoredJobs(database, before, inkpipe.jobs.Changes.new()) } {
             let _ = inkpipe.jobs.Jobs.create("left running")?
         }
-        let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
-        defer std.sys.Fs.close_quiet(move lock)
-        recover_jobs(lock, database)?
+        inkpipe.jobs.close_lock(before)
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         provide {
-            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false),
             inkpipe.convert.NoUnlocked, inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
         } {
@@ -48,6 +49,45 @@ test "the composed server recovers jobs and serves them beside the other routes"
                 let form = "Origin: http://127.0.0.1:${port}\r\nContent-Length: 0\r\n"
                 assert begins(text_wire(port, "POST /jobs/clear HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${form}\r\n")?, "303")
                 assert without_head(fetch(port, "/api/jobs")?) == "{\"jobs\":[]}"
+            }
+        }
+    }
+}
+
+test "text from outside never changes a JSON response" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-jobs-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let database = "${data}/inkpipe.db"
+        let marked = "x <!--inkpipe:jobs--> y <!--inkpipe:jobs-page--> </head> z"
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide {
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false),
+            inkpipe.convert.NoUnlocked, inkpipe.jobs.JobsLive(true, inkpipe.jobs.SocketLimits {}),
+        } {
+            let _ = inkpipe.jobs.Jobs.create(marked)?
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let listed = without_head(fetch(port, "/api/jobs")?)
+                assert listed.contains("\"title\":\"${marked}\"") && !listed.contains("jobs-list")
+                let body = "{\"general\": {\"publicUrl\": \"https://example.invalid/<!--inkpipe:jobs-->\"}}"
+                assert begins(send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(body).view_of())?, "200")
+                let settings = without_head(fetch(port, "/api/settings")?)
+                assert settings.contains("<!--inkpipe:jobs-->") && !settings.contains("jobs-list")
+                let page = fetch(port, "/settings")?
+                assert page.contains("&lt;!--inkpipe:jobs--&gt;")
+                assert std.text.split(page, "id=\"jobs-list\"").len() == 2
+                let origin = "http://127.0.0.1:${port}"
+                assert page.contains("script-src ${origin}/htmx.min.js ${origin}/ws.js; connect-src 'self'")
             }
         }
     }

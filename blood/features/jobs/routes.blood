@@ -35,13 +35,22 @@ pub layer Routes: http.App needs { http.App, Jobs } {
     }
 }
 
-fn storage_failure(message: str) -> http.Response {
-    http.Response.json(500, inkpipe.domain.ApiError.InternalServerError { message: message.clone() })
+fn failure(error: JobFailure, message: str) -> (u16, str) {
+    match error {
+        .Unavailable => (500, message.clone()),
+        .Busy => (503, "The job database is busy. Try again."),
+        .NotOwner => (503, READ_ONLY.clone()),
+    }
+}
+
+fn api_failure(error: JobFailure, message: str) -> http.Response {
+    let (status, message) = failure(error, message)
+    http.Response.json(status, inkpipe.domain.ApiError.InternalServerError { message })
 }
 
 fn list_response() -> http.Response needs { Jobs } {
     let jobs = try { Jobs.list()? } catch {
-        JobFailure.Unavailable => return storage_failure("Could not load jobs"),
+        error => return api_failure(error, "Could not load jobs"),
     }
     let listed: Vec<ListedJob> = []
     for job in jobs { listed.push(listed_job(job)) }
@@ -54,7 +63,7 @@ fn delete(active: bool) -> i64 needs { Jobs } fails { JobFailure } {
 
 fn deletion(active: bool) -> http.Response needs { Jobs } {
     try { http.Response.json(200, Deleted { deleted: delete(active)? }) } catch {
-        JobFailure.Unavailable => storage_failure("Could not clear jobs"),
+        error => api_failure(error, "Could not clear jobs"),
     }
 }
 
@@ -67,6 +76,9 @@ fn submitted(req: http.Request, active: bool) -> http.Response needs { Jobs } {
         let _ = delete(active)?
         inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs"))
     } catch {
-        JobFailure.Unavailable => inkpipe.web.shell.jobs_page(500, "Could not clear jobs. Try again."),
+        error => {
+            let (status, message) = failure(error, "Could not clear jobs. Try again.")
+            inkpipe.web.shell.jobs_page(status, message)
+        },
     }
 }

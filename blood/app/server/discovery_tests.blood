@@ -96,11 +96,13 @@ test "a slow search delays nothing and a late answer stays in its own response" 
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
         provide {
-            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
             ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent,
-            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
+            inkpipe.jobs.JobsLive(true, inkpipe.jobs.SocketLimits {}),
         } {
             let _ = inkpipe.jobs.Jobs.create("queued book")?
             scope {
@@ -118,6 +120,9 @@ test "a slow search delays nothing and a late answer stays in its own response" 
                 assert page_of(port, "/").starts_with("HTTP/1.1 200 ")
                 assert page_of(port, "/api/settings").starts_with("HTTP/1.1 200 ")
                 let newer = page_of(port, "/search?q=newer")
+                // The live panel comes with its two scripts, named exactly in the policy.
+                assert newer.contains("src=\"/ws.js\"") && newer.contains("ws-connect=\"/jobs/ws\"")
+                assert newer.contains("script-src http://127.0.0.1:${port}/htmx.min.js http://127.0.0.1:${port}/ws.js;")
                 assert newer.starts_with("HTTP/1.1 200 ") && newer.contains("Newer result") && newer.contains("value=\"newer\"") && newer.contains("queued book")
                 mark("${data}/release")
                 let late = std.tasks.Task.join_ok(move older)
@@ -129,9 +134,11 @@ test "a slow search delays nothing and a late answer stays in its own response" 
                 let typed = raw_reply(port, followed(port, "/search?q=%3Cx%3E", "cross-site", "navigate", "document"))
                 assert typed.starts_with("HTTP/1.1 200 ") && typed.contains("value=\"&lt;x&gt;\"")
                 assert typed.contains("followed a link from another site") && !typed.contains("queued book")
+                assert !typed.contains("<script") && !typed.contains("script-src") && !typed.contains("inkpipe:jobs")
                 let latest = raw_reply(port, followed(port, "/latest", "same-site", "navigate", "document"))
                 assert latest.starts_with("HTTP/1.1 200 ") && latest.contains("href=\"/latest\">Refresh</a>")
                 assert latest.contains("followed a link from another site") && !latest.contains("queued book")
+                assert !latest.contains("<script") && !latest.contains("script-src")
                 for refused in [
                     followed(port, "/api/search?q=x", "cross-site", "navigate", "document"),
                     followed(port, "/api/latest", "same-site", "navigate", "document"),
@@ -335,8 +342,10 @@ test "a release named like the jobs panel marker reaches both forms unchanged" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
         provide {
-            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, inkpipe.jobs.Changes.new()),
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
             ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent,
             inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
@@ -352,7 +361,12 @@ test "a release named like the jobs panel marker reaches both forms unchanged" {
                 let api = page_of(port, "/api/search?q=x")
                 assert api.contains("\"title\":\"${title}\"")
                 let page = page_of(port, "/search?q=x")
-                assert page.contains("&lt;!--inkpipe:jobs--&gt; &lt;!--inkpipe:jobs-page--&gt;")
+                // As a result title, and in the query field.
+                assert page.contains("class=\"release-title\">&lt;!--inkpipe:jobs--&gt; &lt;!--inkpipe:jobs-page--&gt;<div>")
+                let marked = "%3C%21--inkpipe%3Ajobs--%3E"
+                let shown = "value=\"&lt;!--inkpipe:jobs--&gt;\""
+                let linked = raw_reply(port, followed(port, "/search?q=${marked}", "cross-site", "navigate", "document"))
+                assert linked.contains(shown) && !linked.contains("<!--inkpipe:")
             }
         }
     }

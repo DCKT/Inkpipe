@@ -68,6 +68,9 @@ every handler busy.
 
 ## Routes outside the application lock
 
+Once shutdown starts, a request still waiting for the application lock is not
+run; it gets a 503 if its connection is still open.
+
 A route that waits on the network must not hold the lock, or every page waits
 with it. Implement `Unlocked` ([unlocked.blood](unlocked.blood)) and provide it
 in [the server](../../app/server/main.blood), where discovery's `Concurrent` is

@@ -11,6 +11,7 @@ priv layer SlowPages(data: str, silent: u16): http.App needs { std.sys.Clock, st
             while !present(released) { std.sys.Clock.sleep(std.time.millis(5)) }
             return http.Response.text(200, "slow done")
         }
+        if req.path() == b"/page" { mark("${data}/paged") }
         if req.path() == b"/silent" {
             try {
                 let socket = open_socket(silent)?
@@ -100,3 +101,35 @@ test "shutdown does not wait for an unlocked route stalled on the network" {
         }
     }
 }
+
+test "a request still waiting for the application lock is not run once shutdown starts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
+            scope {
+                let server = fork { run_server(listener, data, "", test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/release")
+                let holding = open_socket(port)?
+                defer holding.close()
+                send_get(port, mut holding, "/slow")?
+                await_file("${data}/waiting")?
+                let queued = open_socket(port)?
+                defer queued.close()
+                send_get(port, mut queued, "/page")?
+                stop_server(data)
+                // Long enough for the accept loop, which looks every 100 ms, to have stopped.
+                pause_for(std.time.millis(1000))
+                mark("${data}/release")
+            }
+        }
+        // Joined by now. Whether either answer got out depends on when the sockets were cancelled.
+        assert !present("${data}/paged")
+    }
+}
+
+priv fn pause_for(time: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(time) }
