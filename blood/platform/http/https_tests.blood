@@ -24,7 +24,7 @@ test "HTTPS rejects cleartext URLs and reports a stalled handshake timeout" {
 }
 
 test "HTTPS validates a TLS certificate and bounds response bytes" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-https")?
         defer std.test.TempDir.close_quiet(move temp)
         let cert = temp.join("cert.pem")?

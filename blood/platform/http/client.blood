@@ -1,0 +1,185 @@
+namespace inkpipe.platform.http
+
+// Outbound HTTP through the system curl. Curl reads the address and headers from stdin, so
+// credentials never appear in its arguments or environment.
+
+priv const MAX_URL: u64 = 16 * 1024
+priv const MAX_HEADERS: u64 = 8 * 1024
+priv const MAX_REPLY: u64 = 16 * 1024 * 1024
+priv const MAX_TIMEOUT_MS: u64 = 60_000
+/// How often a waiting request looks for cancellation and its deadline.
+priv const POLL_NS: u64 = 50_000_000
+
+@derive(Copy)
+pub enum HttpMethod { Get }
+
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct HttpRequest {
+    pub method: HttpMethod = .Get,
+    pub url: str,
+    pub headers: Vec<HttpHeader>,
+}
+
+/// Redirects are never followed and certificates are always verified.
+pub struct HttpOptions {
+    pub timeout_ms: u64 = 10_000,
+    pub max_body: u64 = 1_048_576,
+    /// An operator-supplied authority, in addition to the system ones.
+    pub ca_file: Option<str> = .None,
+}
+
+pub struct HttpReply {
+    pub status: u16,
+    pub body: std.bytes.Bytes,
+}
+
+/// No variant carries the address or a header value.
+@derive(Copy, Show)
+pub enum HttpError {
+    InvalidRequest,
+    Unresolved,
+    Refused,
+    Timeout,
+    /// The calling task scope was cancelled.
+    Cancelled,
+    UntrustedCertificate,
+    BodyTooLarge,
+    Transport { code: u8 },
+    InvalidResponse,
+    Unavailable,
+}
+
+priv fn visible(value: str) -> bool {
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte < 32 || byte == 127 { return false }
+    }
+    true
+}
+
+priv fn token(value: str) -> bool {
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if !(std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_') { return false }
+    }
+    value.len() > 0
+}
+
+/// One quoted curl configuration value. Control bytes are refused before this.
+priv fn quoted(mut config: str, option: str, value: str) {
+    config.push(option)
+    config.push(" = \"")
+    let escaped = std.text.replace(value, "\\", "\\\\")
+    config.push(std.text.replace(escaped, "\"", "\\\""))
+    config.push("\"\n")
+}
+
+priv fn curl_config(request: HttpRequest) -> str fails { HttpError } {
+    let url = request.url.clone()
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > MAX_URL ||
+        !visible(url) || url.contains(" ") {
+        fail HttpError.InvalidRequest
+    }
+    let config = ""
+    quoted(mut config, "url", url)
+    let total = 0u64
+    for header in request.headers.view_of() {
+        total += header.name.len() + header.value.len()
+        if total > MAX_HEADERS || !token(header.name) || !visible(header.value) || header.value.trim() == "" {
+            fail HttpError.InvalidRequest
+        }
+        quoted(mut config, "header", "${header.name}: ${header.value}")
+    }
+    config
+}
+
+priv fn exit_error(exit: std.sys.Exit) fails { HttpError } {
+    match exit {
+        .Code { code: 0 } => (),
+        .Code { code: 6 } => fail HttpError.Unresolved,
+        .Code { code: 7 } => fail HttpError.Refused,
+        .Code { code: 28 } => fail HttpError.Timeout,
+        .Code { code: 60 } => fail HttpError.UntrustedCertificate,
+        .Code { code: 63 } => fail HttpError.BodyTooLarge,
+        .Code { code } => fail HttpError.Transport { code },
+        _ => fail HttpError.InvalidResponse,
+    }
+}
+
+priv fn broken_pipe() -> HttpError {
+    if std.tasks.scope_cancelled() { .Cancelled } else { .Unavailable }
+}
+
+/// Feed curl and collect its output until it closes the pipe.
+priv fn exchange(mut child: std.sys.IoChild, config: str, options: HttpOptions) -> std.bytes.Bytes
+    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    try { child.write_all(config)? } catch { std.sys.IoError { .. } => fail broken_pipe() }
+    child.close_stdin()
+    let deadline = std.sys.Clock.now() + (options.timeout_ms + 1000) * 1_000_000
+    let out = std.bytes.Bytes.new()
+    loop {
+        if std.tasks.scope_cancelled() { fail HttpError.Cancelled }
+        if std.sys.Clock.now() >= deadline { fail HttpError.Timeout }
+        let count: Option<u64> = try { .Some(child.read_stdout_within(mut out, POLL_NS)?) } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => .None,
+            std.sys.IoError { .. } => fail broken_pipe(),
+        }
+        if count == .Some(0) { return out }
+        if out.len() > options.max_body + 3 { fail HttpError.BodyTooLarge }
+    }
+}
+
+/// One bounded request. The curl child is killed and reaped on every failure and on cancellation.
+pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) -> HttpReply
+    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    if options.timeout_ms < 1 || options.timeout_ms > MAX_TIMEOUT_MS || options.max_body > MAX_REPLY {
+        fail HttpError.InvalidRequest
+    }
+    let config = curl_config(request)?
+    let fraction = "${1000 + options.timeout_ms % 1000}"
+    let timeout = "${options.timeout_ms / 1000}.${fraction[1..4]}"
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    // `-q` must come first: it stops curl from reading the user's configuration.
+    cmd.args = [
+        "-q", "--silent", "--globoff", "--disallow-username-in-url", "--proto", "=http,https",
+        "--proto-redir", "=http,https", "--max-time", timeout, "--max-filesize", "${options.max_body}",
+        "--write-out", "%{http_code}",
+    ]
+    if options.ca_file is .Some(ca) {
+        cmd.args.push("--cacert")
+        cmd.args.push(ca.clone())
+    }
+    cmd.args.push("--config")
+    cmd.args.push("-")
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+    } catch { std.sys.IoError { .. } => fail HttpError.Unavailable }
+    let body = try { exchange(mut child, config, options)? } catch {
+        error => {
+            child.abort()
+            fail error
+        },
+    }
+    let exit = try { child.close_exit()? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail HttpError.Timeout,
+        _ => fail HttpError.Unavailable,
+    }
+    exit_error(exit)?
+    if body.len() < 3 { fail HttpError.InvalidResponse }
+    let status_at = body.len() - 3
+    let status: u16 = 0
+    for byte in body.view_range(status_at, body.len()) {
+        if byte < 48 || byte > 57 { fail HttpError.InvalidResponse }
+        status = status * 10 + (byte - 48).to_u16()
+    }
+    if status < 100 || status > 599 { fail HttpError.InvalidResponse }
+    body.truncate(status_at)
+    HttpReply { status, body: move body }
+}

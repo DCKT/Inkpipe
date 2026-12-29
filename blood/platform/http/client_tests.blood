@@ -1,0 +1,149 @@
+namespace inkpipe.platform.http
+
+priv const KEY: str = "fixture \"key\" \\ # @not-a-file"
+
+priv fn sent_head(mut socket: http.Socket) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let head = std.bytes.Bytes.new()
+    while std.bytes.find(head.view_of(), 0, head.len(), b"\r\n\r\n") == head.len() {
+        if read_socket(mut socket, mut head, 4096, std.sys.Clock.now() + 2_000_000_000)? == 0 { break }
+    }
+    std.bytes.to_str(head.view_of()) ?? ""
+}
+
+/// Answer one connection and return the request head it received.
+priv fn answer_once(listener: std.os.Fd, reply: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let head = sent_head(mut socket)?
+    // A client that stops reading at its limit is expected here.
+    try { write_socket(mut socket, reply, std.sys.Clock.now() + 2_000_000_000)? } catch { std.sys.IoError { .. } => () }
+    head
+}
+
+priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+priv fn replied(url: str, name: str, value: str) -> Option<HttpReply>
+    needs { std.sys.Process, std.sys.Clock } {
+    let headers = Vec<HttpHeader>.new()
+    headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    try { .Some(http_send(HttpRequest { url: url.clone(), headers: move headers })?) } catch { _ => .None }
+}
+
+priv fn failure(url: str, options: HttpOptions = HttpOptions {}) -> Option<HttpError>
+    needs { std.sys.Process, std.sys.Clock } {
+    try {
+        let _ = http_send(HttpRequest { url: url.clone(), headers: Vec<HttpHeader>.new() }, options)?
+        .None
+    } catch { error => .Some(error) }
+}
+
+test "a GET sends its headers verbatim and returns status and body without following redirects" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork {
+                try {
+                    answer_once(listener, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved")?
+                } catch { _ => "" }
+            }
+            let reply = replied("http://127.0.0.1:${port}/a/b?x=1&y=%22", "X-Api-Key", KEY)
+            let received = std.tasks.Task.join_ok(move server)
+            assert received.starts_with("GET /a/b?x=1&y=%22 HTTP/1.1\r\n")
+            assert received.contains("X-Api-Key: ${KEY}\r\n")
+            let .Some(answer) = reply else { assert false; return }
+            assert answer.status == 302 && answer.body.view_of() == b"moved"
+        }
+    }
+}
+
+test "oversized, malformed, stalled and refused requests are told apart" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let url = "http://127.0.0.1:${port}/"
+        scope {
+            // Nothing accepts yet: the connection opens and no byte comes back.
+            let started = std.sys.Clock.now()
+            assert failure(url, HttpOptions { timeout_ms: 200 }) is .Some(.Timeout)
+            assert std.sys.Clock.now() - started < 5_000_000_000
+            let drained = fork { try { answer_once(listener, "")? } catch { _ => "" } }
+            let _ = std.tasks.Task.join_ok(move drained)
+
+            // Without a declared length the limit applies while reading.
+            let long = std.text.repeat("x", 64)
+            let server = fork {
+                try {
+                    let _ = answer_once(listener, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n${long}")?
+                    let _ = answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n${long}")?
+                    let _ = answer_once(listener, "not http at all\r\n\r\n")?
+                    answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\nshort")?
+                } catch { _ => "" }
+            }
+            defer std.tasks.Task.join_ok(move server)
+            assert failure(url, HttpOptions { max_body: 32 }) is .Some(.BodyTooLarge)
+            assert failure(url, HttpOptions { max_body: 32 }) is .Some(.BodyTooLarge)
+            assert failure(url) is .Some(.Transport { .. })
+            assert failure(url) is .Some(.Transport { .. })
+        }
+        let unused = unused_port()?
+        assert failure("http://127.0.0.1:${unused}/") is .Some(.Refused)
+    }
+}
+
+test "addresses and headers that could rewrite the curl configuration are refused" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        for url in ["", "ftp://127.0.0.1/", "file:///etc/hosts", "http://127.0.0.1/\nheader = \"A: b\"",
+                    "http://127.0.0.1/a b", "@/etc/hosts"] {
+            assert failure(url) is .Some(.InvalidRequest)
+        }
+        for (name, value) in [("X-Api-Key", "a\r\nX: y"), ("X-Api-Key", "a\nurl = \"b\""), ("X-Api-Key", ""),
+                              ("@/etc/hosts", "a"), ("Bad Name", "a")] {
+            let headers = Vec<HttpHeader>.new()
+            headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+            let refused = try {
+                let _ = http_send(HttpRequest { url: "http://127.0.0.1:1/", headers: move headers })?
+                false
+            } catch { error => error is .InvalidRequest }
+            assert refused
+        }
+    }
+}
+
+test "a header value never reaches the arguments or environment of the child" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let secret = "fixture-secret-${port}"
+        scope {
+            // Holds the request open and lists processes while curl waits for the reply.
+            let server = fork {
+                try {
+                    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+                    defer socket.close()
+                    let head = sent_head(mut socket)?
+                    let ps = std.sys.command("/bin/ps")
+                    ps.args = ["eww", "-ax", "-o", "command="]
+                    let listed = std.sys.Process.run(ps)?.stdout.clone()
+                    write_socket(mut socket, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", std.sys.Clock.now() + 2_000_000_000)?
+                    "${head}\u{0}${listed}"
+                } catch { _ => "" }
+            }
+            let reply = replied("http://127.0.0.1:${port}/", "X-Api-Key", secret)
+            let seen = std.tasks.Task.join_ok(move server)
+            assert reply.map({ move answer => answer.status }) == .Some(200)
+            let split = std.text.find_byte_in(seen, 0, seen.len(), 0)
+            assert seen[0..split].contains(secret)
+            let processes = seen[split..seen.len()]
+            assert processes.contains("--max-filesize") && processes.contains("--config")
+            assert !processes.contains(secret)
+        }
+    }
+}
