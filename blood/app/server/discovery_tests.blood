@@ -257,6 +257,8 @@ priv fn hold_then_answer(listener: std.os.Fd, data: str, count: u64)
         let _ = provider_head(mut socket)?
         mark("${data}/next-held")
         await_mark("${data}/release")?
+        // A slow answer, so the server checks on its client several times first.
+        std.sys.Clock.sleep(std.time.millis(200))
         provider_reply(mut socket, "Served afterwards")
     } catch { _ => assert false }
 }
@@ -301,7 +303,6 @@ test "a search whose client leaves ends its provider request and frees its slot"
                     raw_reply(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nGET /ignored HTTP/1.1\r\n\r\n")
                 }
                 settle("${data}/next-held")
-                std.sys.Clock.sleep(std.time.millis(100))
                 mark("${data}/release")
                 let served = std.tasks.Task.join_ok(move patient)
                 assert served.starts_with("HTTP/1.1 200 ") && served.contains("Served afterwards")

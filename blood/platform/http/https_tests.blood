@@ -91,7 +91,7 @@ test "a request that could not run is an I/O failure, not a bad reply" {
             let outcome = try { let _ = https_get("https://127.0.0.1:1/")?; "answered" } catch {
                 std.sys.IoError { .. } => "io",
                 HttpsError.InvalidResponse => "bad reply",
-                _ => "other",
+                error => { let _ = dbg(error); "other" },
             }
             assert outcome == "io"
         }
