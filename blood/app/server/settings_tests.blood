@@ -272,3 +272,42 @@ priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails {
         std.os.Errno { code } => fail std.sys.io_of(code, path),
     }
 }
+
+priv fn refusal(root: str) -> str needs { std.sys.Fs, inkpipe.db.Native, std.os.Libc, std.Unsafe } {
+    try { init_settings(root)?; "" } catch { error => startup_line(error) }
+}
+
+test "a refused startup names the file and the cause" {
+    provide { std.os.Libc, std.sys.SystemFs, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-settings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        std.sys.Fs.create_dir_mode("${root}/data", 0o700)?
+        std.sys.Fs.symlink("${root}/data", "${root}/linked")?
+        let linked = refusal("${root}/linked")
+        assert linked.contains("${root}/linked: is a symlink") && !linked.contains("\n")
+        std.sys.Fs.create_dir_mode("${root}/data/inkpipe.db", 0o700)?
+        assert refusal("${root}/data").contains("${root}/data/inkpipe.db: is not a regular file")
+        std.sys.Fs.remove_tree("${root}/data/inkpipe.db")?
+        std.sys.write_text("${root}/data/inkpipe.db-wal", "")?
+        assert refusal("${root}/data").contains("${root}/data/inkpipe.db-wal: has no database")
+        std.sys.Fs.remove("${root}/data/inkpipe.db-wal")?
+        std.sys.write_text("${root}/data/inkpipe.db", "secret-content, not a database")?
+        let broken = refusal("${root}/data")
+        assert broken.contains("${root}/data/inkpipe.db: could not be migrated") && !broken.contains("secret-content")
+        let denied = startup_line(std.sys.io(.Denied, "/some/file"))
+        assert denied.starts_with("Inkpipe stopped: /some/file: ") && denied.contains(". Check that the user running Inkpipe owns it")
+        assert broken.ends_with("disk is not full")
+        std.sys.write_text("${root}/data/inkpipe.db", "")?
+        set_mode("${root}/data/inkpipe.db", 0o000u32)?
+        assert refusal("${root}/data").contains("inkpipe.db: cannot be opened for writing")
+    }
+}
+
+test "a file that cannot be made private is a refusal" {
+    provide { std.os.Libc } {
+        // Not an open descriptor, so fchmod fails.
+        let refused = try { owner_only(-1, "/data/inkpipe.db")?; "" } catch { error => startup_line(error) }
+        assert refused.contains("/data/inkpipe.db: cannot be made private")
+    }
+}

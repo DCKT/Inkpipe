@@ -23,6 +23,19 @@ layer SignalStop(signals: std.sys.SignalWatcher): inkpipe.convert.Stop needs { s
 }
 
 pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { http.RouteConflict } {
+    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try { run()? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln(startup_line(std.sys.io(kind, path)))
+                std.sys.Process.exit(1)
+            },
+            _ => ?
+        }
+    }
+}
+
+priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
@@ -34,28 +47,26 @@ pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
     // Opened before any thread starts, so every thread leaves these signals to the watcher.
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
-        init_settings(data)?
-        // Held while running: only one server at a time changes the jobs.
-        let lock = inkpipe.jobs.open_lock(data)?
-        defer inkpipe.jobs.close_lock(lock)
-        let live = inkpipe.jobs.live_assets(root.clone())
-        provide {
-            LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
-            inkpipe.settings.Api, inkpipe.jobs.Routes,
-            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(root.clone(), false),
-            inkpipe.discovery.Concurrent, inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
-        } {
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
-            defer std.sys.Net.close_quiet(move listener)
-            let bound = std.sys.Net.local_port(listener)?
-            std.sys.Stdio.write_out("${bound}\n")?
-            // Fails what a previous run left active, before anyone can see it.
-            if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
-            let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
-            provide { SignalStop(signals) } {
-                inkpipe.convert.serve(listener, config)?
-            }
+    init_settings(data)?
+    // Held while running: only one server at a time changes the jobs.
+    let lock = inkpipe.jobs.open_lock(data)?
+    defer inkpipe.jobs.close_lock(lock)
+    let live = inkpipe.jobs.live_assets(root.clone())
+    provide {
+        LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+        inkpipe.settings.Api, inkpipe.jobs.Routes,
+        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(root.clone(), false),
+        inkpipe.discovery.Concurrent, inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let bound = std.sys.Net.local_port(listener)?
+        std.sys.Stdio.write_out("${bound}\n")?
+        // Fails what a previous run left active, before anyone can see it.
+        if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
+        let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
+        provide { SignalStop(signals) } {
+            inkpipe.convert.serve(listener, config)?
         }
     }
 }
