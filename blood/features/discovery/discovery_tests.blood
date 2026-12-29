@@ -217,6 +217,30 @@ test "releases sort newest first, stably, with undated ones last" {
     assert std.text.join(titles, " ") == "new-1 new-2 old none-1 empty none-2"
 }
 
+priv fn empty_rows(count: u64) -> str { "[${std.text.repeat("{},", count - 1)}{}]" }
+
+test "a reply with too many releases or values is refused before it is parsed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert excess(std.bytes.of_str(empty_rows(20_000)).view_of()) is .None
+        assert excess(std.bytes.of_str(empty_rows(20_001)).view_of()) == .Some("it had more than 20000 releases")
+        let nested = "[{\"a\":[${std.text.repeat("1,", 2_000_000)}1]}]"
+        assert excess(std.bytes.of_str(nested).view_of()) == .Some("it held more than 2000000 values")
+        // Brackets and commas inside text are not structure, and an escaped quote does not end it.
+        let quoted = "[{\"title\":\"\\\"${std.text.repeat(",{[", 1_000_000)}\\\\\"}]"
+        assert excess(std.bytes.of_str(quoted).view_of()) is .None
+        assert parse_releases(std.bytes.of_str(quoted).view_of()) is .Some(_)
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        scope {
+            let server = fork { let _ = answer_once(listener, reply("200 OK", empty_rows(20_001))) }
+            defer std.tasks.Task.join_ok(move server)
+            assert message_of(ask(url, .Latest, ProviderLimits {})) == "Prowlarr latest failed: it had more than 20000 releases"
+        }
+    }
+}
+
 test "odd provider values are read leniently" {
     let body = "\u{feff}[{\"title\":7,\"guid\":true,\"size\":\"2048\",\"seeders\":3.9,\"magnetUrl\":5,\"categories\":[{\"name\":\"A\"},null,{}],\"publishDate\":4,\"indexer\":null,\"title\":\"last wins \\ud800\"},{\"size\":1e300,\"seeders\":\"many\",\"categories\":\"x\"},5]"
     assert parse_releases(std.bytes.of_str(body).view_of()) is .None

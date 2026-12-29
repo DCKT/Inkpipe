@@ -21,6 +21,47 @@ pub enum ProwlarrError {
 
 pub const NOT_CONFIGURED: str = "Prowlarr is not configured"
 
+/// Parsing costs hundreds of bytes per value, so the reply is measured first.
+priv const MAX_RELEASES: u64 = 20_000
+priv const MAX_VALUES: u64 = 2_000_000
+priv const QUOTE: u8 = 34
+priv const COMMA: u8 = 44
+priv const OPEN_LIST: u8 = 91
+priv const BACKSLASH: u8 = 92
+priv const CLOSE_LIST: u8 = 93
+priv const OPEN_OBJECT: u8 = 123
+priv const CLOSE_OBJECT: u8 = 125
+
+/// Why a reply is too large to parse, from one pass that allocates nothing.
+pub fn excess(body: [u8]) -> Option<str> {
+    let depth = 0u64
+    let values = 0u64
+    let rows = 1u64
+    let quoted = false
+    let escaped = false
+    for i in 0..body.len {
+        let byte = body[i]
+        if quoted {
+            if escaped { escaped = false }
+            else if byte == BACKSLASH { escaped = true }
+            else if byte == QUOTE { quoted = false }
+        } else if byte == QUOTE {
+            quoted = true
+        } else if byte == OPEN_LIST || byte == OPEN_OBJECT {
+            depth += 1
+            values += 1
+        } else if byte == CLOSE_LIST || byte == CLOSE_OBJECT {
+            if depth > 0 { depth -= 1 }
+        } else if byte == COMMA {
+            values += 1
+            if depth == 1 { rows += 1 }
+        }
+        if rows > MAX_RELEASES { return .Some("it had more than ${MAX_RELEASES} releases") }
+        if values > MAX_VALUES { return .Some("it held more than ${MAX_VALUES} values") }
+    }
+    .None
+}
+
 priv fn address(base: str, lookup: Lookup) -> str {
     let url = base.trim()
     // Schemes are case-insensitive, and a trailing slash would double up.
@@ -97,6 +138,9 @@ pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limi
     }
     if reply.status < 200 || reply.status > 299 {
         fail ProwlarrError.Failed { message: "${what} failed: HTTP ${reply.status}${reason(reply.status)}" }
+    }
+    if excess(reply.body.view_of()) is .Some(reason) {
+        fail ProwlarrError.Failed { message: "${what} failed: ${reason}" }
     }
     let .Some(releases) = parse_releases(reply.body.view_of()) else {
         fail ProwlarrError.Failed { message: "${what} failed: the reply was not a list of releases" }
