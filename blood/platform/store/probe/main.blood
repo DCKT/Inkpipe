@@ -1,0 +1,22 @@
+namespace inkpipe.store.probe
+
+@derive(Copy, Show)
+priv enum ProbeFailure { Usage, InvalidPath }
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { ProbeFailure, std.sys.IoError, inkpipe.store.MigrationFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 2 || args[0] != "--disposable" { fail ProbeFailure.Usage }
+    let path = std.sys.Fs.resolve(args[1])?
+    if !(path.starts_with("/private/tmp/") || path.starts_with("/tmp/")) || !path.ends_with("/inkpipe.db") {
+        fail ProbeFailure.InvalidPath
+    }
+    let info = std.sys.Fs.lstat(path)?
+    if !(info.kind is .File) { fail ProbeFailure.InvalidPath }
+    provide { inkpipe.db.Native, std.Unsafe } {
+        let db = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.migrate(mut db)?
+        inkpipe.store.migrate(mut db)?
+    }
+    std.sys.Stdio.write_out("Inkpipe migration and second pass succeeded\n")?
+}

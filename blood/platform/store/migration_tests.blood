@@ -1,0 +1,171 @@
+namespace inkpipe.store
+
+@derive(std.Json)
+priv struct RecordedSchema { sql: str }
+
+@derive(std.Json)
+priv struct RecordedMigration { migration_id: i64, name: str }
+
+@derive(std.Json)
+priv struct PersistenceFixture {
+    schema: Vec<RecordedSchema>,
+    migrations: Vec<RecordedMigration>,
+}
+
+test "accepts the independently recorded legacy schema and migration ledger" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = temp.join("inkpipe.db")?
+        let fixture_text = std.sys.Fs.read_text("fixtures/legacy/persistence.json")?
+        let fixture = std.json.decode<PersistenceFixture>(fixture_text)?
+        let db = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move db)
+        for definition in fixture.schema { db.execute(definition.sql)? }
+        for row in fixture.migrations {
+            db.execute("INSERT INTO effect_sql_migrations VALUES (?1, '2025-01-02 03:04:05', ?2)", [
+                .Integer(row.migration_id), .Text(row.name.clone()),
+            ])?
+        }
+        migrate(mut db)?
+        migrate(mut db)?
+        assert read_history(mut db)? == 7
+        assert scalar(mut db, "SELECT count(*) FROM effect_sql_migrations WHERE created_at = '2025-01-02 03:04:05'")? == 7
+    }
+}
+
+test "upgrades all legacy prefixes twice and preserves rows, values and sequence counters" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        for version in 0u64..8 {
+            let path = temp.join("v$version.db")?
+            let db = inkpipe.db.Connection.open(path)?
+            defer inkpipe.db.Connection.close(move db)
+            if version > 0 {
+                db.execute(LEDGER_SQL)?
+                apply(mut db, 0, version)?
+                db.execute("UPDATE prowlarr_config SET url = 'https://mock.invalid', api_key = 'fixture'")?
+                db.execute("UPDATE kcc_config SET profile = 'historical'")?
+                db.execute("INSERT INTO jobs (id,title,started_at,created_at) VALUES (9,'legacy',100,'2000-01-01 04:00:00')")?
+                db.execute("INSERT INTO watches (id,name,query,interval_seconds,filter_groups) VALUES (12,'Watch','manga',300,'[{\"mode\":\"AND\",\"substrings\":[\"cbz\"]}]')")?
+                db.execute("INSERT INTO watch_alerts (id,watch_id,guid,title,matched_at) VALUES (17,12,'guid','Title',101)")?
+                db.execute("UPDATE sqlite_sequence SET seq = seq + 10")?
+            }
+            if version == 7 { db.execute("UPDATE kcc_config SET engine = 'kcc-rust', rust_binary_path = 'custom/kcc'")? }
+            migrate(mut db)?
+            migrate(mut db)?
+            assert read_history(mut db)? == 7
+            assert scalar(mut db, "SELECT count(*) FROM pragma_journal_mode WHERE journal_mode = 'wal'")? == 1
+            assert scalar(mut db, "SELECT count(*) FROM pragma_integrity_check WHERE integrity_check = 'ok'")? == 1
+            if version == 0 {
+                assert scalar(mut db, "SELECT count(*) FROM jobs")? == 0
+                assert scalar(mut db, "SELECT count(*) FROM watches")? == 0
+                assert scalar(mut db, "SELECT count(*) FROM watch_alerts")? == 0
+                assert scalar(mut db, "SELECT count(*) FROM kcc_config WHERE id = 1 AND profile = 'KoBO'")? == 1
+            } else {
+                assert scalar(mut db, "SELECT count(*) FROM jobs WHERE id = 9 AND title = 'legacy' AND started_at = 100 AND created_at = '2000-01-01 04:00:00'")? == 1
+                assert scalar(mut db, "SELECT count(*) FROM watches WHERE id = 12 AND json_extract(filter_groups, '$$[0].substrings[0]') = 'cbz' AND subfolder IS NULL")? == 1
+                assert scalar(mut db, "SELECT count(*) FROM watch_alerts WHERE id = 17 AND guid = 'guid' AND matched_at = 101 AND download_url IS NULL")? == 1
+                assert scalar(mut db, "SELECT count(*) FROM prowlarr_config WHERE id = 1 AND url = 'https://mock.invalid' AND api_key = 'fixture'")? == 1
+                assert scalar(mut db, "SELECT count(*) FROM kcc_config WHERE id = 1 AND profile = 'historical'")? == 1
+                db.execute("INSERT INTO jobs (title,started_at) VALUES ('next',102)")?
+                db.execute("INSERT INTO watches (name,query,interval_seconds) VALUES ('next','next',300)")?
+                db.execute("INSERT INTO watch_alerts (watch_id,guid,title,matched_at) VALUES (12,'next','Next',103)")?
+                assert scalar(mut db, "SELECT max(id) FROM jobs")? == 20
+                assert scalar(mut db, "SELECT max(id) FROM watches")? == 23
+                assert scalar(mut db, "SELECT max(id) FROM watch_alerts")? == 28
+                let duplicate = try {
+                    db.execute("INSERT INTO watch_alerts (watch_id,guid,title,matched_at) VALUES (12,'guid','Duplicate',104)")?
+                    false
+                } catch { inkpipe.db.SqliteFailure { code } => code == 19, _ => ? }
+                let orphan = try {
+                    db.execute("INSERT INTO watch_alerts (watch_id,guid,title,matched_at) VALUES (99,'other','Orphan',104)")?
+                    false
+                } catch { inkpipe.db.SqliteFailure { code } => code == 19, _ => ? }
+                assert duplicate && orphan
+                db.execute("DELETE FROM watches WHERE id = 12")?
+                assert scalar(mut db, "SELECT count(*) FROM watch_alerts")? == 0
+            }
+            if version == 7 {
+                assert scalar(mut db, "SELECT count(*) FROM kcc_config WHERE engine = 'kcc-rust' AND rust_binary_path = 'custom/kcc'")? == 1
+            } else {
+                assert scalar(mut db, "SELECT count(*) FROM kcc_config WHERE engine = 'kcc' AND rust_binary_path = 'bin/kcc-rust'")? == 1
+            }
+        }
+    }
+}
+
+test "rejects unrecognized schema and malformed or future histories before changing the database" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let scenarios = [
+            "CREATE TABLE jobs (id INTEGER, title TEXT)",
+            "UPDATE effect_sql_migrations SET name = 'other' WHERE migration_id = 1",
+            "DELETE FROM effect_sql_migrations WHERE migration_id = 1",
+            "UPDATE effect_sql_migrations SET created_at = 'bad' WHERE migration_id = 1",
+            "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (8, '0008_unknown')",
+            "ALTER TABLE watches ADD COLUMN subfolder TEXT",
+        ]
+        for i in 0u64..scenarios.len() {
+            let path = temp.join("case$i.db")?
+            let db = inkpipe.db.Connection.open(path)?
+            defer inkpipe.db.Connection.close(move db)
+            if i > 0 {
+                db.execute(LEDGER_SQL)?
+                let version = if i == 4 { 7u64 } else { 2u64 }
+                apply(mut db, 0, version)?
+                db.execute("INSERT INTO jobs (id,title,started_at) VALUES (4,'sentinel',1)")?
+            }
+            db.execute(scenarios[i])?
+            let objects = scalar(mut db, "SELECT count(*) FROM sqlite_master")?
+            let refused = try { migrate(mut db)?; false } catch {
+                MigrationFailure.UnrecognizedSchema => i == 0 || i == 5
+                MigrationFailure.MalformedHistory => i >= 1 && i <= 3
+                MigrationFailure.FutureHistory(id) => i == 4 && id == 8
+                _ => ?
+            }
+            assert refused
+            assert scalar(mut db, "SELECT count(*) FROM sqlite_master")? == objects
+            assert scalar(mut db, "SELECT count(*) FROM pragma_journal_mode WHERE journal_mode = 'delete'")? == 1
+            if i > 0 { assert scalar(mut db, "SELECT count(*) FROM jobs WHERE id = 4 AND title = 'sentinel'")? == 1 }
+        }
+    }
+}
+
+test "a SQLite full error rolls back pending DDL and ledger writes and permits retry" {
+    provide { inkpipe.db.Native, std.Unsafe, std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-store")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = temp.join("inkpipe.db")?
+        let db = inkpipe.db.Connection.open(path)?
+        defer inkpipe.db.Connection.close(move db)
+        db.execute(LEDGER_SQL)?
+        apply(mut db, 0, 1)?
+        db.execute("INSERT INTO jobs (title,started_at) VALUES ('sentinel',1)")?
+        db.enable_wal()?
+        let pages = scalar(mut db, "PRAGMA page_count")?
+        db.execute("PRAGMA max_page_count = ${pages + 1}")?
+        let refused = try { migrate(mut db)?; false } catch {
+            inkpipe.db.SqliteFailure { code } => code == 13
+            _ => ?
+        }
+        assert refused
+        assert read_history(mut db)? == 1
+        assert scalar(mut db, "SELECT count(*) FROM sqlite_master WHERE name IN ('annas_archive_config', 'telegram_config')")? == 0
+        assert scalar(mut db, "SELECT count(*) FROM jobs WHERE title = 'sentinel'")? == 1
+        db.execute("PRAGMA max_page_count = 65536")?
+        migrate(mut db)?
+        assert read_history(mut db)? == 7
+    }
+}
+
+priv fn scalar(mut db: inkpipe.db.Connection, sql: str) -> i64 needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, MigrationFailure } {
+    db.with_statement(sql, []) { stmt =>
+        if stmt.step()? != .Row { fail MigrationFailure.UnrecognizedSchema }
+        let .Integer(n) = stmt.column(0)? else { fail MigrationFailure.UnrecognizedSchema }
+        if stmt.step()? != .Done { fail MigrationFailure.UnrecognizedSchema }
+        n
+    }?
+}

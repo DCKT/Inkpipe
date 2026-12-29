@@ -1,0 +1,7 @@
+Package {
+    name: "inkpipe.store"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi {}
+    deps: [Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }]
+}
