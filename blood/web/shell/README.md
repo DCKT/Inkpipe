@@ -6,7 +6,7 @@ Book conversion at `/convert`, Settings at `/settings` and jobs at `/jobs`.
 [result pages](../../features/discovery/README.md).
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
-link and a 404 view. Errors appear inside their form. Overview asks Prowlarr
+link, in-page status messages and a 404 view. Errors appear inside their form. Overview asks Prowlarr
 nothing: it has a search box, a link to Latest, Convert and the jobs panel.
 
 ## Book conversion
