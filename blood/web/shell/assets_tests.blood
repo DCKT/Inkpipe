@@ -47,3 +47,62 @@ test "the stylesheet names only files the binary serves" {
     // Nothing is fetched from anywhere else.
     assert !style.contains("http://") && !style.contains("https://") && !style.contains("data:")
 }
+
+priv fn text_of(response: http.Response) -> str {
+    if response.body is .Text(markup) { markup.clone() } else { "" }
+}
+
+priv fn every_page() -> Vec<http.Response> {
+    let lines = Vec<JobLine>.new()
+    lines.push(JobLine { id: 1, title: "moving", stage: "Downloading", percent: .Some(62), failed: false, error: "", age: "just now", step: 2 })
+    lines.push(JobLine { id: 2, title: "broken", stage: "Failed", percent: .None, failed: true, error: "no pages", age: "1 h ago" })
+    let none = Vec<SelectionAction>.new()
+    let config = inkpipe.domain.AppConfig {}
+    let pages: Vec<http.Response> = [
+        page_response(200, overview()),
+        page_response(404, missing()),
+        listing_page(200, .Search, "", .Idle, none.view_of()),
+        listing_page(503, .Latest, "", .Unconfigured, none.view_of()),
+        settings_page(config, .Saved),
+        convert_response(200, convert_page(config.kcc, inkpipe.settings.ConverterPatch {}, "refused")),
+        jobs_page(503, "busy"),
+    ]
+    for job in [JobView.Queued, JobView.Running, JobView.Done { filename: "a.kepub.epub" }, JobView.Failed { message: "no" }, JobView.Gone] {
+        pages.push(convert_response(200, convert_status_page("a", job, ["Queued"], "", false)))
+    }
+    let out = Vec<http.Response>.new()
+    for page in pages {
+        let panel = JobsPanel { lines: lines.clone(), active: 1, finished: 1, failed: 1 }
+        out.push(with_jobs(page.clone(), panel, false, "http://localhost:3000"))
+    }
+    for page in pages { out.push(page.clone()) }
+    move out
+}
+
+test "no page needs an inline style, and every page links the served stylesheet" {
+    for page in every_page() {
+        let markup = text_of(page.clone())
+        assert markup.contains("<link rel=\"stylesheet\" href=\"${STYLE_URL}\">")
+        assert !markup.contains("<style") && !markup.contains("style=\"")
+        let policy = page.header("Content-Security-Policy") ?? ""
+        assert policy.starts_with("default-src 'none'; ") && !policy.contains("unsafe")
+    }
+}
+
+test "the content policy names each file by exact path once the origin is known" {
+    let page = with_jobs(page_response(200, overview()), JobsPanel {}, false, "http://localhost:3000")
+    let at = "http://localhost:3000"
+    let wanted = "default-src 'none'; style-src ${at}${STYLE_URL} ${at}${STILL_URL} ${at}${NOSCRIPT_URL}; font-src ${at}${DELA_URL} ${at}${KANJI_URL} ${at}${ARCHIVO_URL}; img-src ${at}${RAMP_URL}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    assert page.header("Content-Security-Policy") == .Some(wanted)
+    let unknown = page_response(404, missing())
+    assert unknown.header("Content-Security-Policy") == .Some("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+}
+
+test "a finished book keeps its name, and a failed job claims no stage" {
+    assert book_title("Salt Kitchen v04.kobo.kepub.epub") == "Salt Kitchen v04"
+    assert book_title(".epub") == ".epub" && book_title("第1巻.kobo.cbz") == "第1巻"
+    let failed = cells(JobLine { id: 1, title: "t", stage: "Failed", percent: .None, failed: true, error: "", age: "" })
+    assert failed == "<div class=\"line5\" aria-hidden=\"true\"><i class=\"bad\"></i></div>"
+    let half = cells(JobLine { id: 1, title: "t", stage: "Downloading", percent: .Some(50), failed: false, error: "", age: "", step: 2 })
+    assert std.text.count(half, "class=\"was\"") == 2 && half.contains("<rect width=\"50%\"")
+}
