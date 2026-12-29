@@ -39,7 +39,8 @@ to the shell. It owns browser method, content negotiation and HTML 404 handling.
 `Site` gives registered routes priority and keeps API and operational paths
 (`/api`, `/ws`, `/docs`, `/openapi.json` and their descendants) out of the
 browser layer. Known asset paths also bypass the browser. Startup compiles
-the routing table. D1 still needs socket upgrades.
+the routing table. [Jobs](../../features/jobs/README.md) adds its API, its
+WebSockets and the panel on every page, and fails interrupted jobs at startup.
 
 Set `INKPIPE_DATA_DIR` to an absolute, symlink-free directory. The server creates
 the final directory if needed, creates new databases with owner-only permissions,
@@ -55,7 +56,9 @@ against the 60 KiB backup limit. A larger export returns HTTP 413 and leaves
 the stored settings intact. A fresh database
 defaults to the Rust Kobo Libra Colour profile. Backups preserve the legacy
 engine, executable path and converter values. These settings never select a
-program to run. The native settings responses disable caching and require a
+program to run. A save waits up to one
+second for another writer of the database, holding the application lock, so other
+pages can be delayed that long. The native settings responses disable caching and require a
 loopback host and same-origin browser requests. Browser forms edit one section
 at a time. Leave a credential field blank to keep its stored value. Startup
 disables wildcard CORS.

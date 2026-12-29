@@ -43,6 +43,7 @@ buffers untouched.
 | [Storage](platform/store/)                    | Migration history, upgrades and compatibility with legacy databases                     |
 | [Rust KCC](platform/kcc/README.md)            | Book conversion, process failure, cancellation and queue recovery                       |
 | [Book conversion](features/convert/README.md) | Streamed upload, live status, one-time download and cleanup                             |
+| [Jobs](features/jobs/README.md)               | Persisted jobs, live updates, clearing and startup recovery                             |
 
 Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.
 These checks do not require a configured Inkpipe account or a running watcher.

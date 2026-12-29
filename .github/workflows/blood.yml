@@ -157,6 +157,7 @@ jobs:
             -D "$scratch/headers" -o "$scratch/body" -w '%{http_code}' "$base/api/missing")
           test "$status" = 404
           grep -iq '^content-type: application/json' "$scratch/headers"
+          curl --noproxy '*' -fsS --max-time 10 "$base/api/jobs" | jq -e '.jobs == []'
           curl --noproxy '*' -fsS --max-time 10 "$base/settings" -o "$scratch/settings.html"
           grep -Fq 'Settings' "$scratch/settings.html"
           curl --noproxy '*' -fsS --max-time 10 "$base/api/settings" -o "$scratch/before"

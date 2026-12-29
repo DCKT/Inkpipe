@@ -36,11 +36,21 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.s
     defer { std.sys.Signals.close(move signals) ?? () }
     provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         init_settings(data)?
-        provide { LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(root.clone(), false) } {
+        // Held while running: only one server at a time changes the jobs.
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let live = inkpipe.jobs.live_assets(root.clone())
+        provide {
+            LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(root.clone(), false),
+            inkpipe.convert.NoUnlocked, inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
+        } {
             let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
             defer std.sys.Net.close_quiet(move listener)
             let bound = std.sys.Net.local_port(listener)?
             std.sys.Stdio.write_out("${bound}\n")?
+            // Fails what a previous run left active, before anyone can see it.
+            if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
             let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
             provide { SignalStop(signals) } {
                 inkpipe.convert.serve(listener, config)?

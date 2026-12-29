@@ -11,7 +11,7 @@ priv fn stop_server(data: str) needs { std.sys.Fs } {
 }
 
 priv fn run_converting_server(listener: std.os.Fd, data: str, converter: str)
-    needs { inkpipe.convert.Stop, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let config = inkpipe.convert.Config { data_dir: data.clone(), converter: converter.clone() }
     try { inkpipe.convert.serve(listener, config)? } catch { _ => assert false }
 }
@@ -72,7 +72,7 @@ test "the composed server converts with saved and chosen options and never chang
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(.None, false) } {
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
             scope {
                 let server = fork { run_converting_server(listener, data, child) }
                 defer std.tasks.Task.join_ok(move server)

@@ -1,0 +1,18 @@
+namespace inkpipe.convert
+
+/// Lets another feature answer chosen routes outside the application lock, because they
+/// wait on the network. Such requests run on several handler threads at once, at most
+/// `Limits.unlocked` together.
+pub service Unlocked {
+    /// Asked for every ordinary request, `HEAD` and refused methods included. `path` has no
+    /// query. Keep it cheap: no I/O.
+    fn claims(method: http.Method, path: str) -> bool
+    /// The answer when the limit is reached: a `503` in the form the route's client reads.
+    fn busy(req: http.Request) -> http.Response
+}
+
+/// Everything stays under the application lock.
+pub layer NoUnlocked: Unlocked {
+    fn claims(_method: http.Method, _path: str) -> bool { false }
+    fn busy(_req: http.Request) -> http.Response { http.Response.status(503) }
+}

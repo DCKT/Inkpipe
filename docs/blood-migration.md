@@ -131,6 +131,22 @@ Open limitations:
 - Every response closes its connection. Non-conversion routes are serialized.
 - A local program holding 64 or more connections makes new requests get 503.
 
+### Wave 3 progress
+
+| Assignment | Evidence                                                                                                                                                                  | Review  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6. | Opus reviewed `5efeba25cc`: revise. Fixes awaiting re-review. |
+
+D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
+converged after clear completed; text half-typed in Settings survived a panel
+update with no reload; a row inserted by SQL appeared within 15 s; after SIGTERM
+"Updates disconnected" showed after about 11 s, and after a restart the panel
+reconnected in 1.4 s and 11.8 s in two runs, with interrupted jobs shown as
+failed; clear completed worked from the keyboard with its confirmation; a
+conversion ran beside the live panel; HTML in a title was shown as text; no
+horizontal overflow at 320 or 390 px; without assets the static panel had no
+scripts.
+
 ### Wave 0 baseline
 
 | Assignment | Evidence                                                                                                                        | Review                                                                                                           |

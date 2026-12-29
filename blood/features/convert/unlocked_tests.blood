@@ -1,0 +1,135 @@
+namespace inkpipe.convert
+
+/// `/slow` waits until the test creates `<data>/release`. `/silent` reads from a peer that
+/// never answers, standing in for a stalled provider.
+priv layer SlowPages(data: str, silent: u16): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.path() == b"/slow" {
+            mark("${data}/waiting")
+            let released = "${data}/release"
+            while !present(released) { std.sys.Clock.sleep(std.time.millis(5)) }
+            return http.Response.text(200, "slow done")
+        }
+        if req.path() == b"/page" { mark("${data}/paged") }
+        if req.path() == b"/silent" {
+            try {
+                let socket = open_socket(silent)?
+                defer socket.close()
+                mark("${data}/waiting")
+                let ignored = std.bytes.Bytes.new()
+                let _ = read_socket(mut socket, mut ignored, 16, std.sys.Clock.now() + 60_000_000_000)?
+            } catch { std.sys.IoError { .. } => return http.Response.status(504) }
+        }
+        http.Response.text(200, "alive")
+    }
+}
+
+priv fn mark(path: str) needs { std.sys.Fs } {
+    try { std.sys.write_text(path, "")? } catch { std.sys.IoError { .. } => assert false }
+}
+
+priv fn present(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+}
+
+priv layer SlowRoutes: Unlocked {
+    fn claims(_method: http.Method, path: str) -> bool { path == "/slow" || path == "/silent" }
+    fn busy(_req: http.Request) -> http.Response { http.Response.text(503, "slow routes are busy") }
+}
+
+test "a slow unlocked route delays nothing else and has its own limit" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        limits.unlocked = 1
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), SlowRoutes, NoLive } {
+            scope {
+                let server = fork { run_server(listener, data, "", limits, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                defer mark("${data}/release")
+                let held = open_socket(port)?
+                defer held.close()
+                send_get(port, mut held, "/slow")?
+                await_file("${data}/waiting")?
+                // Answered while the slow route is still waiting.
+                let page = get(port, "/page")?
+                assert page.status == 200 && says(page, "alive")
+                let refused = get(port, "/slow?again=1")?
+                assert refused.status == 503 && says(refused, "slow routes are busy")
+                let head = request(port, "HEAD", "/slow")?
+                assert head.status == 503 && head.body.len() == 0
+                mark("${data}/release")
+                let done = read_reply(mut held)?
+                assert done.status == 200 && says(done, "slow done")
+                assert get(port, "/slow")?.status == 200
+            }
+        }
+    }
+}
+
+test "shutdown does not wait for an unlocked route stalled on the network" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        // Accepts into its backlog and never answers.
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let silent = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, silent), FixedSettings(cbz_settings()), SlowRoutes, NoLive } {
+            scope {
+                let server = fork { run_and_mark(listener, data, "", test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let held = open_socket(port)?
+                defer held.close()
+                send_get(port, mut held, "/silent")?
+                await_file("${data}/waiting")?
+                let stopped_at = std.sys.Clock.now()
+                stop_server(data)
+                await_file("${data}/served")?
+                assert std.sys.Clock.now() - stopped_at < 5_000_000_000
+            }
+        }
+    }
+}
+
+test "a request still waiting for the application lock is not run once shutdown starts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
+            scope {
+                let server = fork { run_server(listener, data, "", test_limits(), "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer mark("${data}/release")
+                let holding = open_socket(port)?
+                defer holding.close()
+                send_get(port, mut holding, "/slow")?
+                await_file("${data}/waiting")?
+                let queued = open_socket(port)?
+                defer queued.close()
+                send_get(port, mut queued, "/page")?
+                stop_server(data)
+                // Long enough for the accept loop, which looks every 100 ms, to have stopped.
+                pause_for(std.time.millis(1000))
+                mark("${data}/release")
+            }
+        }
+        // Joined by now. Whether either answer got out depends on when the sockets were cancelled.
+        assert !present("${data}/paged")
+    }
+}
+
+priv fn pause_for(time: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(time) }

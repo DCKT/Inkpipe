@@ -51,18 +51,61 @@ ends with the job's real result even if another client takes the book first.
 | Finished or failed jobs | kept 10 minutes. A full table drops the oldest failed one.      |
 | Connections             | 48 handlers, 16 more waiting, then 503                          |
 | Of those handlers       | 3 uploads, 12 event streams, 6 downloads                        |
+| `Unlocked` requests     | 4 running                                                       |
+| `Live` connections      | 12 open                                                         |
 | Request head            | 32 KiB within 2 s                                               |
 | Other request bodies    | 64 KiB within 5 s, 2 s between reads                            |
 
 Every response closes its connection. Uploads and downloads stream in 32 KiB
 pieces. Other routes run one at a time under a lock, as they did on the previous
-single-threaded listener.
+single-threaded listener, unless a feature claims them below.
 
 A connection that sends nothing, part of a head or part of a body holds a handler
 until the limits above end it. Up to 47 of them do not delay other requests.
 Between 48 and 63, a new request waits up to about 2 s, or 5 s behind bodies that
 trickle. From 64, it gets 503. A local program that keeps reconnecting can keep
 every handler busy.
+
+## Routes outside the application lock
+
+Once shutdown starts, a request still waiting for the application lock is not
+run; it gets a 503 if its connection is still open.
+
+A route that waits on the network must not hold the lock, or every page waits
+with it. Implement `Unlocked` ([unlocked.blood](unlocked.blood)) and provide it
+where [the server](../../app/server/main.blood) provides `NoUnlocked` today.
+
+```
+pub layer DiscoveryRoutes: inkpipe.convert.Unlocked {
+    fn claims(method: http.Method, path: str) -> bool { path == "/api/search" || path == "/search" }
+    fn busy(req: http.Request) -> http.Response { ... }  // 503 as JSON or as a page
+}
+```
+
+A claimed request goes through `http.dispatch` as any other does, so route
+precedence, `Browser`, request logging and 404, 405 and `HEAD` answers are
+unchanged, and the handler still enforces `Host` and `Origin` itself. Only the
+lock differs:
+
+- It runs on several threads at once. State it shares needs its own lock, and no
+  lock may be held across network I/O.
+- At most `Limits.unlocked` (4) claimed requests run together, across all claimed
+  paths. The next gets `busy`, after its body has been read.
+- `Settings.load()` is safe to call directly. Each call opens its own SQLite
+  connection and waits up to a second for a writer.
+- Shutdown cancels socket waits, which fail with an `IoError`, and
+  `std.tasks.sleep`. It cannot interrupt `std.sys.Clock.sleep`, computation or a
+  C call. Give every outbound call a deadline anyway.
+
+There is one provider per server. A second feature adds its paths to the same
+layer.
+
+## Long-lived connections and page panels
+
+`Live` ([live.blood](live.blood)) lets a feature own claimed connections, at most
+`Limits.live` (12) together, outside the lock. It also gets the last word on
+every page, which [jobs](../jobs/README.md) uses to fill in its panel. There is
+one provider per server.
 
 ## Files and cleanup
 
