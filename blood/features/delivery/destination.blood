@@ -1,0 +1,38 @@
+namespace inkpipe.delivery
+
+/// Validated destination and whether to ensure that it exists. These are separate from
+/// whether the picker was able to list the folders that were already there.
+pub struct Destination {
+    pub folder: Folder,
+    pub create: bool,
+}
+
+/// Interpret a browser picker value according to its provenance. A typed folder whose
+/// existence is unknown is still typed, and creation accepts an existing folder.
+pub fn Destination.chosen(choice: Option<inkpipe.web.shell.FolderSelection>) -> Destination fails { DeliveryError } {
+    match choice {
+        .None => Destination { folder: Folder.root(), create: false },
+        .Some(value) => match value.source {
+            .Listed => Destination { folder: Folder.listed(value.subfolder)?, create: false },
+            .Typed => Destination { folder: Folder.typed(value.subfolder)?, create: true },
+        },
+    }
+}
+
+/// Interpret the legacy API fields, in which `newFolder` decides the encoding.
+pub fn Destination.requested(subfolder: str, is_new: Option<bool>) -> Destination fails { DeliveryError } {
+    let folder = Folder.requested(subfolder, is_new)?
+    Destination { folder: move folder, create: is_new == .Some(true) && !folder.is_root() }
+}
+
+/// Ensure a batch destination once, before any of its files are delivered. The folder is
+/// kept even if all jobs fail, because other clients can use it as soon as it is created.
+pub fn prepare_destination(config: inkpipe.domain.CopypartyConfig, destination: Destination, limits: CopypartyLimits)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { DeliveryError } {
+    if !destination.create { return }
+    let result = create_folder(config, destination.folder, limits)?
+    match move result {
+        .Created { created } => CreatedFolder.keep(move created),
+        .Existed => (),
+    }
+}

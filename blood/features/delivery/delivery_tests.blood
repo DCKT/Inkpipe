@@ -1141,3 +1141,12 @@ test "a fully stored file is never reported as a failed upload" {
         }
     }
 }
+
+test "unknown typed folder provenance does not percent-decode a literal slash" {
+    let literal = Destination.chosen(inkpipe.web.shell.chosen_folder(.None, "", "%2F"))?
+    assert literal.create && literal.folder.name() == "%2F" && !literal.folder.is_root()
+    let listed = Destination.chosen(inkpipe.web.shell.chosen_folder(.None, "%252F", ""))?
+    assert !listed.create && listed.folder.name() == "%2F"
+    let existing = Destination.chosen(inkpipe.web.shell.chosen_folder(.Some(["%252F"]), "", "%2F"))?
+    assert !existing.create && existing.folder.name() == "%2F"
+}
