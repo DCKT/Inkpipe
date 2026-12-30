@@ -142,8 +142,16 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   took 0.335 s and restart recovered all 64 jobs. Without contention,
   shutdown finalized all 64 jobs in 0.182 s. During normal operation a
   one-second write lock left a download at 50%. Sol is adding bounded
-  cancellation-aware retries for both rows. Only the first full suite
-  ran on this superseded D6 candidate and passed 266/266.
+  cancellation-aware retries for both rows. Two full suites ran on this
+  superseded D6 candidate and passed 266/266 before Sol stopped the run.
+- Both rows now use the same retry implementation, `7d3637b810` on D6
+  and `99ea4afbf1` on D5. D6 Sol's candidate
+  `d03b950803f44bfb8bcdd95b33a8eccc7281257c` completed both downloads
+  under transient contention and recovered all four interrupted rows on
+  restart after a 0.333 s shutdown under a held writer. A fresh Astra
+  review and full checks are running. D5 Sol verified Enter on Search
+  and Latest submitted the selected row to the download endpoint. D5's
+  full checks are running before the next review.
 
 ## D3 resolution
 
