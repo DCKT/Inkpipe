@@ -178,12 +178,20 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `938c0068d9a8bb33bff5541230d7f65eb4f9b0b0` with `gpt-6.2-sol` at medium
   effort. The owner approved Telegram-only E5 for now. E3 stays blocked and
   the two-channel acceptance case remains pending.
+- The owner approved a Delete watch control with inline confirmation in
+  the existing style for E1, and a Send test message button in Telegram
+  Settings for E4.
 - D7 Sol's first candidate `43401f035fa34924de10af400cbc0b925056c54f`
   passed five 277/277 suites and the D7 browser, live Jobs and stress
   checks. A fresh `gpt-6.3-astra` at medium effort requested changes
   after finding that truncation could leave part of a configured
   credential in a long Komga match label. The independent suite also
-  passed 277/277. Sol is following up.
+  passed 277/277. Sol's fix `bae46aff2bc5f7cfb644ac909eb640d202993651`
+  passed five 278/278 runs and the browser boundary check. A fresh
+  `gpt-6.3-astra` at medium effort approved that exact SHA after 7/7 focused
+  tests and independent loopback checks. D7 merged as
+  `b2b3caaeb5aa90415e3d1859747519087af03863`. Five 278/278 suites and the
+  full local build, SQLite probes, CI smoke and Bun gates passed. E1 is next.
 
 ## D3 resolution
 
