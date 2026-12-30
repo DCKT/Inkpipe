@@ -83,6 +83,16 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `9287181dc0c2628b409e652e658fd76d1c4b19a5`. The latter passed 17 targeted
   discovery tests and is on both row branches. Browser forms post a token
   and row index. Provider URLs remain server-side.
+- Both rows use the direct shared snapshot handle at
+  `ef259a432c5551ea503e1a278c45955a0a57b793`. D5 passed five focused
+  acceptance tests, including a real two-archive Rust conversion, shared
+  destinations and uncertain uploads.
+- `gpt-6.3-astra` at medium effort reviewed D6
+  `479786fe5d3e567d8fa446da1dff95e2fad8122c` and requested changes. The
+  loopback and Chrome review reproduced a blocked Settings request during
+  folder listing, credential leakage from provider fields and file URLs,
+  and repeat uploads from resubmitting a review token. Sol is following up.
+  D5 and D6 will share atomic admission of a browser review token.
 
 ## D3 resolution
 
