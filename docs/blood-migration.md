@@ -16,7 +16,7 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. Use the Bun app for normal work. The
 native watcher still prints its name.
 
-C5, D1, D2, D3 and D4 are merged into `blood/wave-2`. D5 is next in the
+C5 and D1–D6 are merged into `blood/wave-2`. D7 is next in the
 dispatch order. See the [Codex handoff](agents/handoff-wave-3.md) for the active
 worktrees, review history and owner decisions.
 
@@ -259,6 +259,20 @@ Blood verified five pinned dependencies. Frozen check, lint, test child, HTTP
 proof, server, watcher and both Wasm builds passed. Five locked uncached
 suites passed 261/261. Both SQLite CI probes and native smoke passed with the
 existing converter. All 1,132 Bun tests and typecheck passed with installed
+dependencies. Live providers, Linux and hosted CI remain unverified.
+
+D6 merged as `9fcdd7b24046d7208dd6e2cedd00bd827dc5032e`. A fresh
+`gpt-6.3-astra` at medium effort requested changes on that merge because two
+D5 fixtures bypassed the relocated job finalization and remote cleanup could
+run before the archive worker stopped. The same model and effort independently
+approved the integration fix `4f3506dbe82c3260d22587a606755eb9175ed893`.
+The reviewer observed 14 jobs finalized at shutdown in 0.074 seconds and all
+14 recovered on restart after a 0.349-second exit with a blocked writer.
+
+On `4f3506dbe82c3260d22587a606755eb9175ed893` on arm64 macOS, five locked
+uncached suites passed 274/274. Pinned fetch, frozen check, lint, test child,
+HTTP proof, server, watcher, both Wasm builds, both SQLite probes and native
+CI smoke passed. All 1,132 Bun tests and typecheck passed with installed
 dependencies. Live providers, Linux and hosted CI remain unverified.
 
 ### Wave 0 baseline

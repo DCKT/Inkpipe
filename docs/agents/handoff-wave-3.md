@@ -165,6 +165,15 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   post-merge runs passed 261/261, and builds, SQLite probes, CI smoke, Bun
   tests (1,132) and typecheck passed. D6 integration is next.
 
+- D6 merged as `9fcdd7b24046d7208dd6e2cedd00bd827dc5032e`. A fresh
+  `gpt-6.3-astra` at medium effort requested changes on that merge.
+  The integration fix `4f3506dbe82c3260d22587a606755eb9175ed893` moved
+  remote cleanup after both workers join and restored shutdown finalization
+  in both affected D5 fixtures. A fresh `gpt-6.3-astra` at medium effort
+  approved the exact fix with 6/6 focused tests and a two-worker native
+  shutdown and recovery probe. Five post-merge runs passed 274/274, and
+  all local builds, smoke, Bun tests (1,132) and typecheck passed. D7 is next.
+
 ## D3 resolution
 
 Reviews: Opus approved the seam `7e3eadaf49`, `12e459cd7d` and `e43fea033c`, and approved
