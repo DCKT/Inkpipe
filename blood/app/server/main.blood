@@ -90,6 +90,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
+            defer intake.cleanup(provider)
             defer inkpipe.jobs.Jobs.finish_shutdown()
             let holder = std.sync.Shared.new_mutex(intake.share())
             defer close_intake(move holder)
@@ -117,7 +118,6 @@ priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, hol
     fails { std.sys.IoError, http.RouteConflict } {
     let intake = holder.with_mutex { state => state.share() }
     defer inkpipe.download.Intake.release(move intake)
-    defer intake.cleanup(provider)
     scope {
         let cancel = std.tasks.scope_token()
         let worker = fork {

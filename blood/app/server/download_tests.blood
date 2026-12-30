@@ -54,7 +54,10 @@ test "a download accepts a batch then delivers an existing EPUB and deletes the 
                 let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
                 let holder = std.sync.Shared.new_mutex(intake.share())
                 defer close_intake(move holder)
-                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                let server = fork {
+                    defer inkpipe.jobs.Jobs.finish_shutdown()
+                    try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false }
+                }
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
                 let saved = send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(
@@ -165,7 +168,10 @@ test "download shutdown under a blocked writer leaves recovery to the next owner
                 let holder = std.sync.Shared.new_mutex(intake.share())
                 defer close_intake(move holder)
                 let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
-                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                let server = fork {
+                    defer inkpipe.jobs.Jobs.finish_shutdown()
+                    try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false }
+                }
                 defer std.tasks.Task.join_ok(move server)
                 let saved = posted(port, "/api/settings/import", "application/json", b"{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"}}")
                 assert saved.starts_with("HTTP/1.1 200 ")
