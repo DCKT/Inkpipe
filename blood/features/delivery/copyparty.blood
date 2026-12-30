@@ -1,0 +1,418 @@
+namespace inkpipe.delivery
+
+priv const MAX_LISTING: u64 = 8 * 1024 * 1024
+/// Parsing costs hundreds of bytes per value, so a listing is measured first. A file takes
+/// about a dozen values.
+priv const MAX_VALUES: u64 = 300_000
+priv const MAX_DEPTH: u64 = 64
+priv const MAX_FOLDERS: u64 = 5000
+priv const MAX_ENTRY: u64 = 2048
+
+/// Operator and test configuration.
+@derive(Copy)
+pub struct CopypartyLimits {
+    /// Listing, creating and deleting. The legacy timeout.
+    pub timeout_ms: u64 = 10_000,
+    pub upload_timeout_ms: u64 = 3_600_000,
+    /// An upload that moves nothing for this long is given up on.
+    pub stall_ms: u64 = 120_000,
+}
+
+/// What a folder holds, as far as this password may see.
+pub struct Listing {
+    /// The subfolders as Copyparty wrote them, percent-encoded, without trailing slashes.
+    pub folders: Vec<str>,
+    pub files: u64,
+    /// False when Copyparty said this password may not read the folder, so it may hold more.
+    pub readable: bool,
+}
+
+/// Proof that one call made a folder. Only `create_folder` builds it, and only
+/// `discard_folder` takes it.
+pub struct CreatedFolder {
+    priv folder: Folder,
+}
+
+pub enum Creation {
+    Created { created: CreatedFolder },
+    /// The folder was there already. It is not the caller's to delete.
+    Existed,
+}
+
+pub enum Discarded {
+    Removed,
+    Kept { reason: str },
+}
+
+/// A stored file, as Copyparty reported it.
+pub struct Uploaded {
+    /// The name it was filed under. Copyparty renames rather than overwrite.
+    pub name: str,
+    /// Its path on the Copyparty server.
+    pub path: str,
+    pub renamed: bool,
+    pub bytes: u64,
+}
+
+priv fn failed(message: str) -> DeliveryError { .Failed { message: message.clone() } }
+
+priv fn check_address() -> DeliveryError {
+    failed("Check the Copyparty address, upload path and password in Settings")
+}
+
+/// The URL of a folder, ending in `/`. Every part below the address is percent-encoded.
+priv fn folder_url(config: inkpipe.domain.CopypartyConfig, folder: Folder) -> str fails { DeliveryError } {
+    let url = config.url.trim()
+    if url == "" { fail DeliveryError.NotConfigured }
+    let at = url.find("://") ?? 0
+    let scheme = std.text.ascii_lower_str(url[0..at].clone())
+    let rest = url[at..url.len()].clone()
+    url = "${scheme}${rest}"
+    if url.contains("?") || url.contains("#") { fail check_address() }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url.push("/")
+    let base = Vec<str>.new()
+    for part in config.upload_path.split("/").view_of() {
+        if part == "" { continue }
+        let decoded = inkpipe.web.shell.decoded_folder(part)
+        if segment_fault(decoded) is .Some(_) { fail check_address() }
+        base.push(move decoded)
+    }
+    for part in folder.parts().view_of() { base.push(part.clone()) }
+    for part in base.view_of() {
+        url.push(encoded(part))
+        url.push("/")
+    }
+    url
+}
+
+/// The password goes in Copyparty's `PW` header, which keeps it out of access logs, where
+/// the legacy `pw=` query parameter landed.
+priv fn headers(config: inkpipe.domain.CopypartyConfig) -> Vec<inkpipe.fetch.HttpHeader> {
+    let out = Vec<inkpipe.fetch.HttpHeader>.new()
+    if config.password != "" {
+        out.push(inkpipe.fetch.HttpHeader { name: "PW", value: config.password.clone() })
+    }
+    out
+}
+
+priv fn reason(status: u16) -> str {
+    match status {
+        301 => ": Moved Permanently",
+        302 => ": Found",
+        400 => ": Bad Request",
+        401 => ": Unauthorized",
+        403 => ": Forbidden",
+        404 => ": Not Found",
+        405 => ": Method Not Allowed",
+        413 => ": Content Too Large",
+        500 => ": Internal Server Error",
+        502 => ": Bad Gateway",
+        503 => ": Service Unavailable",
+        507 => ": Insufficient Storage",
+        _ => "",
+    }
+}
+
+priv fn transport_fault(error: inkpipe.fetch.HttpError) -> str {
+    match error {
+        .InvalidRequest => "check the Copyparty address and password in Settings",
+        .Unresolved => "the host name could not be resolved",
+        .Refused => "could not connect",
+        .Timeout => "timed out",
+        .Cancelled => "the request was cancelled",
+        .UntrustedCertificate => "the certificate is not trusted",
+        .BodyTooLarge => "the reply was too large",
+        .Transport { code } => "the connection failed (curl ${code})",
+        .InvalidResponse => "the reply was not HTTP",
+        .Unavailable => "curl could not be run",
+        .Unreadable => "the file could not be read",
+    }
+}
+
+/// Whether nothing can have reached the server.
+priv fn never_sent(error: inkpipe.fetch.HttpError) -> bool {
+    error is .InvalidRequest || error is .Unresolved || error is .Refused || error is .UntrustedCertificate
+        || error is .Unavailable || error is .Unreadable
+}
+
+priv fn send(what: str, request: inkpipe.fetch.HttpRequest, limits: CopypartyLimits, max_body: u64)
+    -> inkpipe.fetch.HttpReply needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+    try {
+        inkpipe.fetch.http_send(request, inkpipe.fetch.HttpOptions { timeout_ms: limits.timeout_ms, max_body })?
+    } catch {
+        error => {
+            let doubt = if request.method is .Get || never_sent(error) { "" } else { ". It may still have taken effect" }
+            fail failed("Copyparty ${what} failed: ${transport_fault(error)}${doubt}")
+        },
+    }
+}
+
+priv fn succeeded(status: u16) -> bool { status >= 200 && status <= 299 }
+
+/// Why a reply is too large to parse, from one pass that allocates nothing.
+priv fn too_large(body: [u8]) -> bool {
+    let depth = 0u64
+    let values = 0u64
+    let quoted = false
+    let escaped = false
+    for i in 0..body.len {
+        let byte = body[i]
+        if quoted {
+            if escaped { escaped = false }
+            else if byte == '\\' { escaped = true }
+            else if byte == '"' { quoted = false }
+        } else if byte == '"' {
+            quoted = true
+        } else if byte == '[' || byte == '{' {
+            depth += 1
+            values += 1
+        } else if byte == ']' || byte == '}' {
+            if depth > 0 { depth -= 1 }
+        } else if byte == ',' {
+            values += 1
+        }
+        if values > MAX_VALUES || depth > MAX_DEPTH { return true }
+    }
+    false
+}
+
+/// The value of `key`. The last duplicate wins, as in `JSON.parse`.
+priv fn member(keys: [str], values: [std.json.Value], key: str) -> Option<std.json.Value> {
+    let i = keys.len
+    while i > 0 {
+        i -= 1
+        if keys[i] == key { return .Some(values[i].clone()) }
+    }
+    .None
+}
+
+priv fn document(body: [u8]) -> Option<std.json.Value> {
+    if too_large(body) { return .None }
+    let text = std.text.from_utf8_lossy(body)
+    try { .Some(std.json.decode<std.json.Value>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The name in one `dirs` entry: the legacy array form, or an object with an `href`.
+priv fn entry_name(entry: std.json.Value) -> Option<str> {
+    let value = match entry {
+        .List { items } if items.len() > 0 => items[0].clone(),
+        .Object { keys, values } => member(keys.view_of(), values.view_of(), "href") ?? return .None,
+        _ => return .None,
+    }
+    match value {
+        .Str { value: found } => {
+            // A volume with directory keys appends one as a query.
+            let end = std.text.find_byte_in(found, 0, found.len(), 63)
+            while end > 0 && found.byte(end - 1) == '/' { end -= 1 }
+            .Some(found[0..end].clone())
+        },
+        _ => .None,
+    }
+}
+
+priv fn parse_listing(body: [u8], password: str) -> Listing fails { DeliveryError } {
+    let bad = failed("Copyparty list failed: the reply was not a folder listing, or was too large")
+    let .Some(parsed) = document(body) else { fail bad }
+    let .Object { keys, values } = move parsed else { fail bad }
+    let listing = Listing { folders: Vec<str>.new(), files: 0, readable: true }
+    if member(keys.view_of(), values.view_of(), "files") is .Some(.List { items }) {
+        listing.files = items.len()
+    }
+    if member(keys.view_of(), values.view_of(), "perms") is .Some(.List { items }) {
+        listing.readable = false
+        for i in 0..items.len() {
+            if items[i] is .Str { value: "read" } { listing.readable = true }
+        }
+    }
+    if member(keys.view_of(), values.view_of(), "dirs") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let .Some(name) = entry_name(items[i]) else { continue }
+            if name == "" || name.len() > MAX_ENTRY { continue }
+            // Never handed back to a page or an API client.
+            if password != "" && (name.contains(password) || inkpipe.web.shell.decoded_folder(name).contains(password)) {
+                continue
+            }
+            if listing.folders.len() == MAX_FOLDERS { fail failed("Copyparty list failed: too many folders") }
+            listing.folders.push(move name)
+        }
+    }
+    listing
+}
+
+/// `hidden` also asks for names starting with a dot, where this password may see them.
+pub fn list_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, hidden: bool = false,
+    limits: CopypartyLimits = CopypartyLimits {}) -> Listing
+    needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+    let url = folder_url(config, folder)?
+    url.push(if hidden { "?ls&dots" } else { "?ls" })
+    let reply = send("list", inkpipe.fetch.HttpRequest { url: move url, headers: headers(config) }, limits, MAX_LISTING)?
+    if !succeeded(reply.status) { fail failed("Copyparty list failed: HTTP ${reply.status}${reason(reply.status)}") }
+    parse_listing(reply.body.view_of(), config.password)?
+}
+
+priv fn mkdir_body(name: str) -> (str, std.bytes.Bytes) {
+    let boundary = "inkpipe-folder"
+    while name.contains(boundary) { boundary.push("-x") }
+    let body = std.bytes.Bytes.new()
+    for (field, value) in [("act", "mkdir"), ("name", name.clone())] {
+        body.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${field}\"\r\n\r\n${value}\r\n")
+    }
+    body.push_str("--${boundary}--\r\n")
+    ("multipart/form-data; boundary=${boundary}", move body)
+}
+
+/// Make a folder below the upload folder, and say whether this call made it.
+///
+/// Copyparty answers `201` for a folder it made and `405` for one that exists, so only a
+/// success is `Created`. Two clients creating the same name at the same moment can both be
+/// told so, because Copyparty checks and creates in two steps. A nested `a/b` also makes a
+/// missing `a`; only `a/b` counts as created.
+pub fn create_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, limits: CopypartyLimits = CopypartyLimits {})
+    -> Creation needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+    if folder.is_root() { fail DeliveryError.BadName { message: "Folder name is empty after sanitization" } }
+    let url = folder_url(config, Folder.root())?
+    let (content_type, data) = mkdir_body(folder.name())
+    let reply = send("mkdir", inkpipe.fetch.HttpRequest {
+        method: .Post, url: url.clone(), headers: headers(config),
+        body: .Some(inkpipe.fetch.HttpBody { content_type: move content_type, data: move data }),
+    }, limits, 65_536)?
+    if !succeeded(reply.status) {
+        // `405` is how Copyparty says the folder exists. Some proxies replace the status.
+        if reply.status == 405 || std.text.from_utf8_lossy(reply.body.view_of()).contains("already exists") { return .Existed }
+        fail failed("Copyparty mkdir failed: HTTP ${reply.status}${reason(reply.status)}")
+    }
+    // The legacy rescan. It needs an admin password, so a refusal changes nothing.
+    url.push("?scan")
+    try {
+        let _ = send("scan", inkpipe.fetch.HttpRequest { url: move url, headers: headers(config) }, limits, 1_048_576)?
+    } catch { error => { let _ = dbg(delivery_message(error)) } }
+    .Created { created: CreatedFolder { folder: Folder { segments: folder.parts() } } }
+}
+
+priv fn holds(listing: Listing, name: str) -> bool {
+    for i in 0..listing.folders.len() {
+        if inkpipe.web.shell.decoded_folder(listing.folders[i]) == name { return true }
+    }
+    false
+}
+
+priv fn delete_request(config: inkpipe.domain.CopypartyConfig, folder: Folder, limits: CopypartyLimits)
+    needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+    let url = folder_url(config, folder)?
+    url.push("?delete")
+    let reply = send("delete", inkpipe.fetch.HttpRequest { method: .Post, url: move url, headers: headers(config) }, limits, 1_048_576)?
+    if !succeeded(reply.status) { fail failed("Copyparty delete failed: HTTP ${reply.status}${reason(reply.status)}") }
+}
+
+/// Delete a folder below the upload folder, and everything in it.
+///
+/// Only a folder that Copyparty lists as one is deleted: the same request on a file would
+/// delete the file. The upload folder itself cannot be named.
+pub fn delete_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, limits: CopypartyLimits = CopypartyLimits {})
+    needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+    let parts = folder.parts()
+    let leaf = parts.pop() catch {
+        NotFound => fail DeliveryError.BadName { message: "Folder name is empty after sanitization" },
+    }
+    let parent = Folder { segments: move parts }
+    let listing = list_folder(config, parent, true, limits)?
+    if !holds(listing, leaf) {
+        fail failed(if listing.readable {
+            "Copyparty delete failed: there is no folder called ${folder.name()}"
+        } else {
+            "Copyparty delete failed: it did not allow listing, so nothing was deleted"
+        })
+    }
+    delete_request(config, folder, limits)?
+    // Copyparty answers 200 even when it was not allowed to delete some of the files.
+    let remains = try { holds(list_folder(config, parent, true, limits)?, leaf) } catch {
+        error => { let _ = dbg(delivery_message(error)); false },
+    }
+    if remains { fail failed("Copyparty delete failed: the folder is still there") }
+}
+
+/// Remove a folder this process made, after a failed delivery, but only while it is empty:
+/// whatever someone else has put there since stays. A file arriving between the look and the
+/// deletion is lost with it, and hidden files are seen only with the right to see them.
+pub fn discard_folder(config: inkpipe.domain.CopypartyConfig, created: CreatedFolder,
+    limits: CopypartyLimits = CopypartyLimits {}) -> Discarded needs { std.sys.Process, std.sys.Clock } {
+    let folder = Folder { segments: created.folder.parts() }
+    try {
+        let listing = list_folder(config, folder, true, limits)?
+        if !listing.readable { return .Kept { reason: "Copyparty did not allow listing it" } }
+        if listing.files > 0 || listing.folders.len() > 0 { return .Kept { reason: "it is not empty" } }
+        delete_request(config, folder, limits)?
+        .Removed
+    } catch { error => .Kept { reason: delivery_message(error) } }
+}
+
+/// The decoded path of a `fileurl`, without its origin and its file key.
+priv fn url_path(address: str) -> str {
+    let from = try { address.find("://")? + 3 } catch { NotFound => 0 }
+    let slash = std.text.find_byte_in(address, from, address.len(), 47)
+    let end = std.text.find_byte_in(address, slash, address.len(), 63)
+    inkpipe.web.shell.decoded_folder(address[slash..end].clone())
+}
+
+priv fn confirmation(body: [u8]) -> Option<(str, u64)> {
+    let .Some(parsed) = document(body) else { return .None }
+    let .Object { keys, values } = move parsed else { return .None }
+    let .Some(.Str { value: address }) = member(keys.view_of(), values.view_of(), "fileurl") else { return .None }
+    let .Some(.Number { value: size }) = member(keys.view_of(), values.view_of(), "filesz") else { return .None }
+    let size = try { std.text.parse_u64(size.text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    .Some((url_path(address), size))
+}
+
+/// Stream the file at `path` into `folder` as `name`. The caller owns the file and keeps it
+/// unchanged meanwhile. `progress` receives rising percentages.
+///
+/// Success means Copyparty confirmed every byte. A failed or cancelled upload can leave an
+/// incomplete file behind, because Copyparty keeps what a PUT had sent; it is not removed,
+/// since its name on the server is unknown and may belong to another file.
+pub fn upload_file(config: inkpipe.domain.CopypartyConfig, folder: Folder, path: str, name: str,
+    limits: CopypartyLimits, progress: (u64) -> ()) -> Uploaded
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { DeliveryError } {
+    if file_name_fault(name) is .Some(message) { fail DeliveryError.BadName { message: message.clone() } }
+    let url = folder_url(config, folder)?
+    url.push(encoded(name))
+    url.push("?j")
+    let found = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { .. } => fail failed("Copyparty upload failed: the file to upload is missing"),
+    }
+    if !(found.kind is .File) { fail failed("Copyparty upload failed: the file to upload is not a regular file") }
+    let size = found.len
+    let sent = headers(config)
+    sent.push(inkpipe.fetch.HttpHeader { name: "Accept", value: "application/json" })
+    let doubt = ". Copyparty may have kept an incomplete file"
+    let reply = try {
+        inkpipe.fetch.http_upload(
+            inkpipe.fetch.HttpUpload { url: move url, headers: move sent, path: path.clone() },
+            inkpipe.fetch.UploadOptions { timeout_ms: limits.upload_timeout_ms, stall_ms: limits.stall_ms },
+            progress,
+        )?
+    } catch {
+        error => {
+            let kept = if never_sent(error) { "" } else { doubt }
+            fail failed("Copyparty upload failed: ${transport_fault(error)}${kept}")
+        },
+    }
+    if !succeeded(reply.status) {
+        let hint = if reply.status == 401 || reply.status == 403 { ". Check the password and write access" } else { "" }
+        fail failed("Copyparty upload failed: HTTP ${reply.status}${reason(reply.status)}${hint}")
+    }
+    let .Some((stored, bytes)) = confirmation(reply.body.view_of()) else {
+        fail failed("Copyparty did not confirm the upload. Check the folder before trying again")
+    }
+    if bytes != size {
+        fail failed("Copyparty upload failed: it stored ${bytes} of ${size} bytes")
+    }
+    if config.password != "" { stored = stored.replace(config.password, "…") }
+    let at = stored.len()
+    while at > 0 && stored.byte(at - 1) != '/' { at -= 1 }
+    let filed = stored[at..stored.len()].clone()
+    Uploaded { renamed: filed != name, name: move filed, path: move stored, bytes }
+}

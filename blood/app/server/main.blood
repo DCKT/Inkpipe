@@ -56,12 +56,14 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
-        inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(root.clone(), false),
+        inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
+        inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
         // Routes that wait on the network, outside the application lock. One line per feature;
         // each claims its own and passes the rest down.
         inkpipe.convert.NoUnlocked,
         inkpipe.discovery.Concurrent,
+        inkpipe.delivery.Concurrent,
         inkpipe.komga.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
@@ -70,6 +72,8 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         std.sys.Stdio.write_out("${bound}\n")?
         // Fails what a previous run left active, before anyone can see it.
         if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
+        // Before anything can make a job directory again.
+        let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
             inkpipe.convert.serve(listener, config)?

@@ -1,0 +1,105 @@
+namespace inkpipe.delivery
+
+priv const MAX_SEGMENT: u64 = 255
+priv const MAX_NAME: u64 = 512
+priv const MAX_NESTING: u64 = 8
+
+/// Messages are safe to show: they never carry the address or the password.
+pub enum DeliveryError {
+    NotConfigured,
+    /// A folder or file name that is not sent to Copyparty.
+    BadName { message: str },
+    Failed { message: str },
+}
+
+pub const NOT_CONFIGURED: str = "Copyparty URL not configured"
+
+pub fn delivery_message(error: DeliveryError) -> str {
+    match error {
+        .NotConfigured => NOT_CONFIGURED.clone(),
+        .BadName { message } => message.clone(),
+        .Failed { message } => message.clone(),
+    }
+}
+
+/// Why one path segment cannot be used.
+priv fn segment_fault(segment: str) -> Option<str> {
+    if segment == "" { return .Some("has an empty part between slashes") }
+    if segment == "." || segment == ".." { return .Some("cannot contain . or .. as a part") }
+    if segment.len() > MAX_SEGMENT { return .Some("is too long") }
+    for scalar in segment.chars() {
+        if scalar < 32 || (scalar >= 127 && scalar < 160) { return .Some("cannot contain control characters") }
+        if scalar == 47 { return .Some("cannot contain a slash") }
+        if scalar == 92 { return .Some("cannot contain a backslash") }
+    }
+    .None
+}
+
+/// A folder below the upload folder, as validated path parts. It cannot name anything
+/// outside the upload folder.
+pub struct Folder {
+    priv segments: Vec<str>,
+}
+
+/// The upload folder itself.
+pub fn Folder.root() -> Folder { Folder { segments: Vec<str>.new() } }
+
+/// A name as a person typed it, which may be nested, as `a/b`. Outer slashes are dropped,
+/// as the legacy server did, and an empty name is the upload folder.
+pub fn Folder.typed(name: str) -> Folder fails { DeliveryError } {
+    let from = 0u64
+    let to = name.len()
+    while from < to && name.byte(from) == '/' { from += 1 }
+    while to > from && name.byte(to - 1) == '/' { to -= 1 }
+    let inner = name[from..to].clone()
+    if inner == "" { return Folder.root() }
+    if inner.len() > MAX_NAME { fail DeliveryError.BadName { message: "The folder name is too long" } }
+    let segments = inner.split("/")
+    if segments.len() > MAX_NESTING { fail DeliveryError.BadName { message: "The folder is nested too deeply" } }
+    for segment in segments.view_of() {
+        if segment_fault(segment) is .Some(fault) {
+            fail DeliveryError.BadName { message: "The folder name ${fault}" }
+        }
+    }
+    Folder { segments: move segments }
+}
+
+/// A folder as Copyparty lists it: percent-encoded. It is decoded as the legacy web app
+/// decoded it, and then held to the same rules as a typed name.
+pub fn Folder.listed(value: str) -> Folder fails { DeliveryError } {
+    Folder.typed(inkpipe.web.shell.decoded_folder(value))?
+}
+
+/// The `subfolder` and `newFolder` of a download request: a new name is taken as typed, and
+/// anything else as a listed folder.
+pub fn Folder.requested(subfolder: str, is_new: Option<bool>) -> Folder fails { DeliveryError } {
+    if is_new == .Some(true) { Folder.typed(subfolder)? } else { Folder.listed(subfolder)? }
+}
+
+pub fn Folder.is_root(folder: Folder) -> bool { folder.segments.len() == 0 }
+
+/// The parts joined with `/`, for display. Empty for the upload folder.
+pub fn Folder.name(folder: Folder) -> str { std.text.join(folder.segments.clone(), "/") }
+
+fn Folder.parts(folder: Folder) -> Vec<str> { folder.segments.clone() }
+
+/// Why a file name cannot be uploaded.
+pub fn file_name_fault(name: str) -> Option<str> {
+    segment_fault(name).map({ move fault => "The file name ${fault}" })
+}
+
+/// Everything but the unreserved characters, so nothing in a name is read as URL syntax.
+fn encoded(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for byte in std.bytes.of_str(value).view_of() {
+        if std.text.is_ascii_alnum(byte) || byte == '-' || byte == '.' || byte == '_' || byte == '~' {
+            out.push_byte(byte)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(digits[(byte / 16).to_u64()])
+            out.push_byte(digits[(byte % 16).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}

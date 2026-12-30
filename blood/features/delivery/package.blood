@@ -1,0 +1,15 @@
+Package {
+    name: "inkpipe.delivery"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "inkpipe.convert", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "inkpipe.fetch", caps: [.Clock, .Fs, .Process] }
+        Dep { name: "inkpipe.jobs", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

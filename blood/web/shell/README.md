@@ -20,6 +20,12 @@ that [book conversion](../../features/convert/README.md) serves. The form reuses
 `converter_controls`, preselected from saved settings or from the choices of a
 failed job. Filenames and converter errors are escaped.
 
+## Folder picker
+
+[folder_picker.blood](folder_picker.blood) offers the Copyparty folders, the upload
+folder or a new name; see [delivery](../../features/delivery/README.md). No page
+shows it yet.
+
 ## Server integration
 
 The native server depends on `inkpipe.web.shell` with the same capability

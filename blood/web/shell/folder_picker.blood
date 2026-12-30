@@ -1,0 +1,210 @@
+namespace inkpipe.web.shell
+
+// The Copyparty folder picker: the existing folders, the upload folder itself, or a new name.
+// The matching rules are those of the legacy folderSelect.
+
+/// A folder name as Copyparty lists it is percent-encoded. A typed name may hold a lone `%`,
+/// so anything that does not decode stays as it is, like the legacy `safeDecode`.
+pub fn decoded_folder(value: str) -> str {
+    let bytes = try { std.enc.percent_decode_bytes(std.bytes.of_str(value).view_of())? } catch {
+        std.Malformed { .. } => return value.clone(),
+    }
+    try { std.text.from_utf8_slice(bytes.view_of())? } catch { std.Malformed { .. } => value.clone() }
+}
+
+/// What the user means: no outer spaces or slashes, and composed accents.
+pub fn folder_name(input: str) -> str {
+    let trimmed = input.trim()
+    let from = 0u64
+    let to = trimmed.len()
+    while from < to && trimmed.byte(from) == '/' { from += 1 }
+    while to > from && trimmed.byte(to - 1) == '/' { to -= 1 }
+    composed(trimmed[from..to].clone())
+}
+
+/// The listed folder `input` names. An exact match wins over one that differs only in case.
+pub fn find_folder(folders: [str], input: str) -> Option<str> {
+    let wanted = folder_name(input)
+    for folder in folders {
+        if folder_name(decoded_folder(folder)) == wanted { return .Some(folder.clone()) }
+    }
+    let lower = lowercase(wanted)
+    for folder in folders {
+        if lowercase(folder_name(decoded_folder(folder))) == lower { return .Some(folder.clone()) }
+    }
+    .None
+}
+
+/// What to deliver into.
+pub struct FolderSelection {
+    /// A listed folder as Copyparty wrote it, or a new name as typed.
+    pub subfolder: str,
+    /// `None` when the existing folders are unknown, so nothing is claimed about this one.
+    pub is_new: Option<bool>,
+}
+
+/// `selected` is the value of the list and `typed` the new name, which wins when given.
+/// `None` is the upload folder itself. `folders` is `None` when they could not be listed.
+pub fn chosen_folder(folders: Option<[str]>, selected: str, typed: str) -> Option<FolderSelection> {
+    let name = folder_name(typed)
+    if name != "" {
+        let .Some(known) = folders else { return .Some(FolderSelection { subfolder: name.clone(), is_new: .None }) }
+        return .Some(match find_folder(known, name) {
+            .Some(existing) => FolderSelection { subfolder: existing.clone(), is_new: .Some(false) },
+            .None => FolderSelection { subfolder: name.clone(), is_new: .Some(true) },
+        })
+    }
+    if selected == "" { return .None }
+    let listed = false
+    if folders is .Some(known) {
+        for folder in known { if folder == selected { listed = true } }
+    }
+    .Some(FolderSelection { subfolder: selected.clone(), is_new: if listed { .Some(false) } else { .None } })
+}
+
+/// Why the picker is shown again, or cannot offer everything.
+pub enum FolderProblem {
+    /// Copyparty has no address. Nothing can be delivered.
+    Unconfigured,
+    /// The existing folders are unknown. A name can still be typed.
+    ListFailed { message: str },
+    /// The new name was refused, or a folder of that name is already there.
+    NewName { message: str },
+}
+
+pub struct FolderPicker {
+    pub folders: Option<Vec<str>>,
+    pub selected: str = "",
+    pub typed: str = "",
+    pub problem: Option<FolderProblem> = .None,
+}
+
+/// The two controls, for a `.fields` grid. They submit `folder` and `new-folder`, and need
+/// no scripts. `prefix` keeps their ids apart when a page has more than one.
+pub fn folder_picker(prefix: str, picker: FolderPicker) -> str {
+    let id = html_escape(prefix)
+    let options = std.bytes.Bytes.new()
+    options.push_str("<option value=\"\">Top level of the upload folder</option>")
+    let listed = false
+    if picker.folders is .Some(folders) {
+        for folder in folders.view_of() {
+            let chosen = if !listed && folder == picker.selected {
+                listed = true
+                " selected"
+            } else {
+                ""
+            }
+            options.push_str("<option value=\"${html_escape(folder)}\"${chosen}>${html_escape(decoded_folder(folder))}</option>")
+        }
+    }
+    // The choice is kept even when the folder is no longer, or not yet, in the list.
+    if !listed && picker.selected != "" {
+        options.push_str("<option value=\"${html_escape(picker.selected)}\" selected>${html_escape(decoded_folder(picker.selected))}</option>")
+    }
+    let options = options.to_str() ?? ""
+    let note = match picker.problem {
+        .Some(.Unconfigured) => "Copyparty is not configured. <a href=\"/settings#copyparty\">Open Settings</a>.",
+        .Some(.ListFailed { message }) => "Existing folders could not be listed: ${html_escape(message)}. You can still type a name.",
+        .Some(.NewName { message }) => html_escape(message),
+        .None => match picker.folders {
+            .Some(folders) if folders.len() == 0 => "There are no folders yet. Type a name to create one.",
+            _ => "A name typed here is used instead of the list. It is created if it does not exist.",
+        },
+    }
+    let invalid = if picker.problem is .Some(.NewName { .. }) { " aria-invalid=\"true\"" } else { "" }
+    let alert = if picker.problem is .Some(.ListFailed { .. }) || picker.problem is .Some(.NewName { .. }) {
+        " role=\"alert\""
+    } else {
+        ""
+    }
+    """
+    <div class="wide"><label for="${id}-folder">Folder on Copyparty</label><select id="${id}-folder" name="folder">${options}</select></div>
+    <div class="wide"><label for="${id}-new">Or create a folder</label><input id="${id}-new" name="new-folder" type="text" value="${html_escape(picker.typed)}" maxlength="512" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="${id}-note"${invalid}><p class="hint" id="${id}-note"${alert}>${note}</p></div>
+    """
+}
+
+/// Latin letters and the combining marks a decomposed file name writes after them.
+priv fn marked(mark: u32) -> (str, str) {
+    match mark {
+        0x300 => ("AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
+        0x301 => ("AEIOUYaeiouyCcNnSsZz", "ÁÉÍÓÚÝáéíóúýĆćŃńŚśŹź"),
+        0x302 => ("AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
+        0x303 => ("ANOano", "ÃÑÕãñõ"),
+        0x304 => ("AEIOUaeiou", "ĀĒĪŌŪāēīōū"),
+        0x308 => ("AEIOUaeiouy", "ÄËÏÖÜäëïöüÿ"),
+        0x30A => ("AUau", "ÅŮåů"),
+        0x30C => ("CDENRSTZcdenrstz", "ČĎĚŇŘŠŤŽčďěňřšťž"),
+        0x327 => ("CScs", "ÇŞçş"),
+        _ => ("", ""),
+    }
+}
+
+/// The kana with a voiced (`゙`) or half-voiced (`゚`) mark, in either script.
+priv fn voiced(base: u32, mark: u32) -> Option<u32> {
+    let katakana = base >= 0x30A0 && base <= 0x30FF
+    let kana = if katakana { base - 0x60 } else { base }
+    let shift = if katakana { 0x60u32 } else { 0 }
+    let ha = kana == 0x306F || kana == 0x3072 || kana == 0x3075 || kana == 0x3078 || kana == 0x307B
+    if mark == 0x309A { return if ha { .Some(kana + 2 + shift) } else { .None } }
+    // か to ぢ alternate plain and voiced; after the small っ so do つ, て and と.
+    let paired = (kana >= 0x304B && kana <= 0x3061 && kana % 2 == 1)
+        || (kana >= 0x3064 && kana <= 0x3068 && kana % 2 == 0)
+    if paired || ha { return .Some(kana + 1 + shift) }
+    if kana == 0x3046 { return .Some(0x3094 + shift) }
+    .None
+}
+
+priv fn composition(base: u32, mark: u32) -> Option<u32> {
+    if mark == 0x3099 || mark == 0x309A { return voiced(base, mark) }
+    let (letters, results) = marked(mark)
+    let wanted = results.chars()
+    for letter in letters.chars() {
+        let result = wanted.next() ?? return .None
+        if letter == base { return .Some(result) }
+    }
+    .None
+}
+
+/// Composes what macOS file names commonly decompose: accented Latin letters and voiced kana.
+/// It is not full Unicode NFC.
+priv fn composed(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let held: Option<u32> = .None
+    for scalar in value.chars() {
+        if held is .Some(base) {
+            if composition(base, scalar) is .Some(joined) {
+                held = .Some(joined)
+                continue
+            }
+            push_scalar(mut out, base)
+        }
+        held = .Some(scalar)
+    }
+    if held is .Some(last) { push_scalar(mut out, last) }
+    out.to_str() ?? value.clone()
+}
+
+priv fn push_scalar(mut out: std.bytes.Bytes, scalar: u32) {
+    let wide = scalar.to_u64()
+    if scalar < 0x80 {
+        out.push_byte(wide.to_u8())
+    } else if scalar < 0x800 {
+        out.push_byte((0xC0 + wide / 64).to_u8())
+        out.push_byte((0x80 + wide % 64).to_u8())
+    } else if scalar < 0x10000 {
+        out.push_byte((0xE0 + wide / 4096).to_u8())
+        out.push_byte((0x80 + wide / 64 % 64).to_u8())
+        out.push_byte((0x80 + wide % 64).to_u8())
+    } else {
+        out.push_byte((0xF0 + wide / 262144).to_u8())
+        out.push_byte((0x80 + wide / 4096 % 64).to_u8())
+        out.push_byte((0x80 + wide / 64 % 64).to_u8())
+        out.push_byte((0x80 + wide % 64).to_u8())
+    }
+}
+
+priv fn lowercase(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for scalar in value.chars() { push_scalar(mut out, std.text.lower_char(scalar)) }
+    out.to_str() ?? value.clone()
+}

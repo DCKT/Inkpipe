@@ -292,7 +292,7 @@ priv fn refused(request: HttpRequest) -> bool needs { std.sys.Process, std.sys.C
 }
 
 priv fn refused_upload(url: str, path: str, content_type: str = "text/plain") -> bool
-    needs { std.sys.Process, std.sys.Clock } {
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     try {
         let _ = http_upload(
             HttpUpload { url: url.clone(), headers: Vec<HttpHeader>.new(), path: path.clone(), content_type: content_type.clone() },
@@ -307,13 +307,13 @@ priv fn with(method: HttpMethod, kind: str, move data: std.bytes.Bytes) -> HttpR
 }
 
 test "bodies, content types and upload paths that curl could misread are refused" {
-    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
         let url = "http://127.0.0.1:1/x"
         assert refused(with(.Get, "text/plain", bytes_of(b"a")))
         assert refused(with(.Post, "text/plain", bytes_of(b"a\x00b")))
         assert refused(with(.Post, "text/plain\nX: y", bytes_of(b"a")))
         assert refused(with(.Put, "", bytes_of(b"a")))
-        assert refused(with(.Post, "text/plain", bytes_of(std.bytes.of_str(std.text.repeat("a", 1_048_577)).view_of())))
+        assert refused(with(.Post, "text/plain", bytes_of(std.bytes.of_str(std.text.repeat("a", 49_153)).view_of())))
         for path in ["", "-", ".", "relative", "/tmp/", "/tmp/a\nurl = \"b\""] {
             assert refused_upload(url, path)
         }
@@ -364,7 +364,7 @@ test "an upload streams the file, whatever its name, and reports progress" {
 }
 
 priv fn outcome(url: str, path: str, options: UploadOptions) -> Result<u16, HttpError>
-    needs { std.sys.Process, std.sys.Clock } {
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     try {
         .Ok(http_upload(HttpUpload { url: url.clone(), headers: Vec<HttpHeader>.new(), path: path.clone() }, options, { _p => () })?.status)
     } catch { error => .Err(error) }
@@ -419,5 +419,73 @@ test "a refused, missing, stalled or cancelled upload is told apart and leaves n
             assert std.tasks.Task.join_ok(move work) is .Err(.Cancelled)
         }
         assert open_descriptors()? <= before
+    }
+}
+
+test "curl gets an empty environment" {
+    provide { std.sys.SystemProcess } {
+        let cmd = curl_command(1000, 1, .None)
+        cmd.program = "/usr/bin/env"
+        cmd.args = []
+        let output = try { std.sys.Process.run(cmd)?.stdout.clone() } catch {
+            std.sys.IoError { .. } => { assert false; "" },
+            std.sys.Nonzero { .. } => { assert false; "" },
+        }
+        assert output == ""
+    }
+}
+
+test "dot segments in a path reach the server as written" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork {
+                try {
+                    answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+                } catch { _ => { assert false; "" } }
+            }
+            let reply = replied("http://127.0.0.1:${port}/a/../b/./c", "X-Api-Key", "k")
+            assert reply.map({ move answer => answer.status }) == .Some(200)
+            assert std.tasks.Task.join_ok(move server).starts_with("GET /a/../b/./c HTTP/1.1")
+        }
+    }
+}
+
+/// A shell stands in for curl: it writes `output` and exits with `code`.
+priv fn exited(output: str, code: str) -> Result<u16, HttpError> needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "cat >/dev/null; printf %s ${output}; exit ${code}"]
+    try { .Ok(run(move cmd, b"", 5000, 1024, .Null, { _p => () })?.status) } catch { error => .Err(error) }
+}
+
+test "a refusal that cut the send short still yields its status" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        assert exited("413", "55") is .Ok(413)
+        assert exited("403", "56") is .Ok(403)
+        assert exited("200", "55") is .Err(.Transport { .. })
+        assert exited("000", "56") is .Err(.Transport { .. })
+        assert exited("413", "52") is .Err(.Transport { .. })
+    }
+}
+
+test "an upload of a directory, a FIFO or a link is refused before curl runs" {
+    provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-upload")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let folder = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        std.sys.Fs.create_dir("${folder}/dir")?
+        let make = std.sys.command("/usr/bin/mkfifo")
+        make.args = ["${folder}/fifo"]
+        try { let _ = std.sys.Process.run(make)?.stdout.len() } catch {
+            std.sys.IoError { .. } => assert false,
+            std.sys.Nonzero { .. } => assert false,
+        }
+        std.sys.Fs.symlink("/etc/hosts", "${folder}/link")?
+        // Nothing listens on port 1: a request that got as far as curl would say so.
+        for name in ["dir", "fifo", "link"] {
+            assert outcome("http://127.0.0.1:1/x", "${folder}/${name}", UploadOptions { timeout_ms: 2000 }) is .Err(.Unreadable)
+        }
     }
 }
