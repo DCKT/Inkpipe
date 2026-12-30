@@ -72,8 +72,22 @@ priv fn fixture_file(listener: std.os.Fd, data: str, partial: bool, stalled: boo
         } else if !partial {
             await_mark("${data}/fixture-finish")?
             socket.write_all(std.bytes.of_str(ARCHIVE_BYTES[8..ARCHIVE_BYTES.len()]).view_of(), deadline)?
+            mark("${data}/fixture-sent")
         }
     } catch { _ => assert false }
+}
+
+// Keep the writer busy beyond one SQLite timeout while the final bytes arrive.
+priv fn finish_while_busy(data: str)
+    needs { std.sys.Clock, std.sys.Fs, inkpipe.db.Native, std.Unsafe }
+    fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, std.sys.IoError } {
+    let writer = inkpipe.db.Connection.open_existing("${data}/inkpipe.db", 0)?
+    defer inkpipe.db.Connection.close(move writer)
+    writer.execute("BEGIN IMMEDIATE")?
+    mark("${data}/fixture-finish")
+    await_mark("${data}/fixture-sent")?
+    std.sys.Clock.sleep(std.time.millis(1000))
+    writer.execute("ROLLBACK")?
 }
 
 priv fn fixture_delivery(listener: std.os.Fd, status: str) -> str
@@ -193,14 +207,14 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
                         assert put.starts_with("PUT /books/Manga/_Book_%20One_.epub?j HTTP/")
                         let denied = archive_fixture(primary, upstream_reply("{\"error\":\"no_membership\"}", "403 Forbidden"))?
                         assert denied.starts_with("GET /dyn/api/fast_download.json?")
-                        for action in ["cut", "redirect", "uncertain", "without-delivery", "shutdown"] {
+                        for action in ["cut", "redirect", "uncertain", "without-delivery", "progress-refused", "shutdown"] {
                             let resolved = archive_fixture(primary, upstream_reply(link))?
                             assert resolved.starts_with("GET /dyn/api/fast_download.json?")
                             if action == "redirect" {
                                 let redirected = archive_fixture(fallback, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${fallback_port}/never-followed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
                                 assert redirected.starts_with("GET /book.EPUB?cdn=fixture HTTP/")
                             } else {
-                                fixture_file(fallback, data, action == "cut", action == "shutdown")
+                                fixture_file(fallback, data, action == "cut", action == "shutdown" || action == "progress-refused")
                             }
                             if action == "uncertain" {
                                 let upload = fixture_delivery(cparty, "503 Unavailable")?
@@ -224,7 +238,7 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
                 assert downloading.progress == 50.0
                 assert std.sys.Fs.exists("${data}/jobs-tmp/job-${downloading.id.value}/_Book_ One_.epub")?
                 assert fetch(port, "/settings")?.starts_with("HTTP/1.1 200 ")
-                mark("${data}/fixture-finish")
+                finish_while_busy(data)?
                 let completed = await_archive(.Done, 100.0)?
                 assert completed.error == .None
                 assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
@@ -254,6 +268,19 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
                 assert direct.error == .None
                 assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
 
+                // A failed progress write cancels this transfer, but the worker still owes it a terminal state.
+                let writer = inkpipe.db.Connection.open_existing("${data}/inkpipe.db", 250)?
+                defer inkpipe.db.Connection.close(move writer)
+                writer.execute("CREATE TRIGGER refuse_progress BEFORE UPDATE ON jobs
+                    WHEN NEW.stage = 'DOWNLOADING' AND NEW.progress = 50
+                    BEGIN SELECT RAISE(ABORT, 'fixture'); END")?
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                await_mark("${data}/fixture-hung-up")?
+                let cancelled = await_archive(.Failed, 0.0, 7)?
+                assert cancelled.error == .Some("The archive download was cancelled")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+                writer.execute("DROP TRIGGER refuse_progress")?
+                std.sys.Fs.remove("${data}/fixture-hung-up")?
                 std.sys.Fs.remove("${data}/fixture-half")?
                 assert archive_payload(port)?.ends_with("{\"started\":1}")
                 await_mark("${data}/fixture-half")?
@@ -262,12 +289,12 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
                 }
                 let full = archive_payload(port)?
                 assert full.starts_with("HTTP/1.1 503 ") && full.contains("Too many archive downloads")
-                assert inkpipe.jobs.Jobs.list()?.len() == 10
+                assert inkpipe.jobs.Jobs.list()?.len() == 11
                 stop_server(data)
                 await_mark("${data}/fixture-hung-up")?
                 await_mark("${data}/fixture-server-exited")?
                 let stopped = inkpipe.jobs.Jobs.list()?
-                assert stopped.len() == 10
+                assert stopped.len() == 11
                 for i in 0..4 {
                     assert stopped[i].stage == .Failed && stopped[i].error == .Some("Interrupted by server shutdown")
                 }

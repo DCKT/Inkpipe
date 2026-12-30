@@ -22,8 +22,10 @@ accepted browser review token is consumed once. A full queue or a failed
 registration leaves it available for retry. On shutdown the worker is cancelled
 and joined. One transaction marks active and waiting jobs interrupted before
 the job lock is released. If SQLite stays busy for 250 ms, the next startup
-retries recovery. Search consumes existing discovery lane places. The browser folder
-lookup uses the existing Copyparty lane.
+retries recovery. During a download, an update blocked by another writer
+retries in 250 ms intervals for up to five seconds, checking for cancellation
+between attempts. Search consumes existing discovery lane places. The browser
+folder lookup uses the existing Copyparty lane.
 
 The configured mirror is tried first, then up to two distinct fallback origins.
 Each anonymous HTML search has a 2 MiB response limit and shows at most 250

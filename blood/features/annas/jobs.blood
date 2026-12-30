@@ -98,7 +98,7 @@ priv fn progress(id: inkpipe.domain.JobId, token: std.tasks.CancelToken, percent
 
 priv fn transfer_error(error: inkpipe.fetch.HttpError) -> str {
     match error {
-        .Cancelled => STOPPED.clone(),
+        .Cancelled => "The archive download was cancelled",
         .Timeout => "Archive download timed out",
         .Unwritable => "Could not write the archive download to job storage",
         .BodyTooLarge => "The archive file exceeds the download size limit",
@@ -159,7 +159,7 @@ priv fn run(data: str, options: WorkerOptions, batch: Batch)
     for (id, item) in batch.items.view_of() {
         if std.tasks.scope_cancelled() { return }
         // Force-clear can cancel this transfer without cancelling the next item or the worker.
-        scope {
+        let failure = scope {
             try {
                 transition(id, .Downloading, 0.0)?
                 if !prepared {
@@ -169,8 +169,11 @@ priv fn run(data: str, options: WorkerOptions, batch: Batch)
                 if fault is .Some(message) { fail JobProblem { message: message.clone() } }
                 transfer(data, options, batch, item, id, std.tasks.scope_token())?
                 transition(id, .Done, 100.0)?
-            } catch { JobProblem { message } => mark_failed(id, message) }
+                Option<str>.None
+            } catch { JobProblem { message } => .Some(message.clone()) }
         }
+        // A cancelled transfer may still need a terminal update from its live worker.
+        if failure is .Some(message) { mark_failed(id, message) }
     }
 }
 
