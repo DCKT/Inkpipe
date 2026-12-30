@@ -285,7 +285,6 @@ priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, agai
           <a class="button plain" href="${retained}">Clear</a>
           <button class="button batch-open" type="button" popovertarget="send">Download…</button>
         </div></div>
-        ${download_sheet(controls, retained)}
         """
     }
     """
@@ -293,6 +292,8 @@ priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, agai
     <form class="picks" method="post" action="/download">
       <input type="hidden" name="list" value="${html_escape(controls.token)}">
       <div class="bar"><p><strong>${count_label}</strong>, newest first</p>${action}</div>
+      <!-- Enter in the folder field must submit the batch before any row Save button. -->
+      ${if count == 0 { "" } else { download_sheet(controls, retained) }}
       <table class="releases" role="table">
         <caption class="vh">${count_label}, newest first</caption>
         <thead role="rowgroup"><tr role="row">

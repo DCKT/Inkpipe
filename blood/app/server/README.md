@@ -25,6 +25,11 @@ their API routes, and answers them outside the application lock.
 [The library](../../features/komga/README.md) owns `/komga` and `/api/komga/*`,
 also outside the lock.
 [Book conversion](../../features/convert/README.md) owns `/convert`.
+[Downloads](../../features/download/README.md) handles browser batches,
+AllDebrid saves and their JSON routes outside the application lock. The
+download worker shares the conversion queue. On shutdown the server joins
+producers, finalizes remaining jobs, then attempts remote cleanup before
+releasing the jobs lock.
 
 `INKPIPE_KCC_BINARY` is the absolute path of the converter, normally
 `blood/dist/bin/kcc-rust`. Without it the server starts and refuses uploads.

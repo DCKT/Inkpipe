@@ -82,15 +82,21 @@ priv fn has_provider_credential(link: str, keys: [str]) -> bool {
     true
 }
 
-priv fn browser_link(release: inkpipe.domain.ProwlarrResult, origin: Option<std.url.Url>, keys: [str]) -> str {
-    let magnet = release.magnet_url ?? ""
-    if magnet.len() <= MAX_LINK && magnet.starts_with("magnet:") && !has_provider_credential(magnet, keys) { return magnet.clone() }
-    let torrent = release.download_url ?? ""
-    if torrent.len() > MAX_LINK { return "" }
-    let .Some(target) = web_target(torrent) else { return "" }
+/// A credential-bearing torrent can go back only to the configured Prowlarr origin.
+priv fn checked_link(link: str, origin: Option<std.url.Url>, keys: [str]) -> str {
+    if link.len() > MAX_LINK { return "" }
+    if link.starts_with("magnet:") {
+        return if has_provider_credential(link, keys) { "" } else { link.clone() }
+    }
+    let .Some(target) = web_target(link) else { return "" }
     if origin is .Some(base) && target.scheme == base.scheme && target.host == base.host && target.port == base.port { return target.text.clone() }
-    if has_provider_credential(torrent, keys) || has_provider_credential(target.text, keys) { return "" }
+    if has_provider_credential(link, keys) || has_provider_credential(target.text, keys) { return "" }
     target.text.clone()
+}
+
+pub fn submitted_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> str {
+    let keys = credential_spellings(config.api_key.trim())
+    checked_link(link, web_target(config.url.trim()), keys.view_of())
 }
 
 priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing, text: str,
@@ -104,8 +110,9 @@ priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing
     for release in items {
         if shown.len() == RETAINED_ROWS { break }
         if !seen.insert(release.guid.clone()) { continue }
-        links.push(browser_link(release, origin, keys.view_of()))
-        let row = redacted(release, config.prowlarr.api_key.trim())
+        let magnet = checked_link(release.magnet_url ?? "", origin, keys.view_of())
+        links.push(if magnet.starts_with("magnet:") { magnet } else { checked_link(release.download_url ?? "", origin, keys.view_of()) })
+        let row = redacted(release, config.prowlarr.api_key.trim(), keys.view_of())
         row.guid = ""
         row.title = short_text(row.title)
         row.indexer = short_text(row.indexer)

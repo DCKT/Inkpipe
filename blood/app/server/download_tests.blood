@@ -137,6 +137,63 @@ test "a download accepts a batch then delivers an existing EPUB and deletes the 
     }
 }
 
+test "download shutdown under a blocked writer leaves recovery to the next owner" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-shutdown")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let routes = inkpipe.download.open_routes(intake.share(), inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>())
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}" }
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.download.App(debrid, move routes), ShellBrowser,
+            Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.download.Concurrent, inkpipe.convert.NoLive } {
+            let writer = inkpipe.db.Connection.open_existing(database, 0)?
+            defer inkpipe.db.Connection.close(move writer)
+            scope {
+                let holder = std.sync.Shared.new_mutex(intake.share())
+                defer close_intake(move holder)
+                let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move server)
+                let saved = posted(port, "/api/settings/import", "application/json", b"{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"}}")
+                assert saved.starts_with("HTTP/1.1 200 ")
+                let fake = fork { never_answer(provider, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer stop_server(data)
+                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                let batch = std.bytes.of_str("{\"items\":[{\"title\":\"Active\",\"magnetUrl\":\"${magnet}\"},{\"title\":\"Pending\",\"magnetUrl\":\"${magnet}\"}]}")
+                assert posted(port, "/api/download", "application/json", batch.view_of()).ends_with("{\"started\":2}")
+                await_mark("${data}/searching")?
+                writer.execute("BEGIN IMMEDIATE")?
+            }
+            assert std.sys.Fs.exists("${data}/hung-up")?
+            writer.execute("ROLLBACK")?
+            let pending = inkpipe.jobs.Jobs.list()?
+            assert pending.len() == 2
+            for job in pending.view_of() { assert job.stage == .Uploading && job.error == .None }
+        }
+        provide { inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()) } {
+            let recovered = inkpipe.jobs.Jobs.list()?
+            assert recovered.len() == 2
+            for job in recovered.view_of() {
+                assert job.stage == .Failed && job.error == .Some("Interrupted by a server restart")
+            }
+        }
+    }
+}
+
 test "download forms keep torrent credentials server-side and saving queues no job" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-save")?
@@ -176,6 +233,7 @@ test "download forms keep torrent credentials server-side and saving queues no j
                     "{\"alldebrid\":{\"apiKey\":\"secret-debrid\"},\"prowlarr\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"apiKey\":\"secret-indexer\"}}"
                 ).view_of())?
                 assert imported.starts_with("HTTP/1.1 200 ")
+                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
                 let releases = """
                 [{"title":"Fixture secret-indexer","guid":"private-guid","downloadUrl":"http://127.0.0.1:${provider_port}/fixture?apikey=secret-indexer"},
                  {"title":"Foreign raw key","guid":"foreign-raw","downloadUrl":"http://127.0.0.1:${other_port}/file?apikey=secret-indexer"},
@@ -183,9 +241,20 @@ test "download forms keep torrent credentials server-side and saving queues no j
                  {"title":"Foreign clean torrent","guid":"foreign-clean","downloadUrl":"http://127.0.0.1:${other_port}/file?part=1"},
                  {"title":"Redirecting torrent","guid":"redirect","downloadUrl":"http://127.0.0.1:${provider_port}/redirect?apikey=secret-indexer"},
                  {"title":"Foreign Base64 key","guid":"foreign-base64","downloadUrl":"http://127.0.0.1:${other_port}/file?link=c2VjcmV0LWluZGV4ZXI%3D"},
-                 {"title":"Foreign hex key","guid":"foreign-hex","downloadUrl":"http://127.0.0.1:${other_port}/file?link=7365637265742d696e6465786572"}]
+                 {"title":"Foreign hex key","guid":"foreign-hex","downloadUrl":"http://127.0.0.1:${other_port}/file?link=7365637265742d696e6465786572"},
+                 {"title":"Blocked magnet","guid":"bad-magnet","magnetUrl":"${magnet}&dn=%2573ecret-indexer"},
+                 {"title":"Clean magnet","guid":"good-magnet","magnetUrl":"${magnet}"}]
                 """
-                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                let api_results = fork { copyparty(provider, [upstream_reply(releases), upstream_reply(releases)]) }
+                let search = page_of(port, "/api/search?q=fiction")
+                let latest = page_of(port, "/api/latest")
+                let _ = std.tasks.Task.join_ok(move api_results)
+                for result in [search, latest] {
+                    assert result.starts_with("HTTP/1.1 200 ")
+                    assert result.contains("http://127.0.0.1:${other_port}/file?part=1")
+                    assert result.contains("\"magnetUrl\":\"${magnet}\"")
+                    assert !result.contains("secret-indexer") && !result.contains("link=") && !result.contains("dn=")
+                }
                 let fake = fork { copyparty(provider, [upstream_reply(releases), upstream_reply("d4:infode"),
                     upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":42,\"ready\":false}]}}"),
                     upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":43,\"ready\":true}]}}"),
@@ -193,20 +262,34 @@ test "download forms keep torrent credentials server-side and saving queues no j
                 let page = page_of(port, "/search?q=fiction")
                 assert page.contains("formaction=\"/download/save\"") && page.contains("aria-label=\"Save to AllDebrid: Fixture …\"")
                 assert page.contains("Download the selection")
+                assert (page.find("Start download") ?? page.len()) < (page.find("formaction=\"/download/save\"") ?? 0)
                 assert !page.contains("secret-indexer") && !page.contains("secret-debrid") && !page.contains("private-guid")
                 let at = (page.find("name=\"list\" value=\"") ?? 0) + 19
                 assert at > 19 && at + 36 <= page.len()
                 let token = page[at..at + 36].clone()
                 let form = "application/x-www-form-urlencoded"
                 assert page.contains("aria-label=\"Save to AllDebrid: Foreign clean torrent\"")
-                for row in [1u64, 2u64, 5u64, 6u64] {
+                for row in [1u64, 2u64, 5u64, 6u64, 7u64] {
                     let blocked = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=${row}").view_of())
                     assert blocked.starts_with("HTTP/1.1 400 ") && blocked.contains("This release cannot be saved")
                     let batch = posted(port, "/download", form, std.bytes.of_str("list=${token}&select=${row}").view_of())
                     assert batch.starts_with("HTTP/1.1 400 ") && batch.contains("Select releases from this list")
                 }
                 assert !provider_ready(other, 0)
-                let wrong = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=7").view_of())
+                for value in ["apikey=secret-indexer", "link=%2573ecret-indexer", "link=c2VjcmV0LWluZGV4ZXI%3D", "link=7365637265742d696e6465786572"] {
+                    let url = "http://127.0.0.1:${other_port}/file?${value}"
+                    let body = std.bytes.of_str("{\"downloadUrl\":\"${url}\"}")
+                    let denied = posted(port, "/api/alldebrid/save-magnet", "application/json", body.view_of())
+                    assert denied.starts_with("HTTP/1.1 400 ") && denied.contains("RequestValidationError")
+                    let batch = std.bytes.of_str("{\"items\":[{\"title\":\"Clean\",\"magnetUrl\":\"${magnet}\"},{\"title\":\"Foreign\",\"downloadUrl\":\"${url}\"}]}")
+                    let rejected = posted(port, "/api/download", "application/json", batch.view_of())
+                    assert rejected.starts_with("HTTP/1.1 400 ") && rejected.contains("RequestValidationError")
+                }
+                let bad_magnet = std.bytes.of_str("{\"magnetUrl\":\"${magnet}&dn=%2573ecret-indexer\"}")
+                assert posted(port, "/api/alldebrid/save-magnet", "application/json", bad_magnet.view_of()).starts_with("HTTP/1.1 400 ")
+                assert !provider_ready(other, 0)
+                assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
+                let wrong = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=9").view_of())
                 assert wrong.starts_with("HTTP/1.1 400 ") && wrong.contains("This release cannot be saved")
                 let stale = posted(port, "/download/save", form, b"list=nope&save=0")
                 assert stale.starts_with("HTTP/1.1 400 ") && stale.contains("These results expired")
@@ -242,8 +325,32 @@ test "download forms keep torrent credentials server-side and saving queues no j
                 let upload_requests = std.tasks.Task.join_ok(move upload)
                 assert torrent_requests[0] == "GET /file?part=1 HTTP/1.1"
                 assert upload_requests[0].starts_with("POST /v4/magnet/upload/file?")
+                let clean_api = fork { copyparty(other, [upstream_reply("d4:infode")]) }
+                let api_upload = fork { copyparty(provider, [upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":45,\"ready\":true}]}}")]) }
+                let request = std.bytes.of_str("{\"downloadUrl\":\"http://127.0.0.1:${other_port}/file?part=1\"}")
+                let accepted = posted(port, "/api/alldebrid/save-magnet", "application/json", request.view_of())
+                assert accepted.ends_with("{\"id\":45,\"ready\":true}")
+                assert std.tasks.Task.join_ok(move clean_api)[0] == "GET /file?part=1 HTTP/1.1"
+                assert std.tasks.Task.join_ok(move api_upload)[0].starts_with("POST /v4/magnet/upload/file?")
                 assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
                 assert !std.sys.Fs.exists("${data}/jobs-tmp")?
+                let torrent = fork { copyparty(other, [upstream_reply("d4:infode")]) }
+                let transfer = fork { copyparty(provider, [
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":46,\"ready\":true}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"n\":\"fixture.epub\",\"l\":\"https://fixture.invalid/resource\"}]}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"http://127.0.0.1:${provider_port}/book\"}}"),
+                    upstream_reply("fixture"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{}}"),
+                ]) }
+                let batch = std.bytes.of_str("{\"items\":[{\"title\":\"Clean torrent\",\"downloadUrl\":\"http://127.0.0.1:${other_port}/file?part=1\"}]}")
+                assert posted(port, "/api/download", "application/json", batch.view_of()).ends_with("{\"started\":1}")
+                assert std.tasks.Task.join_ok(move torrent)[0] == "GET /file?part=1 HTTP/1.1"
+                let requests = std.tasks.Task.join_ok(move transfer)
+                assert requests[0].starts_with("POST /v4/magnet/upload/file?")
+                assert requests[4].starts_with("GET /v4/magnet/delete?") && requests[4].contains("&id=46")
+                let finished = wait_job_reply(port, "\"title\":\"Clean torrent\",\"stage\":\"DONE\"")?
+                assert !finished.contains("secret-indexer") && !finished.contains("secret-debrid")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
             }
         }
     }

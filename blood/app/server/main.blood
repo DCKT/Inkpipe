@@ -106,7 +106,7 @@ priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, hol
     let intake = holder.with_mutex { state => state.share() }
     defer inkpipe.download.Intake.release(move intake)
     defer intake.cleanup(provider)
-    defer intake.fail_pending()
+    defer inkpipe.jobs.Jobs.finish_shutdown()
     scope {
         let cancel = std.tasks.scope_token()
         let worker = fork {

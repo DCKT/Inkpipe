@@ -126,7 +126,9 @@ priv fn api_save(provider: Provider, body: str) -> http.Response
     let link = source(submitted.magnet_url, submitted.download_url)
     if link == "" { return answer(422, RouteError.NoMagnetUrl { message: message(.NoLink) }) }
     let config = try { inkpipe.settings.Settings.load()? } catch { error => return config_fault(error) }
-    try { answer(200, save(provider, config.alldebrid.api_key, link, { _ => () })?) } catch {
+    let target = inkpipe.discovery.submitted_link(link, config.prowlarr)
+    if target == "" { return bad("Expected a valid magnet or torrent address") }
+    try { answer(200, save(provider, config.alldebrid.api_key, target, { _ => () })?) } catch {
         Failure.NotConfigured => answer(503, RouteError.AllDebridNotConfigured { message: message(.NotConfigured) }),
         error => answer(502, RouteError.MagnetUploadError { message: message(error) }),
     }
@@ -173,8 +175,8 @@ priv fn api_download(intake: Intake, body: str) -> http.Response needs { inkpipe
     let secrets = secret_values(config)
     let items = Vec<Item>.new()
     for row in submitted.items.view_of() {
-        let link = source(row.magnet_url, row.download_url)
-        if link == "" || link.len() > MAX_URL { return bad("Each release needs a valid magnet or torrent address") }
+        let link = inkpipe.discovery.submitted_link(source(row.magnet_url, row.download_url), config.prowlarr)
+        if link == "" { return bad("Each release needs a valid magnet or torrent address") }
         items.push(Item { title: title(row.title, secrets.view_of()), link })
     }
     let count = items.len()

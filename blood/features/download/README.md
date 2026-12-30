@@ -10,8 +10,9 @@ one save per release. Invalid forms, unavailable job storage, and a full
 queue leave the batch available to submit again. A repeated submission of
 accepted work is rejected. The result list also retains the folder options
 it showed. An unreadable Copyparty listing leaves the typed folder
-input available. Server-derived torrent URLs may carry a Prowlarr credential
-only at the configured Prowlarr origin. Inkpipe does not follow redirects.
+input available. Enter in that field submits the batch. Browser and API
+torrent URLs may carry a Prowlarr credential only at the configured Prowlarr
+origin. Inkpipe does not follow redirects.
 
 ## HTTP
 
@@ -30,8 +31,12 @@ only at the configured Prowlarr origin. Inkpipe does not follow redirects.
   JSON, with a 64 KiB request body limit. Browser save shares Discovery's four
   provider slots. A batch has at most 16 jobs and there are four places for
   batches, including the batch the worker is running. Full intake returns 503.
-  Accepted jobs appear in Jobs. When the server stops cleanly, it marks unfinished
-  jobs as failed. After an interruption, startup recovery marks them as failed.
+  Accepted jobs appear in Jobs. A busy producer update retries for up to five
+  seconds in 250 ms SQLite waits, checking cancellation between attempts.
+  After all producers join, the owner marks
+  unfinished jobs as failed in one transaction with a 250 ms SQLite busy
+  timeout. After an interruption or blocked shutdown write, the next owner
+  retries recovery before accepting new work.
 
 ## Worker
 
@@ -59,9 +64,12 @@ worker joins. A provider failure can leave a magnet that only the user or
 provider can remove. The jobs lock is released after workers join.
 
 Synthetic integration tests in `app/server/download_tests.blood` cover origin
-protection, both save inputs, anonymous form fields, replay, jobs lock
+protection, credential filtering in both discovery responses and both
+submission endpoints, both save inputs, anonymous form fields, replay, jobs lock
 ownership, rollback after a rejected insert, existing EPUB, and two jobs
 sharing a new literal folder. They also verify that orderly shutdown ends
-all accepted jobs and malformed readiness still triggers magnet cleanup. With `INKPIPE_KCC_TEST_BINARY` set, the
+all accepted jobs, a blocked write leaves both jobs for restart recovery,
+and malformed readiness still triggers magnet cleanup. With
+`INKPIPE_KCC_TEST_BINARY` set, the
 suite also feeds real archives through Rust KCC, checks the polling interval,
 and exercises provider, partial file, and conversion failures.

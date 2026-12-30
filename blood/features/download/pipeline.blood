@@ -74,16 +74,6 @@ pub fn Intake.stop(intake: Intake) {
     intake.work.with_mutex { mut work => work.stopped = true }
 }
 
-/// Request handlers and the worker have joined, so no more batches can arrive.
-pub fn Intake.fail_pending(intake: Intake) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
-    let pending = intake.work.with_mutex { mut work => std.mem.replace(mut work.batches, []) }
-    for batch in pending.view_of() {
-        for (id, _) in batch.items.view_of() {
-            if !mark_failed(id, "Download cancelled by server shutdown") { return }
-        }
-    }
-}
-
 /// Call after joining the worker. A cancelled operation can leave one known magnet;
 /// give the provider a short opportunity to remove it outside the cancelled scope.
 pub fn Intake.cleanup(intake: Intake, provider: Provider) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
@@ -111,16 +101,11 @@ pub fn work(intake: Intake, data: str, provider: Provider)
     }
 }
 
-priv fn mark_failed(id: inkpipe.domain.JobId, reason: str) -> bool needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+priv fn mark_failed(id: inkpipe.domain.JobId, reason: str) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    if std.tasks.scope_cancelled() { return }
     try {
         let _ = inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some(reason.clone())) })?
-        true
-    } catch {
-        _ => {
-            std.sys.Stdio.eprintln("Could not mark download job ${id.value} failed")
-            false
-        },
-    }
+    } catch { _ => std.sys.Stdio.eprintln("Could not mark download job ${id.value} failed") }
 }
 
 priv fn advance(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, percent: u64, warning: Option<str> = .None)
@@ -133,6 +118,7 @@ priv fn advance(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, percent
 }
 
 priv fn progress(id: inkpipe.domain.JobId, percent: u64) -> bool needs { inkpipe.jobs.Jobs } {
+    if std.tasks.scope_cancelled() { return false }
     try { inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { progress: .Some(percent.to_f64()) })? } catch {
         inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => false,
     }
@@ -144,27 +130,19 @@ priv fn skip_message(count: u64) -> str {
 
 priv fn run_batch(intake: Intake, data: str, provider: Provider, batch: Batch)
     needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let problem: Option<str> = if std.tasks.scope_cancelled() { .Some("Download cancelled by server shutdown") } else {
-        try {
-            inkpipe.delivery.prepare_destination(batch.copyparty, batch.destination, provider.delivery)?
-            Option<str>.None
-        } catch { error => .Some(inkpipe.delivery.delivery_message(error)) }
-    }
+    if std.tasks.scope_cancelled() { return }
+    let problem = try {
+        inkpipe.delivery.prepare_destination(batch.copyparty, batch.destination, provider.delivery)?
+        Option<str>.None
+    } catch { error => .Some(inkpipe.delivery.delivery_message(error)) }
     for (id, link) in batch.items.view_of() {
-        if problem is .Some(reason) {
-            if !mark_failed(id, reason) && std.tasks.scope_cancelled() { return }
-            continue
-        }
+        if std.tasks.scope_cancelled() { return }
+        if problem is .Some(reason) { mark_failed(id, reason); continue }
         try {
             let skipped = run_release(intake, data, provider, batch, id, link)?
             let warning: Option<str> = if skipped > 0 { .Some(skip_message(skipped)) } else { .None }
             advance(id, .Done, 100, warning)?
-        } catch {
-            error => {
-                let reason = if std.tasks.scope_cancelled() { "Download cancelled by server shutdown" } else { message(error) }
-                if !mark_failed(id, reason) && std.tasks.scope_cancelled() { return }
-            },
-        }
+        } catch { error => mark_failed(id, message(error)) }
     }
 }
 

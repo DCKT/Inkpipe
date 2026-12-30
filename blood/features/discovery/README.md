@@ -44,15 +44,16 @@ and the jobs panel is left out.
 
 The address comes only from saved settings. Private and loopback hosts are
 allowed. The API key reaches curl on stdin. It appears in no argument,
-environment, log or error, and pages redact it from provider text. The API keeps
-the legacy `downloadUrl`, which Prowlarr builds with the key in it.
+environment, log or error, and pages redact it from provider text. Search and
+Latest return a null link for detected credentials, including percent-encoded,
+hex and Base64 forms. Clean links retain their original JSON fields.
 
 ## Pages
 
 Each page is its own document, so a late answer to an abandoned search cannot
 replace a newer one. Without a script the only loading indication is the
-browser's own. Rows are deduplicated by `guid`. Only `magnet:` links are offered,
-because web addresses from the indexer proxy can carry the key.
+browser's own. Rows are deduplicated by `guid`. The server retains a torrent
+address with a detected credential only for the configured Prowlarr origin.
 
 D5 enables the native result controls on Search and Latest. The browser posts
 an opaque list token plus row numbers. The server resolves those numbers
