@@ -3,36 +3,87 @@ namespace inkpipe.web.shell
 // The Copyparty folder picker: the existing folders, the upload folder itself, or a new name.
 // The matching rules are those of the legacy folderSelect.
 
-/// A folder name as Copyparty lists it is percent-encoded. A typed name may hold a lone `%`,
-/// so anything that does not decode stays as it is, like the legacy `safeDecode`.
-pub fn decoded_folder(value: str) -> str {
-    let bytes = try { std.enc.percent_decode_bytes(std.bytes.of_str(value).view_of())? } catch {
-        std.Malformed { .. } => return value.clone(),
+/// The bytes a listed folder name stands for. Copyparty percent-encodes what is on disk, which
+/// need not be UTF-8. Anything malformed stays as it is, like the legacy `safeDecode`.
+pub fn folder_bytes(value: str) -> Vec<u8> {
+    try { std.enc.percent_decode_bytes(std.bytes.of_str(value).view_of())? } catch {
+        std.Malformed { .. } => std.slice.to_vec(std.bytes.of_str(value).view_of()),
     }
-    try { std.text.from_utf8_slice(bytes.view_of())? } catch { std.Malformed { .. } => value.clone() }
+}
+
+/// The text of a listed name. `.None` when its bytes are not UTF-8.
+fn folder_text(value: str) -> Option<str> {
+    let bytes = folder_bytes(value)
+    try { .Some(std.text.from_utf8_slice(bytes.view_of())?) } catch { std.Malformed { .. } => .None }
+}
+
+/// What JavaScript's `trim` removes.
+priv fn blank(scalar: u32) -> bool {
+    (scalar >= 9 && scalar <= 13) || scalar == 32 || scalar == 0xA0 || scalar == 0x1680
+        || (scalar >= 0x2000 && scalar <= 0x200A) || scalar == 0x2028 || scalar == 0x2029
+        || scalar == 0x202F || scalar == 0x205F || scalar == 0x3000 || scalar == 0xFEFF
+}
+
+priv fn trimmed(value: str) -> str {
+    let from: Option<u64> = .None
+    let to = 0u64
+    let at = 0u64
+    for scalar in value.chars() {
+        let width: u64 = if scalar < 0x80 { 1 } else if scalar < 0x800 { 2 } else if scalar < 0x10000 { 3 } else { 4 }
+        if !blank(scalar) {
+            if from is .None { from = .Some(at) }
+            to = at + width
+        }
+        at += width
+    }
+    let .Some(start) = from else { return "" }
+    value[start..to].clone()
 }
 
 /// What the user means: no outer spaces or slashes, and composed accents.
 pub fn folder_name(input: str) -> str {
-    let trimmed = input.trim()
+    let inner = trimmed(input)
     let from = 0u64
-    let to = trimmed.len()
-    while from < to && trimmed.byte(from) == '/' { from += 1 }
-    while to > from && trimmed.byte(to - 1) == '/' { to -= 1 }
-    composed(trimmed[from..to].clone())
+    let to = inner.len()
+    while from < to && inner.byte(from) == '/' { from += 1 }
+    while to > from && inner.byte(to - 1) == '/' { to -= 1 }
+    composed(inner[from..to].clone())
 }
 
 /// The listed folder `input` names. An exact match wins over one that differs only in case.
+/// A listed name that is not text matches no typed name.
 pub fn find_folder(folders: [str], input: str) -> Option<str> {
     let wanted = folder_name(input)
     for folder in folders {
-        if folder_name(decoded_folder(folder)) == wanted { return .Some(folder.clone()) }
+        if folder_text(folder) is .Some(name) && folder_name(name) == wanted { return .Some(folder.clone()) }
     }
     let lower = lowercase(wanted)
     for folder in folders {
-        if lowercase(folder_name(decoded_folder(folder))) == lower { return .Some(folder.clone()) }
+        if folder_text(folder) is .Some(name) && lowercase(folder_name(name)) == lower { return .Some(folder.clone()) }
     }
     .None
+}
+
+/// What the list shows for each folder. Two different folders never read the same: a name that
+/// is not text, or that another also has, is followed by the form Copyparty listed.
+priv fn labels(folders: [str]) -> Vec<str> {
+    let plain = Vec<str>.new()
+    let seen = Map<str, u64>.new()
+    for folder in folders {
+        let name = match folder_text(folder) {
+            .Some(text) => text.clone(),
+            .None => std.text.from_utf8_lossy(folder_bytes(folder).view_of()),
+        }
+        let count = seen.lookup(name) ?? 0
+        seen.insert(name.clone(), count + 1)
+        plain.push(move name)
+    }
+    let out = Vec<str>.new()
+    for i in 0..plain.len() {
+        let unclear = folder_text(folders[i]) is .None || (seen.lookup(plain[i]) ?? 0) > 1
+        out.push(if unclear { "${plain[i]} (listed as ${folders[i]})" } else { plain[i].clone() })
+    }
+    out
 }
 
 /// What to deliver into.
@@ -87,19 +138,21 @@ pub fn folder_picker(prefix: str, picker: FolderPicker) -> str {
     options.push_str("<option value=\"\">Top level of the upload folder</option>")
     let listed = false
     if picker.folders is .Some(folders) {
-        for folder in folders.view_of() {
+        let shown = labels(folders.view_of())
+        for i in 0..folders.len() {
+            let folder = folders[i].clone()
             let chosen = if !listed && folder == picker.selected {
                 listed = true
                 " selected"
             } else {
                 ""
             }
-            options.push_str("<option value=\"${html_escape(folder)}\"${chosen}>${html_escape(decoded_folder(folder))}</option>")
+            options.push_str("<option value=\"${html_escape(folder)}\"${chosen}>${html_escape(shown[i])}</option>")
         }
     }
     // The choice is kept even when the folder is no longer, or not yet, in the list.
     if !listed && picker.selected != "" {
-        options.push_str("<option value=\"${html_escape(picker.selected)}\" selected>${html_escape(decoded_folder(picker.selected))}</option>")
+        options.push_str("<option value=\"${html_escape(picker.selected)}\" selected>${html_escape(labels([picker.selected.clone()])[0])}</option>")
     }
     let options = options.to_str() ?? ""
     let note = match picker.problem {
@@ -127,11 +180,12 @@ pub fn folder_picker(prefix: str, picker: FolderPicker) -> str {
 priv fn marked(mark: u32) -> (str, str) {
     match mark {
         0x300 => ("AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
+        0x306 => ("AaGgИиУу", "ĂăĞğЙйЎў"),
         0x301 => ("AEIOUYaeiouyCcNnSsZz", "ÁÉÍÓÚÝáéíóúýĆćŃńŚśŹź"),
         0x302 => ("AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
         0x303 => ("ANOano", "ÃÑÕãñõ"),
         0x304 => ("AEIOUaeiou", "ĀĒĪŌŪāēīōū"),
-        0x308 => ("AEIOUaeiouy", "ÄËÏÖÜäëïöüÿ"),
+        0x308 => ("AEIOUaeiouyЕеІі", "ÄËÏÖÜäëïöüÿЁёЇї"),
         0x30A => ("AUau", "ÅŮåů"),
         0x30C => ("CDENRSTZcdenrstz", "ČĎĚŇŘŠŤŽčďěňřšťž"),
         0x327 => ("CScs", "ÇŞçş"),
@@ -154,7 +208,19 @@ priv fn voiced(base: u32, mark: u32) -> Option<u32> {
     .None
 }
 
+/// Korean syllables, which macOS writes as their letters.
+priv fn hangul(first: u32, second: u32) -> Option<u32> {
+    if first >= 0x1100 && first <= 0x1112 && second >= 0x1161 && second <= 0x1175 {
+        return .Some(0xAC00 + ((first - 0x1100) * 21 + (second - 0x1161)) * 28)
+    }
+    if first >= 0xAC00 && first <= 0xD7A3 && (first - 0xAC00) % 28 == 0 && second >= 0x11A8 && second <= 0x11C2 {
+        return .Some(first + second - 0x11A7)
+    }
+    .None
+}
+
 priv fn composition(base: u32, mark: u32) -> Option<u32> {
+    if hangul(base, mark) is .Some(joined) { return .Some(joined) }
     if mark == 0x3099 || mark == 0x309A { return voiced(base, mark) }
     let (letters, results) = marked(mark)
     let wanted = results.chars()
@@ -165,7 +231,8 @@ priv fn composition(base: u32, mark: u32) -> Option<u32> {
     .None
 }
 
-/// Composes what macOS file names commonly decompose: accented Latin letters and voiced kana.
+/// Composes what macOS file names commonly decompose: accented Latin and Cyrillic letters,
+/// voiced kana and Korean syllables.
 /// It is not full Unicode NFC.
 priv fn composed(value: str) -> str {
     let out = std.bytes.Bytes.new()

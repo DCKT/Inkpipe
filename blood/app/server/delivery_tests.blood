@@ -137,7 +137,7 @@ test "the folder API keeps the legacy shapes, its guards and its own lane" {
                 assert api_call(port, "PUT", "{}").starts_with("HTTP/1.1 405 ")
 
                 // The captured legacy exchanges.
-                let shelf = "{\"dirs\":[[\"Synthetic/\"]],\"files\":[]}"
+                let shelf = "{\"dirs\":[[\"Synthetic/\"]],\"files\":[],\"perms\":[\"read\",\"delete\"]}"
                 scope {
                     let fake = fork {
                         copyparty(provider, [

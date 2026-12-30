@@ -182,10 +182,23 @@ jobs:
           grep -Fq 'Settings saved.' "$scratch/saved"
           kill "$server"
           wait "$server" || true
+          # A job directory left behind is swept before the next start serves anything.
+          mkdir -p "$scratch/data/jobs-tmp/job-1"
+          chmod 700 "$scratch/data/jobs-tmp"
           start_server
           curl --noproxy '*' -fsS --max-time 10 "$base/api/settings/export" -o "$scratch/export"
+          test ! -e "$scratch/data/jobs-tmp/job-1"
           jq -e '.general.publicUrl == "https://books.example.invalid" and
             .prowlarr.apiKey == "fixture-prowlarr" and .kcc.profile == "KoLC"' "$scratch/export"
+          # With the server as its own Copyparty, the folder list can only be read while
+          # that route leaves other requests running.
+          curl --noproxy '*' -fsS --max-time 10 -H "Origin: $base" -H 'Content-Type: application/json' \
+            -d "{\"copyparty\":{\"url\":\"$base\",\"uploadPath\":\"\",\"password\":\"\"}}" \
+            "$base/api/settings/import" -o /dev/null
+          status=$(curl --noproxy '*' -sS --max-time 30 -o "$scratch/folders" -w '%{http_code}' \
+            "$base/api/copyparty/folders")
+          test "$status" = 502
+          grep -Fq 'not a folder listing' "$scratch/folders"
 
       - name: Build browser WebAssembly module
         run: |

@@ -6,12 +6,12 @@ namespace inkpipe.delivery
 // server never touches another's files. Job ids are never reused, so a job never meets
 // another job's directory.
 
-@derive(Copy, Show)
+@derive(Show)
 pub enum StorageError {
     /// Another server owns the jobs, or ownership could not be established.
     NotOwner,
-    /// The directory could not be made, or already exists.
-    Unavailable,
+    /// The directory could not be made, or already exists. The message names the path.
+    Unavailable { message: str },
 }
 
 /// The directory of one job. It must be removed, so hold it with `defer`, which also runs
@@ -52,7 +52,11 @@ pub fn open_job_dir(data_dir: str, job: inkpipe.domain.JobId) -> JobDir
     try {
         private_root(root)?
         std.sys.Fs.create_dir_mode(path, 0o700)?
-    } catch { std.sys.IoError { .. } => fail StorageError.Unavailable }
+    } catch {
+        std.sys.IoError { kind, path: at } => fail StorageError.Unavailable {
+            message: "Job storage is unavailable: ${at}: ${kind}",
+        },
+    }
     JobDir { path: move path }
 }
 
@@ -66,8 +70,8 @@ priv fn job_entry(name: str) -> bool {
 
 /// Remove what a stopped or killed server left, and return how many directories went.
 /// Call it at startup, before anything makes a job directory. It does nothing unless this
-/// server owns the jobs.
-pub fn sweep_job_dirs(data_dir: str) -> u64 needs { inkpipe.jobs.Jobs, std.sys.Fs } {
+/// server owns the jobs. What cannot be removed is logged and left for the next start.
+pub fn sweep_job_dirs(data_dir: str) -> u64 needs { inkpipe.jobs.Jobs, std.sys.Fs, std.sys.Stdio } {
     if !(inkpipe.jobs.Jobs.claim() is .Owned) { return 0 }
     let root = root_of(data_dir)
     let removed = 0u64
@@ -76,10 +80,17 @@ pub fn sweep_job_dirs(data_dir: str) -> u64 needs { inkpipe.jobs.Jobs, std.sys.F
         private_root(root)?
         for entry in std.sys.Fs.list(root)? {
             if !job_entry(entry.name) { continue }
-            // A link is removed as a link.
-            std.sys.Fs.remove_tree("${root}/${entry.name}")?
-            removed += 1
+            let stale = "${root}/${entry.name}"
+            try {
+                // A link is removed as a link.
+                std.sys.Fs.remove_tree(stale)?
+                removed += 1
+            } catch {
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("delivery: could not remove ${stale}: ${kind}"),
+            }
         }
-    } catch { std.sys.IoError { kind, .. } => { let _ = dbg("job storage could not be swept: ${kind}") } }
+    } catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("delivery: job storage was not swept: ${path}: ${kind}"),
+    }
     removed
 }

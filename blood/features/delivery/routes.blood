@@ -39,7 +39,7 @@ pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked 
 
 /// Adds the folder API to the application beneath it.
 pub layer App(limits: CopypartyLimits): http.App
-    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(.Get, "/api/copyparty/folders", LIST)?
@@ -87,7 +87,7 @@ priv fn list(limits: CopypartyLimits) -> http.Response
 }
 
 priv fn change(limits: CopypartyLimits, req: http.Request, delete: bool) -> http.Response
-    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let content_type = req.header("Content-Type") ?? ""
     let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
     if !content_type[0..separator].trim().eq_ignore_ascii_case("application/json") {

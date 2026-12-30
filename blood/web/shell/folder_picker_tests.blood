@@ -11,8 +11,8 @@ priv fn chosen(folders: Option<[str]>, selected: str, typed: str) -> str {
 }
 
 test "a name matches a listed folder as the legacy picker did" {
-    assert decoded_folder("My%20Manga") == "My Manga" && decoded_folder("caf%C3%A9") == "café"
-    assert decoded_folder("100%") == "100%" && decoded_folder("%E0%A4%A") == "%E0%A4%A" && decoded_folder("%FF") == "%FF"
+    assert folder_bytes("My%20Manga").view_of() == b"My Manga" && folder_bytes("%FF").view_of() == b"\xff"
+    assert folder_bytes("100%").view_of() == b"100%" && folder_bytes("%E0%A4%A").view_of() == b"%E0%A4%A"
     let folders = ["My%20Manga", "action", "caf%C3%A9"]
     assert found(folders, "my manga") == "My%20Manga"
     assert found(folders, "  ACTION ") == "action"
@@ -23,6 +23,31 @@ test "a name matches a listed folder as the legacy picker did" {
     // Decomposed names, as macOS writes them.
     assert found(["cafe%CC%81"], "café") == "cafe%CC%81"
     assert folder_name("\u{304B}\u{3099}\u{30CF}\u{309A}") == "\u{304C}\u{30D1}"
+}
+
+test "a listed name that is not text matches no typed name and reads unlike any other" {
+    let folders = ["%FF", "%25FF", "%83%7D", "cafe%CC%81", "caf%C3%A9"]
+    assert found(folders, "%FF") == "%25FF"
+    assert found(folders, "%83%7D") == "-" && found(folders, "\u{FFFD}") == "-"
+    let listed: Vec<str> = []
+    for folder in folders { listed.push(folder.clone()) }
+    let shown = labels(listed.view_of())
+    assert shown[0] == "\u{FFFD} (listed as %FF)" && shown[1] == "%FF"
+    assert shown[2] == "\u{FFFD}} (listed as %83%7D)"
+    for i in 0..shown.len() {
+        for j in (i + 1)..shown.len() { assert shown[i] != shown[j] }
+    }
+    let picker = folder_picker("d", FolderPicker { folders: .Some(move listed), selected: "%FF" })
+    assert picker.contains("<option value=\"%FF\" selected>\u{FFFD} (listed as %FF)</option>")
+}
+
+test "outer spaces are those the browser trims, and decomposed names compose" {
+    assert folder_name("\u{3000}\u{A0}\u{2003}\u{FEFF}Manga\u{3000}shelf\u{2028}\u{202F}") == "Manga\u{3000}shelf"
+    assert folder_name("\u{3000} \u{A0}") == ""
+    // Cyrillic й and ё, and Korean as macOS writes it.
+    assert folder_name("\u{438}\u{306}\u{435}\u{308}") == "\u{439}\u{451}"
+    assert folder_name("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}") == "\u{D55C}\u{AE00}"
+    assert found(["%E1%84%92%E1%85%A1%E1%86%AB"], "한") == "%E1%84%92%E1%85%A1%E1%86%AB"
 }
 
 test "a typed name wins, and newness is claimed only for a known list" {
