@@ -139,7 +139,7 @@ Open limitations:
 | D1         | [Jobs](../blood/features/jobs/README.md): persisted jobs, JSON API and WebSocket, startup recovery and a live panel on every page. No producer exists until D5 and D6.                                                                                                                                                                                                                                                                                                                                                                                                                         | Opus reviewed `5efeba25cc`: revise. Opus approved `ac926c6681`, merged as `fef47c3f08`. |
 | D2         | [Discovery](../blood/features/discovery/README.md) search, Latest and shared title matching on `blood/d2`, with `blood/wave-2` at `6590a282ac` merged. Matching replays the legacy tests and recorded legacy outputs. A loopback Blood provider covers failures, concurrency, departed clients and shutdown. Selection has no action until D5. On merged head `b323bba2f6`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 136 of 136; `bun run test` (1132), typecheck and the CI smoke steps passed. Hosted CI and Linux have yet to run. | Opus reviewed `b7f30a1ff8` and `16146d7917`: revise. Opus approved `a9922c1d0b`, merged as `fca49c17c5`. |
 | D3         | [Delivery](../blood/features/delivery/README.md): Copyparty folder API, upload, job directories and a folder picker on `blood/d3`. A loopback Blood fake covers unconfigured, conflicting, failing, malformed, truncated, oversized and cancelled cases. No page uses the picker or the upload until D5, and no real Copyparty was tried. On `22c0ee4dcd`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 189 of 189; `bun run test` (1132), typecheck and the CI smoke steps passed. Hosted CI and Linux have yet to run.                  | pending                                                                                                  |
-| D4         | [Komga library](../blood/features/komga/README.md) on `blood/d4`, with the seam `7e3eadaf49` merged: legacy API shapes, every book page, `/komga` pages and a cover route. A loopback Blood fake covers slow, failing, malformed, truncated, oversized and non-image replies. At `caf81f11db`, arm64 macOS: frozen check, lint, native and Wasm builds passed; five uncached Blood suites passed 195 of 195; `bun run test` (1132), typecheck and the CI smoke steps passed. Covers are lost when thumbnails take about 1.5 s each, as the README explains. Hosted CI and Linux have not run. | Opus reviewed `8c188d77ed`: revise. Fixes awaiting re-review. |
+| D4         | [Komga library](../blood/features/komga/README.md) on `blood/d4`, with the approved seam `e43fea033c` merged. Legacy API shapes, every book page, and browser library, series and cover routes. Covers have three running and three waiting places. Pages have one of each. At `a68e29afed` on arm64 macOS, frozen check, lint, native and Wasm builds, five uncached Blood runs of 225 tests each, `bun run test` (1132), typecheck and CI smoke passed. See the [D4 browser results](#d4-browser-results). Hosted CI and Linux are pending. | Opus requested changes at `8c188d77ed`. Fixes at `10e8db92d0` and `a68e29afed` await independent review. |
 | Koguchi    | The [shell](../blood/web/shell/README.md) restyles every page as the approved [design](design/README.md), with day and night editions, an Overview at `/`, Search at `/search` and assets built into the server. Implementer browser checks only, in headless Chrome at 320 to 1920 px. Integrator, headless Chrome, at `9421864891`: all pages matched the prototype at 1440 and 390 px, day and night; lowest text contrast 5.4:1; no horizontal overflow at 320, 768 and 1024 px or at 200% zoom with ordinary names; no provider call from the Overview; the press animated and the page drained when the book was ready; download once; with reduced motion only stepped page changes remained; a live update kept list scroll, focus and half-typed settings text without a reload; the phone jobs panel opened with Enter and closed with Escape, returning focus; a focus outline existed on every stop of six pages; without assets the pages were styled and a conversion completed through the reload fallback. Integrator, headless Chrome, at `739dc26ae9`: 22 s after the server died the closed phone button showed "offline" and the opened panel said disconnected; nothing inside the closed panel took Tab focus; a panel opened at 390 px kept its Close button at 1300 px; the Overview's Search and Choose a file buttons showed a ring with a gap, day and night; 90-character titles, indexers and categories caused no horizontal overflow at 320 to 1440 px on six pages; a live update kept list scroll, focus and half-typed settings text; the press ran and the book finished. | Opus reviewed `9421864891`: revise. Opus approved `739dc26ae9`. Merged as `982c06ab57` with the scripts-off button fix it recommended (`9fef1781c1`), which the integrator read and Opus has not rechecked. |
 
 D1 browser evidence, integrator, headless Chrome, at `5efeba25cc`: two tabs
@@ -205,6 +205,29 @@ and Wasm builds passed; three uncached Blood suites passed 168 of 168; `bun run
 test` passed 1,132 tests; typecheck and the CI smoke script passed. Safari, Firefox,
 real phones and screen readers are untested, and the decorative kanji still need a
 Japanese reader.
+
+#### D4 browser results
+
+Headless Chrome at `a68e29afed` requested all 60 covers from a synthetic loopback
+Komga. Five fixture covers were missing. The last response arrived in 0.6 s
+with no provider delay and 31.2 s with 1.5 s per cover. Both visits showed all
+55 available covers.
+
+When every thumbnail stalled, the first visit finished in 8.2 s with three
+timeouts reported as 502 and 57 refusals reported as 503. Each immediate reload finished
+in 0.5 s with all 60 responses reporting status 503, with or without the cache.
+
+With one stalled thumbnail, every visit showed all 54 healthy covers and the
+five fixture 404s. The stalled cover returned 502 on the first visit and 503
+on both reloads. On ordinary reloads, Inkpipe received requests only for the
+six unsuccessful covers. Clearing the browser cache sent all 60 requests again.
+The table shows when the last response arrived.
+
+| Delay on other covers | First visit | Ordinary reload | Reload after clearing the browser cache |
+| --------------------- | ----------- | --------------- | --------------------------------------- |
+| 0 s                   | 8.3 s       | 0.5 s           | 0.5 s                                   |
+| 0.5 s                 | 13.8 s      | 1.5 s           | 11.2 s                                  |
+| 1 s                   | 24.0 s      | 2.6 s           | 21.4 s                                  |
 
 ### Wave 0 baseline
 

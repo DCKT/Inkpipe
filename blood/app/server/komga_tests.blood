@@ -578,6 +578,8 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let limits = quick()
+        // Leave time for the curl child to reach the fake when the full suite is busy.
+        limits.cover_timeout_ms = 4_000
         limits.cover_quiet_ms = 3_000
         answer_as(data, "slow")
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(limits, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
@@ -586,12 +588,19 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
                 save_komga(port, komga_port, "")
-                let fake = fork { komga_fake(komga, data) }
+                let fake = fork {
+                    mark("${data}/fake-ready")
+                    komga_fake(komga, data)
+                }
+                settle("${data}/fake-ready")
                 assert cover_status(port, "a") == 502
+                settle("${data}/held-1")
                 // Remembered, so it is not asked for again.
                 assert cover_status(port, "a") == 503
                 assert cover_status(port, "b") == 502
+                settle("${data}/held-2")
                 assert cover_status(port, "c") == 502
+                settle("${data}/held-3")
                 let refused = get(port, "/komga/cover?series=d")
                 assert refused.starts_with("HTTP/1.1 503 ") && refused.contains("Retry-After: 5\r\n")
                 answer_as(data, "fixture")
@@ -599,12 +608,18 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
                 // The answer closed it: two more silent ones are each still asked.
                 answer_as(data, "slow")
                 assert cover_status(port, "f") == 502
+                settle("${data}/held-4")
                 assert cover_status(port, "g") == 502
+                settle("${data}/held-5")
                 answer_as(data, "fixture")
                 assert cover_status(port, "h") == 200
                 stop_fake(komga_port)
                 let seen = std.tasks.Task.join_ok(move fake)
                 assert seen.len() == 7
+                let expected = ["a", "b", "c", "e", "f", "g", "h"]
+                for i in 0..expected.len() {
+                    assert seen[i].starts_with("GET /api/v1/series/${expected[i]}/thumbnail ")
+                }
             }
         }
     }
