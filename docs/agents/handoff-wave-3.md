@@ -129,6 +129,21 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   reproducing shutdown delays and unfinished jobs under SQLite writer
   contention. The independent suite passed 264/264 and the rollback and
   retry probes passed. Both rows need new reviews before merging.
+- The D5 review of `19af3598a6599cd5e460e74983965e9a709f8339` also
+  reproduced Enter in the folder field saving an unrelated row on Search
+  and Latest. Sol is fixing the default submit action and JSON link handling.
+- D5 and D6 reproduced long shutdown delays with a held SQLite writer.
+  The shared finalization change `abb8e3cb2fa57cc81e01341513b42cc34e3b285d`
+  is on D6 and was cherry-picked onto D5 as `f1d41edaac`. It marks active
+  jobs in one transaction after producers join. Startup handles a blocked
+  finalization.
+- A fresh `gpt-6.3-astra` at medium effort requested changes on D6
+  `9024eb4f1d82c647d168dca0b4fcfd6f1104d263`. Under a held writer, shutdown
+  took 0.335 s and restart recovered all 64 jobs. Without contention,
+  shutdown finalized all 64 jobs in 0.182 s. During normal operation a
+  one-second write lock left a download at 50%. Sol is adding bounded
+  cancellation-aware retries for both rows. Only the first full suite
+  ran on this superseded D6 candidate and passed 266/266.
 
 ## D3 resolution
 
