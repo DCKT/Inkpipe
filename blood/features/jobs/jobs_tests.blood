@@ -862,6 +862,7 @@ test "a panel update replaces only the contents, and only when something changed
 priv layer LateJobs(calls: std.sync.Atomic<u64>, revision: std.sync.Atomic<u64>): Jobs {
     fn claim() -> Ownership { .Owned }
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure } { fail JobFailure.Unavailable }
+    fn finish_shutdown() {}
     fn create_many(_titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure } { fail JobFailure.Unavailable }
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } { false }
     fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {
@@ -1080,5 +1081,48 @@ test "each stage fills its own cells" {
     let stages: Vec<inkpipe.store.JobStage> = [.Uploading, .DebridProcessing, .Downloading, .Converting, .UploadingCopyparty, .Done]
     for index in 0..stages.len() {
         assert stages_behind(stages[index]) == index
+    }
+}
+
+test "shutdown fails active jobs once and restart recovers a blocked finalization" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        let (temp, data, database) = prepare()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let lock = open_lock(data)?
+        defer close_lock(lock)
+        let writer = inkpipe.db.Connection.open_existing(database, 0)?
+        defer inkpipe.db.Connection.close(move writer)
+        provide { StoredJobs(database, lock, Changes.new()) } {
+            let cleared = Jobs.create("cleared")?
+            let done = Jobs.create("finished")?
+            assert Jobs.update(done.id, stage(.Done, 100.0))?
+            assert Jobs.clear_active()? == 1
+            let ids = Jobs.create_many(["running", "queued"])?
+            let revision = Jobs.version().revision
+            Jobs.finish_shutdown()
+            assert Jobs.version().revision == revision + 1
+            let finished = Jobs.list()?
+            assert finished.len() == 3 && finished[2].id == done.id && finished[2].stage == .Done
+            assert finished[2].progress == 100.0 && finished[2].error == .None
+            for i in 0..2 {
+                assert finished[i].stage == .Failed && finished[i].error == .Some("Interrupted by server shutdown")
+            }
+            assert !Jobs.update(cleared.id, stage(.Downloading, 0.0))?
+            let waiting = Jobs.create("interrupted")?
+            assert waiting.id != ids[0]
+            let before = Jobs.version().revision
+            writer.execute("BEGIN IMMEDIATE")?
+            Jobs.finish_shutdown()
+            assert Jobs.version().revision == before
+            writer.execute("ROLLBACK")?
+            assert Jobs.list()?[0].stage == .Uploading
+        }
+        provide { StoredJobs(database, lock, Changes.new()) } {
+            let recovered = Jobs.list()?
+            assert recovered.len() == 4 && recovered[0].stage == .Failed
+            assert recovered[0].error == .Some("Interrupted by a server restart")
+            assert recovered[1].error == .Some("Interrupted by server shutdown")
+            assert recovered[3].stage == .Done && recovered[3].progress == 100.0
+        }
     }
 }
