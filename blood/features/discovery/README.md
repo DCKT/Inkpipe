@@ -59,7 +59,8 @@ D5 enables the native result controls on Search and Latest. The browser posts
 an opaque list token plus row numbers. The server resolves those numbers
 against the exact retained results and uses its own magnet or torrent URL.
 See the [download flow](../download/README.md) for batch, save and folder
-behavior. D7 adds Komga badges and cross-page selection work.
+behavior. Search and Latest show [Komga matches](../results/README.md)
+from the same retained list as the selection and job actions.
 
 ## Differences from the legacy app
 

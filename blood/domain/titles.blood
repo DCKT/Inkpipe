@@ -213,7 +213,7 @@ pub fn js_lower(s: str) -> str {
 }
 
 /// Distinct windows of three UTF-16 code units over the padded, lowered text.
-priv fn trigrams(s: str) -> Set<u64> {
+pub fn title_trigrams(s: str) -> Set<u64> {
     let units = Vec<u64>.new()
     units.push(32)
     units.push(32)
@@ -237,13 +237,18 @@ priv fn trigrams(s: str) -> Set<u64> {
 
 /// Jaccard similarity of the two trigram sets.
 pub fn trigram_score(a: str, b: str) -> f64 {
-    let left = trigrams(a)
-    let right = trigrams(b)
+    let left = title_trigrams(a)
+    let right = title_trigrams(b)
     let shared = 0u64
     for trigram in left.items_view() {
         if right.contains(trigram) { shared += 1 }
     }
-    shared.to_f64() / (left.len() + right.len() - shared).to_f64()
+    trigram_similarity(left.len(), right.len(), shared)
+}
+
+/// Jaccard similarity given the sizes and overlap of two trigram sets.
+pub fn trigram_similarity(left: u64, right: u64, shared: u64) -> f64 {
+    shared.to_f64() / (left + right - shared).to_f64()
 }
 
 @derive(std.Json, Copy, Eq)
@@ -290,6 +295,12 @@ pub struct MatchResult {
     pub series_id: str,
     pub series_name: str,
     pub score: f64,
+    pub books_count: i64,
+}
+
+/// The library information shown alongside a release.
+pub struct ReleaseOwnership {
+    pub series_name: str,
     pub books_count: i64,
 }
 

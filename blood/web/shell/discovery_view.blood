@@ -47,6 +47,7 @@ pub fn listing_page(
     move state: ListingState,
     actions: [SelectionAction],
     downloads: Option<DownloadControls> = .None,
+    owned: [Option<inkpipe.domain.ReleaseOwnership>] = [],
 ) -> http.Response {
     let page = match listing {
         .Search => Page.Search,
@@ -89,8 +90,8 @@ pub fn listing_page(
             "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>${empty}</h2><p class=\"vh\" role=\"status\">${empty}</p></div>"
         } else {
             match downloads {
-                .Some(batch) => download_table(items.view_of(), now_ms, again, batch),
-                .None => release_table(items.view_of(), now_ms, actions),
+                .Some(batch) => download_table(items.view_of(), now_ms, again, batch, owned),
+                .None => release_table(items.view_of(), now_ms, actions, owned),
             }
         },
     }
@@ -119,11 +120,12 @@ fn search_form(query: str, annas: bool = false) -> str {
     """
 }
 
-priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actions: [SelectionAction]) -> str {
+priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actions: [SelectionAction],
+    owned: [Option<inkpipe.domain.ReleaseOwnership>]) -> str {
     let selectable = actions.len > 0
     let rows = ""
     for i in 0..items.len {
-        rows.push(release_row(items[i], i, now_ms, selectable))
+        rows.push(release_row(items[i], i, now_ms, selectable, owned_at(owned, i)))
     }
     let count = if items.len == 1 { "1 result" } else { "${items.len} results" }
     let pick = if selectable { "<th scope=\"col\" role=\"columnheader\">Select</th>" } else { "" }
@@ -164,8 +166,12 @@ priv fn seeder_tone(seeders: i64) -> str {
     else { "t0" }
 }
 
+priv fn owned_at(owned: [Option<inkpipe.domain.ReleaseOwnership>], i: u64) -> Option<inkpipe.domain.ReleaseOwnership> {
+    if i < owned.len { owned[i].clone() } else { .None }
+}
+
 priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64, selectable: bool,
-    download: bool = false, available: bool = true, checked: bool = false) -> str {
+    owned: Option<inkpipe.domain.ReleaseOwnership>, download: bool = false, available: bool = true, checked: bool = false) -> str {
     let title = html_escape(item.title)
     let choice = if download { "${index}" } else { html_escape(item.guid) }
     let state = if checked { " checked" } else { "" }
@@ -179,6 +185,10 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
         "<td role=\"cell\" class=\"act\">${button}</td>"
     } else { "" }
     let detail = ""
+    if owned is .Some(hit) {
+        let books = if hit.books_count == 1 { "book" } else { "books" }
+        detail.push("<span class=\"owned\">In Komga: ${html_escape(hit.series_name)}, ${hit.books_count} ${books}</span>")
+    }
     let categories = std.text.join(item.categories, ", ")
     if categories != "" { detail.push("<span class=\"hint\">${html_escape(categories)}</span>") }
     // Only magnet links are offered: web addresses from the indexer proxy can carry the API key.
@@ -261,7 +271,8 @@ pub fn release_age(now_ms: i64, date: Option<str>) -> Option<ReleaseAge> {
     .Some(ReleaseAge { relative, full: day.clone() })
 }
 
-priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, again: str, controls: DownloadControls) -> str {
+priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, again: str, controls: DownloadControls,
+    owned: [Option<inkpipe.domain.ReleaseOwnership>]) -> str {
     let rows = ""
     let selected = Set<u64>.new()
     for i in controls.selected.view_of() { let _ = selected.insert(i) }
@@ -270,7 +281,7 @@ priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, agai
         let available = i < controls.available.len() && controls.available[i]
         if available { count += 1 }
         let checked = available && (controls.all || selected.contains(i))
-        rows.push(release_row(items[i], i, now_ms, true, true, available, checked))
+        rows.push(release_row(items[i], i, now_ms, true, owned_at(owned, i), true, available, checked))
     }
     let separator = if again.contains("?") { "&" } else { "?" }
     let retained = html_escape("${again}${separator}list=${controls.token}")
