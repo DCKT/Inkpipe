@@ -178,6 +178,12 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `938c0068d9a8bb33bff5541230d7f65eb4f9b0b0` with `gpt-6.2-sol` at medium
   effort. The owner approved Telegram-only E5 for now. E3 stays blocked and
   the two-channel acceptance case remains pending.
+- D7 Sol's first candidate `43401f035fa34924de10af400cbc0b925056c54f`
+  passed five 277/277 suites and the D7 browser, live Jobs and stress
+  checks. A fresh `gpt-6.3-astra` at medium effort requested changes
+  after finding that truncation could leave part of a configured
+  credential in a long Komga match label. The independent suite also
+  passed 277/277. Sol is following up.
 
 ## D3 resolution
 
