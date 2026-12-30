@@ -172,7 +172,11 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   in both affected D5 fixtures. A fresh `gpt-6.3-astra` at medium effort
   approved the exact fix with 6/6 focused tests and a two-worker native
   shutdown and recovery probe. Five post-merge runs passed 274/274, and
-  all local builds, smoke, Bun tests (1,132) and typecheck passed. D7 is next.
+  all local builds, smoke, Bun tests (1,132) and typecheck passed. The D6
+  worktree was removed and its branch retained.
+- D7 started in `../inkpipe-blood-d7` from
+  `938c0068d9a8bb33bff5541230d7f65eb4f9b0b0` with `gpt-6.2-sol` at medium
+  effort. Browser push remains blocked and the owner decision for E5 is pending.
 
 ## D3 resolution
 
