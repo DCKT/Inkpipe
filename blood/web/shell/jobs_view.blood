@@ -191,6 +191,7 @@ pub fn without_jobs(move response: http.Response) -> http.Response {
 /// `origin` is the validated origin the page was asked from, for its content policy.
 pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool, origin: str) -> http.Response {
     let scripted = if response.body is .Text(markup) { markup.contains("src=\"/htmx.min.js\"") } else { false }
+    let covers = if response.body is .Text(markup) { markup.contains("src=\"/komga/cover?") } else { false }
     let streams = if response.body is .Text(markup) { markup.contains("src=\"/sse.js\"") } else { false }
     let head = if !live { "" }
         else if scripted { WS_TAG.clone() }
@@ -198,11 +199,11 @@ pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool, ori
     let page = panel_markup(panel, live, true)
     let filled_page = filled(move response, panel_markup(panel, live, false), page, head)
     if !live && !streams {
-        return filled_page.with_header("Content-Security-Policy", content_policy(origin, if scripted { "'self'" } else { "" }))
+        return filled_page.with_header("Content-Security-Policy", content_policy(origin, if scripted { "'self'" } else { "" }, covers))
     }
     let socket = if live { " ${origin}/ws.js" } else { "" }
     let sse = if streams { " ${origin}/sse.js" } else { "" }
     // Exact files, so that no other same-origin response can be loaded as a script.
     let scripts = "${origin}/htmx.min.js${socket}${sse}"
-    filled_page.with_header("Content-Security-Policy", content_policy(origin, scripts))
+    filled_page.with_header("Content-Security-Policy", content_policy(origin, scripts, covers))
 }

@@ -19,7 +19,12 @@ pub fn settings_browser(request: http.Request) -> http.Response needs { inkpipe.
             settings_error(error, "Could not load settings"),
         ),
     }
-    if !(method is .Post) { return inkpipe.web.shell.settings_page(current, .Idle) }
+    if !(method is .Post) {
+        // The library redirects here when no Komga is saved.
+        let asked = std.bytes.eq(request.query(), "komgaNotConfigured=true")
+            && (current.komga.url.trim() == "" || current.komga.api_key.trim() == "")
+        return inkpipe.web.shell.settings_page(current, if asked { .KomgaNeeded } else { .Idle })
+    }
 
     let action = match move inkpipe.web.shell.decode_settings_form(request, current) {
         .Ok(value) => move value,

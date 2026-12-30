@@ -22,6 +22,8 @@ Each file is bounded to 8 MiB. The default browser layer renders the
 stylesheet and fonts built into the binary under `/assets/`.
 [Discovery](../../features/discovery/README.md) owns `/search`, `/latest` and
 their API routes, and answers them outside the application lock.
+[The library](../../features/komga/README.md) owns `/komga` and `/api/komga/*`,
+also outside the lock.
 [Book conversion](../../features/convert/README.md) owns `/convert`.
 
 `INKPIPE_KCC_BINARY` is the absolute path of the converter, normally

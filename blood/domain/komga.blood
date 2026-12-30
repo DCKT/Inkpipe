@@ -1,0 +1,49 @@
+namespace inkpipe.domain
+
+// Komga values as the legacy API returns them. Ids are the provider's own strings.
+
+@derive(std.Json)
+pub struct KomgaLibrary {
+    pub id: str,
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct KomgaSeriesMetadata {
+    pub status: str,
+    pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct KomgaSeries {
+    pub id: str,
+    pub name: str,
+    pub books_count: i64,
+    pub metadata: KomgaSeriesMetadata,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct KomgaMedia {
+    pub pages_count: i64,
+    pub media_type: str,
+}
+
+@derive(std.Json)
+pub struct KomgaBookMetadata {
+    pub title: str,
+    pub number: str,
+}
+
+@derive(std.Json)
+pub struct KomgaBook {
+    pub id: str,
+    pub name: str,
+    /// The provider's own numeric text, so that `1` does not become `1.0`.
+    pub number: std.json.Value,
+    pub created: str,
+    pub size: str,
+    pub media: KomgaMedia,
+    pub metadata: KomgaBookMetadata,
+}

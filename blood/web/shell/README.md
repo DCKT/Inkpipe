@@ -1,14 +1,17 @@
 # Browser shell
 
 The Blood server renders Overview at `/`, Search at `/search`, Latest at `/latest`,
-Book conversion at `/convert`, Settings at `/settings` and jobs at `/jobs`.
+Book conversion at `/convert`, the Library at
+`/komga`, Settings at `/settings` and jobs at `/jobs`.
 [discovery_view.blood](discovery_view.blood) renders the
-[result pages](../../features/discovery/README.md).
+[result pages](../../features/discovery/README.md) and
+[komga_view.blood](komga_view.blood) the [library](../../features/komga/README.md).
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
 link, in-page status messages and a 404 view. Form errors appear with their form:
 settings errors inside it, the conversion form's error above it. Overview asks Prowlarr
-nothing: it has a search box, a link to Latest, Convert and the jobs panel.
+nothing and Komga nothing: it has a search box, links to Latest and the Library,
+Convert and the jobs panel.
 
 ## Book conversion
 
@@ -63,7 +66,8 @@ and `nosniff`. `INKPIPE_ASSET_DIR` is needed only for htmx.
 
 The content policy allows styles, fonts and the image by exact URL, with no
 `unsafe-inline`. A request whose local origin cannot be established gets `'self'`
-instead. No markup carries a `style` attribute.
+instead. No markup carries a `style` attribute. Only a library page with covers
+adds a picture source: the exact path `/komga/cover`.
 
 Fallbacks: without `:has()` the drop zone and fore-edge lose their selected-state
 extras, without popover support the jobs panel stays in the page, and without view
