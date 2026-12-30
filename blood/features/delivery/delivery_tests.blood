@@ -259,6 +259,7 @@ test "deleting needs a listed folder, never takes a file and never names the upl
         for (response, wanted) in [
             (listing("", "{\"href\":\"book\"}"), "Copyparty delete failed: there is no folder called book"),
             (listing("[\"Book/\"]"), "Copyparty delete failed: there is no folder called book"),
+            (listing("{\"href\":\"new/\",\"href\":\"other/\"}"), "Copyparty delete failed: the folder could not be listed in full, so nothing was deleted"),
             (listing("", "", "\"delete\""), "Copyparty delete failed: the folder could not be listed in full, so nothing was deleted"),
         ] {
             scope {
@@ -320,6 +321,23 @@ priv fn after_script(after: str) -> Vec<str> {
     replies
 }
 
+test "a deletion decision requires valid UTF-8 for the whole listing" {
+    let bad = b"{\"dirs\":[{\"href\":\"book/\"}],\"files\":[],\"perms\":[\"read\"],\"note\":\"\xff\"}"
+    assert contents(bad).is_none()
+    // The display parser is allowed to replace malformed text.
+    assert parse_listing(bad, "")?.folders[0] == "book"
+    // The JSON is valid even when a percent-encoded name stands for non-UTF-8 bytes.
+    let encoded = b"{\"dirs\":[{\"href\":\"%FF/\"}],\"files\":[],\"perms\":[\"read\"]}"
+    assert folder_presence(encoded, b"\xff") == .Some(true)
+}
+
+test "duplicate href keys cannot prove a folder is present or absent" {
+    let ambiguous = b"{\"dirs\":[{\"href\":\"new/\",\"href\":\"other/\"}],\"files\":[],\"perms\":[\"read\"]}"
+    assert folder_presence(ambiguous, b"new").is_none()
+    assert folder_presence(ambiguous, b"other").is_none()
+    assert parse_listing(ambiguous, "")?.folders[0] == "other"
+}
+
 test "a deletion that leaves the folder, or cannot be checked, is not reported as done" {
     provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for (after, wanted) in [
@@ -327,6 +345,7 @@ test "a deletion that leaves the folder, or cannot be checked, is not reported a
             (reply("200 OK", "{}"), "whether it was removed could not be checked"),
             (listing("{}", "", "\"read\""), "whether it was removed could not be checked"),
             (listing("{\"href\": 1}"), "whether it was removed could not be checked"),
+            (listing("{\"href\":\"new/\",\"href\":\"other/\"}"), "whether it was removed could not be checked"),
             (listing("{\"href\": \"a%2Fb/\"}"), "whether it was removed could not be checked"),
             (listing("", "{}"), ""),
             (reply("500 Internal Server Error", ""), "Copyparty list failed: HTTP 500: Internal Server Error"),

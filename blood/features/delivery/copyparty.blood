@@ -222,28 +222,36 @@ priv fn too_large(body: [u8]) -> bool {
     false
 }
 
-/// The value of `key`. The last duplicate wins, as in `JSON.parse`.
-priv fn member(keys: [str], values: [std.json.Value], key: str) -> Option<std.json.Value> {
+/// The value of `key`. In a display listing, the last duplicate wins as in `JSON.parse`.
+priv fn member(keys: [str], values: [std.json.Value], key: str, unique: bool = false) -> Option<std.json.Value> {
+    let found: Option<u64> = .None
     let i = keys.len
     while i > 0 {
         i -= 1
-        if keys[i] == key { return .Some(values[i].clone()) }
+        if keys[i] != key { continue }
+        if !unique { return .Some(values[i].clone()) }
+        if found.is_some() { return .None }
+        found = .Some(i)
     }
-    .None
+    if found is .Some(index) { .Some(values[index].clone()) } else { .None }
 }
 
-priv fn document(body: [u8]) -> Option<std.json.Value> {
+priv fn document(body: [u8], strict_utf8: bool = false) -> Option<std.json.Value> {
     if too_large(body) { return .None }
-    let text = std.text.from_utf8_lossy(body)
+    let text = if strict_utf8 {
+        try { std.text.from_utf8_slice(body)? } catch { std.Malformed { .. } => return .None }
+    } else {
+        std.text.from_utf8_lossy(body)
+    }
     try { .Some(std.json.decode<std.json.Value>(text)?) } catch { std.json.Bad { .. } => .None }
 }
 
 /// The name in one `dirs` entry, still encoded: the legacy array form, or an object with an
 /// `href`.
-priv fn entry_name(entry: std.json.Value) -> Option<str> {
+priv fn entry_name(entry: std.json.Value, unique_href: bool = false) -> Option<str> {
     let value = match entry {
         .List { items } if items.len() > 0 => items[0].clone(),
-        .Object { keys, values } => member(keys.view_of(), values.view_of(), "href") ?? return .None,
+        .Object { keys, values } => member(keys.view_of(), values.view_of(), "href", unique_href) ?? return .None,
         _ => return .None,
     }
     match value {
@@ -300,10 +308,10 @@ priv struct Contents {
     files: u64,
 }
 
-/// `.None` unless the reply lists `dirs` and `files` once each, as arrays, and says that this
-/// password may read the folder.
+/// Require valid UTF-8 JSON with `dirs`, `files` and `perms` once each, as arrays,
+/// and read access to the folder. Names may still contain percent-encoded bytes.
 priv fn contents(body: [u8]) -> Option<Contents> {
-    let .Some(parsed) = document(body) else { return .None }
+    let .Some(parsed) = document(body, true) else { return .None }
     let .Object { keys, values } = move parsed else { return .None }
     let named = Map<str, u64>.new()
     for key in keys.view_of() {
@@ -394,7 +402,7 @@ priv fn folder_presence(body: [u8], name: [u8]) -> Option<bool> {
     let .Some(listed) = contents(body) else { return .None }
     let complete = true
     for i in 0..listed.folders.len() {
-        let .Some(entry) = entry_name(listed.folders[i]) else {
+        let .Some(entry) = entry_name(listed.folders[i], true) else {
             complete = false
             continue
         }

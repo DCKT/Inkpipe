@@ -54,8 +54,10 @@ match.
 - the upload folder itself cannot be named;
 - the parent is listed first and only a listed folder is deleted, because the same
   request would delete a file;
-- a listing can prove a folder is absent only when it has readable directory
-  names, `dirs` and `files` once each as arrays, and `perms` with `read`;
+- deletion checks require valid UTF-8 JSON and exactly one array each for
+  `dirs`, `files` and `perms`, with `read` in `perms`. Directory objects with
+  duplicate `href` keys are unusable. Percent-encoded non-UTF-8 names remain
+  usable because the decoded name is compared as bytes;
 - the parent is listed again, because Copyparty answers 200 even when it could not
   delete everything. If the second listing cannot be checked, the API reports
   success and records the verification failure in the server log.
