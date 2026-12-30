@@ -34,13 +34,15 @@ pub fn owned(releases: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.A
 }
 
 priv fn display_match(series: inkpipe.domain.SeriesName, config: inkpipe.domain.AppConfig) -> inkpipe.domain.ReleaseOwnership {
-    let title = if series.title == "" { series.name } else { series.title }
-    let name = title[0..title.floor_char_boundary(std.num.min<u64>(title.len(), MAX_TITLE_BYTES))].clone()
+    let name = if series.title != "" && series.title.len() <= MAX_TITLE_BYTES { series.title.clone() }
+        else if series.name != "" && series.name.len() <= MAX_TITLE_BYTES { series.name.clone() }
+        else { "…" }
     for secret in [config.prowlarr.api_key.trim(), config.alldebrid.api_key.trim(), config.copyparty.password.clone(),
         config.annas_archive.api_key.trim(), config.telegram.bot_token.trim()] {
         if secret != "" { name = name.replace(secret, "…") }
     }
-    inkpipe.domain.ReleaseOwnership { series_name: move name, books_count: series.books_count }
+    let end = name.floor_char_boundary(std.num.min<u64>(name.len(), MAX_TITLE_BYTES))
+    inkpipe.domain.ReleaseOwnership { series_name: name[0..end].clone(), books_count: series.books_count }
 }
 
 @derive(Copy)
@@ -132,4 +134,29 @@ test "Komga result index agrees with the legacy matcher and stops before scoring
     assert best_match("Copper", index, mut visits) == .Some(2)
     let almost_empty = 1u64
     assert best_match("Star Field", index, mut almost_empty).is_none() && almost_empty == 0
+}
+
+test "Komga match labels never display a clipped configured credential" {
+    let config = inkpipe.domain.AppConfig {
+        prowlarr: inkpipe.domain.ProwlarrConfig { api_key: "synthetic-boundary-key" },
+        alldebrid: inkpipe.domain.AlldebridConfig { api_key: "fixture-debrid" },
+    }
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "Abyss Observatory fixture-debrid",
+        title: "${std.text.repeat("é", 251)}synthetic-boundary-key", books_count: 7,
+    }
+    let label = display_match(series, config)
+    assert !label.series_name.contains("synthetic-")
+    assert label.series_name == "Abyss Observatory …" && label.books_count == 7
+
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "", title: std.text.repeat("界", 171), books_count: 7,
+    }
+    assert display_match(series, config).series_name == "…"
+
+    let short_key = inkpipe.domain.AppConfig { prowlarr: inkpipe.domain.ProwlarrConfig { api_key: "x" } }
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "Abyss Observatory", title: std.text.repeat("x", MAX_TITLE_BYTES), books_count: 7,
+    }
+    assert display_match(series, short_key).series_name == std.text.repeat("…", 170)
 }

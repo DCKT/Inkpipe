@@ -1,8 +1,10 @@
 # Search and Latest results
 
 Search and Latest show an **In Komga** label with the metadata title and book
-count beside a matching Prowlarr release. The series name is the fallback
-label. Both series names and metadata titles can win the match. The existing
+count beside a matching Prowlarr release. An empty or oversized metadata title
+falls back to the series name, or to an ellipsis if neither field fits. Labels
+are capped at 512 UTF-8 bytes after redaction. Both series names and metadata
+titles can win the match. The existing
 title cleanup, UTF-16 trigrams and Jaccard score apply. A score of 0.4 qualifies.
 Ties use the first series in catalog order.
 
