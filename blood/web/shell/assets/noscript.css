@@ -1,2 +1,2 @@
-/* Without scripts no beat can arrive, so the jobs panel says nothing about live updates. */
-.jobs-live { display: none; }
+/* Without scripts no beat can arrive, so neither the panel nor its button says anything about live updates. */
+.jobs-live, .jobs-lost { display: none; }

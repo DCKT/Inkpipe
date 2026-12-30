@@ -61,9 +61,8 @@ instead. No markup carries a `style` attribute.
 
 Fallbacks: without `:has()` the drop zone and fore-edge lose their selected-state
 extras, without popover support the jobs panel stays in the page, and without view
-transitions pages simply change. under
-`prefers-reduced-motion` the press changes page every two seconds without sliding, and
-forced colours keep borders and text.
+transitions pages simply change. Under `prefers-reduced-motion` the press changes
+page every two seconds without sliding, and forced colours keep borders and text.
 
 The [B2 standalone proof](../host/README.md) retains the pinned Wasm host. Its
 controls and transport demonstration run separately from this form. Live
