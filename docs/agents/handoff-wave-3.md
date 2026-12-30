@@ -93,6 +93,17 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   folder listing, credential leakage from provider fields and file URLs,
   and repeat uploads from resubmitting a review token. Sol is following up.
   D5 and D6 will share atomic admission of a browser review token.
+- Shared admission is available on both branches at
+  `374ae0db8649dfec807a0eaa27cc42b6e10ba062`. It consumes a token only after
+  a successful enqueue. D5 also tracks successful claims for individual
+  save actions.
+- A fresh `gpt-6.3-astra` at medium effort approved D6
+  `4521665845b0d1bf4fcb1a7c42a5f125d780978c`. The independent checks passed
+  12/12 focused tests and 36/36 Chrome checks. Loopback replay confirmed
+  both delivery slots, cancellation, credential handling, and one upload
+  after eight competing submissions. The settings-change regression uses
+  an already consumed token, so its assertion cannot isolate the settings
+  guard. Astra verified that guard separately with a fresh token.
 
 ## D3 resolution
 
