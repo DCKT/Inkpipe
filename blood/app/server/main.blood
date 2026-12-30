@@ -67,8 +67,8 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         // each claims its own and passes the rest down.
         inkpipe.convert.NoUnlocked,
         inkpipe.discovery.Concurrent,
-        inkpipe.annas.Concurrent,
         inkpipe.delivery.Concurrent,
+        inkpipe.annas.Concurrent,
         inkpipe.komga.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?

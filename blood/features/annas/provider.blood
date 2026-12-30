@@ -43,9 +43,13 @@ pub fn archive_error(error: ArchiveError, context: str) -> str {
     }
 }
 
+priv fn plain_http(url: std.url.Url) -> bool {
+    (url.scheme == "http" || url.scheme == "https") && url.host != "" && url.userinfo == ""
+}
+
 priv fn http_url(address: str) -> Option<std.url.Url> {
-    let url = try { std.url.parse(address)? } catch { _ => return .None }
-    if !(url.scheme == "http" || url.scheme == "https") || url.host == "" || url.userinfo != "" { return .None }
+    let url = try { std.url.parse(address)? } catch { std.Malformed { .. } => return .None }
+    if !plain_http(url) { return .None }
     .Some(move url)
 }
 
@@ -86,16 +90,36 @@ priv fn request(url: str, provider: Provider, max_body: u64) -> inkpipe.fetch.Ht
     }
 }
 
+priv fn contains_key(text: str, key: str) -> bool {
+    if key == "" { return false }
+    if text.contains(key) { return true }
+    if text.contains("%") {
+        let decoded = ""
+        std.enc.push_percent_decode_lossy(mut decoded, text)
+        if decoded.contains(key) { return true }
+    }
+    if key.contains(" ") && text.contains("+") {
+        let decoded = ""
+        std.enc.push_percent_decode_form_lossy(mut decoded, text)
+        return decoded.contains(key)
+    }
+    false
+}
+
 priv fn redact(text: str, key: str) -> str {
-    if text.contains(key) { return text.replace(key, "…") }
-    let decoded = ""
-    std.enc.push_percent_decode_form_lossy(mut decoded, text)
-    if decoded.contains(key) { "…" } else { text.clone() }
+    if key == "" { return text.clone() }
+    let cleaned = text.replace(key, "…")
+    if contains_key(cleaned, key) { "…" } else { cleaned }
+}
+
+priv fn safe_cover(address: str, key: str) -> Option<str> {
+    let url = try { std.url.resolve("https://archive.invalid/", address)? } catch { std.Malformed { .. } => return .None }
+    if !plain_http(url) || contains_key(address, key) || contains_key(url.text, key) { return .None }
+    .Some(address.clone())
 }
 
 pub fn protected_result(book: inkpipe.domain.AnnasArchiveResult, key: str) -> Option<inkpipe.domain.AnnasArchiveResult> {
-    if key == "" { return .Some(book.clone()) }
-    if book.md5.contains(key) { return .None }
+    if contains_key(book.md5, key) { return .None }
     .Some(inkpipe.domain.AnnasArchiveResult {
         md5: book.md5.clone(),
         title: redact(book.title, key),
@@ -103,7 +127,7 @@ pub fn protected_result(book: inkpipe.domain.AnnasArchiveResult, key: str) -> Op
         extension: book.extension.clone().map({ move text => redact(text, key) }),
         size: book.size.clone().map({ move text => redact(text, key) }),
         language: book.language.clone().map({ move text => redact(text, key) }),
-        cover_url: if book.cover_url is .Some(url) && redact(url, key) == url { .Some(url.clone()) } else { .None },
+        cover_url: match book.cover_url { .Some(url) => safe_cover(url, key), .None => .None },
     })
 }
 
@@ -155,7 +179,9 @@ priv fn link_at(base: str, key: str, md5: str, provider: Provider) -> str
     if error != "" { fail ArchiveError.InvalidReply }
     let found = link.download_url ?? fail ArchiveError.InvalidReply
     let url = http_url(found) ?? fail ArchiveError.InvalidReply
-    if base.starts_with("https://") && url.scheme != "https" { fail ArchiveError.InvalidReply }
+    if (base.starts_with("https://") && url.scheme != "https") || contains_key(found, key) || contains_key(url.text, key) {
+        fail ArchiveError.InvalidReply
+    }
     url.text.clone()
 }
 

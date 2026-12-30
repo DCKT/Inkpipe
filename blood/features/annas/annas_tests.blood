@@ -64,3 +64,20 @@ test "archive redacts credentials in exposed result fields and removes a url wit
     assert encoded.contains("\"coverUrl\":null")
     assert !encoded.contains("Secret")
 }
+
+test "archive hides both raw and encoded copies of the saved credential in one field" {
+    let book = inkpipe.domain.AnnasArchiveResult {
+        md5: HASH, title: "One fixture&password and fixture%26password",
+    }
+    let .Some(safe) = protected_result(book, "fixture&password") else { assert false; return }
+    assert !safe.title.contains("fixture&password") && !safe.title.contains("fixture%26password")
+    assert contains_key("path/fixture+%26password", "fixture+&password")
+}
+
+test "archive cover URLs cannot expose unrelated user information" {
+    let book = inkpipe.domain.AnnasArchiveResult {
+        md5: HASH, title: "Safe", cover_url: .Some("https://foo:example-secret@covers.invalid/a"),
+    }
+    let .Some(safe) = protected_result(book, "fixture&password") else { assert false; return }
+    assert safe.cover_url == .None
+}

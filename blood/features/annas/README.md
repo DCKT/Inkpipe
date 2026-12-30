@@ -17,7 +17,8 @@ submissions are refused.
 `{items,subfolder?,newFolder?}` JSON shape and returns `{started}` on acceptance.
 The service accepts 1–16 items per batch, with three waiting batches and one
 worker that processes one book at a time. A full queue returns HTTP 503. Each
-book gets a Jobs record as work begins. An accepted batch waiting in memory is
+book gets a Jobs record as work begins. An accepted browser review token is
+consumed once. A full queue leaves it available for retry. An accepted batch waiting in memory is
 lost on shutdown. The worker is cancelled and joined before the job lock is
 released. Search consumes existing discovery lane places. The browser folder
 lookup uses the existing Copyparty lane.
@@ -26,8 +27,10 @@ The configured mirror is tried first, then up to two distinct fallback origins.
 Each anonymous HTML search has a 2 MiB response limit and shows at most 250
 results. Fast-link JSON is limited to 16 KiB, with up to 8 seconds per mirror
 for either operation. A recognized invalid-key or no-membership reply ends
-mirror attempts. The API key goes through curl’s stdin and is never added to
-the file request. The download URL may name another HTTP(S) origin. HTTPS
+mirror attempts. The API key goes through curl’s stdin. Result text redacts raw and
+URL-encoded copies of the saved key, and cover URLs with credentials are
+removed. A direct download URL containing the saved key is refused. The
+download URL may name another HTTP(S) origin. HTTPS
 mirrors require HTTPS file URLs. The file request allows up to 1 GiB and 120 seconds. It accepts a direct HTTP
 200 response and follows no redirects. A URL that redirects, even to a valid file,
 therefore fails where the Bun implementation could continue.

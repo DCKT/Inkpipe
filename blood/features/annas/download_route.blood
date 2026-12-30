@@ -8,7 +8,7 @@ priv struct DownloadRequest {
     new_folder: Option<bool> = .None,
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Started { started: u64 }
 
 @derive(std.Json)
@@ -44,7 +44,8 @@ pub fn api_download(req: http.Request, queue: std.sync.Channel<Batch>) -> http.R
     }
     let bad = DownloadError.RequestValidationError { message: "Expected 1 to ${MAX_BATCH} archive results with a title and an MD5 identifier" }
     let request = try { std.json.decode<DownloadRequest>(std.bytes.to_str(req.body_bytes())?)? } catch {
-        _ => return answer(400, bad),
+        std.Malformed { .. } => return answer(400, bad),
+        std.json.Bad { .. } => return answer(400, bad),
     }
     let config = try { inkpipe.settings.Settings.load()? } catch {
         error => return answer(inkpipe.settings.storage_status(error), DownloadError.ConfigLoadError { message: "Could not load settings" }),

@@ -40,7 +40,10 @@ priv fn parse_form(req: http.Request) -> Option<Form> {
             "selection" => form.token = field.value.clone(),
             "all" => form.all = field.value == "1",
             "select" => {
-                let selected = try { std.text.parse_u64(field.value)? } catch { _ => return .None }
+                let selected = try { std.text.parse_u64(field.value)? } catch {
+                    std.Malformed { .. } => return .None,
+                    std.Overflow { .. } => return .None,
+                }
                 let _ = form.selected.insert(selected)
             },
             "folder" => form.folder = field.value.clone(),
@@ -155,10 +158,13 @@ fn submit(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpi
     if !(inkpipe.jobs.Jobs.claim() is .Owned) {
         return draw_review(503, form.token, draft, "This server could not take ownership of download jobs.", form.folder, form.typed)
     }
-    if !enqueue(queue, Batch {
+    let batch = Batch {
         archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(), items: move items, destination: move destination,
-    }) {
-        return draw_review(503, form.token, draft, QUEUE_FULL, form.folder, form.typed)
     }
-    inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs"))
+    let admitted = inkpipe.discovery.Snapshots.admit(snapshots, form.token, { => enqueue(queue, batch.clone()) })
+    match admitted {
+        .Some(true) => inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs")),
+        .Some(false) => draw_review(503, form.token, draft, QUEUE_FULL, form.folder, form.typed),
+        .None => fail_page(409, STALE, draft.query),
+    }
 }

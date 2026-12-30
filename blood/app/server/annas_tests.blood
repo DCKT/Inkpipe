@@ -301,8 +301,8 @@ test "archive browser submits only the shown results and preserves typed folder 
         provide {
             inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
             inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move snapshots),
-            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent,
-            inkpipe.delivery.Concurrent, inkpipe.convert.NoLive,
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent,
+            inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
         } {
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
@@ -346,7 +346,15 @@ test "archive browser submits only the shown results and preserves typed folder 
                 let invalid = archive_form(port, submit, "selection=${draft}&folder=Hidden")?
                 assert invalid.starts_with("HTTP/1.1 422 ") && invalid.contains("Choose a listed folder or type a folder name")
                 assert std.sync.Channel.try_recv(queue) is .Err(_)
-                let accepted = archive_form(port, submit, "selection=${draft}&new-folder=%252F&items=forged")?
+                let placeholder = inkpipe.annas.Batch {
+                    items: [], archive: inkpipe.domain.AnnasArchiveConfig {}, copyparty: inkpipe.domain.CopypartyConfig {}, destination: .None,
+                }
+                for _ in 0..3 { assert inkpipe.annas.enqueue(queue, placeholder.clone()) }
+                let fields = "selection=${draft}&new-folder=%252F&items=forged"
+                let full = archive_form(port, submit, fields)?
+                assert full.starts_with("HTTP/1.1 503 ") && archive_token(full) == draft
+                for _ in 0..3 { assert std.sync.Channel.try_recv(queue) is .Ok(_) }
+                let accepted = archive_form(port, submit, fields)?
                 assert accepted.starts_with("HTTP/1.1 303 ") && accepted.contains("/jobs")
                 let .Ok(batch) = std.sync.Channel.try_recv(queue) else { assert false; return }
                 assert batch.items.len() == 2 && batch.items[0].md5 == ARCHIVE_HASH
@@ -354,9 +362,118 @@ test "archive browser submits only the shown results and preserves typed folder 
                 assert batch.items[1].title == "Second & …"
                 let .Some(destination) = batch.destination else { assert false; return }
                 assert destination.create && destination.folder.name() == "%2F"
+                assert archive_form(port, submit, fields)?.starts_with("HTTP/1.1 409 ")
+                assert std.sync.Channel.try_recv(queue) is .Err(_)
                 assert archive_config(port, address, "")?.starts_with("HTTP/1.1 200 ")
                 assert archive_form(port, submit, "selection=${draft}")?.starts_with("HTTP/1.1 409 ")
                 assert std.sync.Channel.try_recv(queue) is .Err(_)
+            }
+        }
+    }
+}
+
+test "archive refuses a credential-bearing fast link and accepts an independent signed URL" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let mirror = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move mirror)
+        let port = std.sys.Net.local_port(mirror)?
+        let address = "http://127.0.0.1:${port}"
+        let config = inkpipe.domain.AnnasArchiveConfig { base_url: address.clone(), api_key: "fixture&password" }
+        let provider = inkpipe.annas.Provider { mirrors: [address.clone(), "", ""], timeout_ms: 5000 }
+        scope {
+            let fake = fork {
+                try {
+                    let prefix = "GET /dyn/api/fast_download.json?md5=${ARCHIVE_HASH}&path_index=0&domain_index=0&key=fixture%26password HTTP/"
+                    let poisoned = archive_fixture(mirror, upstream_reply("{\"download_url\":\"http://127.0.0.1:1/book.epub?token=fixture%26password\"}"))?
+                    assert poisoned.starts_with(prefix)
+                    let independent = archive_fixture(mirror, upstream_reply("{\"download_url\":\"http://127.0.0.1:1/book.epub?token=independent%2Bsignature\"}"))?
+                    assert independent.starts_with(prefix)
+                } catch { _ => assert false }
+            }
+            defer std.tasks.Task.join_ok(move fake)
+            defer poke(port)
+            let refused = try { let _ = inkpipe.annas.resolve_link(config, ARCHIVE_HASH, provider)?; false } catch {
+                error => error is .InvalidReply,
+            }
+            assert refused
+            let valid = inkpipe.annas.resolve_link(config, ARCHIVE_HASH, provider)?
+            assert valid == "http://127.0.0.1:1/book.epub?token=independent%2Bsignature"
+        }
+    }
+}
+
+priv fn await_archive_review(port: u16, path: str, fields: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    loop {
+        let reply = archive_form(port, path, fields)?
+        if !reply.starts_with("HTTP/1.1 503 ") || std.sys.Clock.now() >= deadline { return reply }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
+test "archive browser review shares the two Copyparty slots and cancels abandoned listings" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-annas-review-lane")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let upstream = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move upstream)
+        let upstream_port = std.sys.Net.local_port(upstream)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let address = "http://127.0.0.1:${upstream_port}"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let queue = inkpipe.annas.new_queue()
+        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
+        let token = inkpipe.discovery.Snapshots.remember(snapshots, inkpipe.annas.PageSnapshot.Results {
+            query: "fixture",
+            items: [inkpipe.domain.AnnasArchiveResult { md5: ARCHIVE_HASH, title: "Fictional book" }],
+        }) ?? ""
+        let provider = inkpipe.annas.Provider { mirrors: [address.clone(), "", ""] }
+        provide {
+            inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
+            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move snapshots),
+            inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(.None, false),
+            inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent, inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
+        } {
+            let .Some(lane) = inkpipe.convert.Unlocked.lane(.Post, "/annas-archive/selection") else { assert false; return }
+            assert lane.name == "delivery" && lane.running == 2
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert archive_config(port, address, address)?.starts_with("HTTP/1.1 200 ")
+                let fake = fork {
+                    hold_two(upstream, data)
+                    try {
+                        let head = archive_fixture(upstream, upstream_reply("{\"dirs\":[[\"Fiction/\"]],\"files\":[],\"perms\":[\"read\"]}"))?
+                        assert head.starts_with("GET /books/?ls HTTP/")
+                    } catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move fake)
+                defer poke(upstream_port)
+                let path = "/annas-archive/selection"
+                let fields = "selection=${token}&select=0"
+                let post = "POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${fields.len()}\r\n\r\n${fields}"
+                {
+                    let archive = dial(port, post)?
+                    defer std.sys.Net.close_quiet(move archive)
+                    await_mark("${data}/first-held")?
+                    let folder_api = open_call(port)?
+                    defer folder_api.close()
+                    await_mark("${data}/second-held")?
+                    assert archive_form(port, path, fields)?.starts_with("HTTP/1.1 503 ")
+                    assert fetch(port, "/settings")?.starts_with("HTTP/1.1 200 ")
+                }
+                await_mark("${data}/first-closed")?
+                await_mark("${data}/second-closed")?
+                let reopened = await_archive_review(port, path, fields)?
+                assert reopened.starts_with("HTTP/1.1 200 ") && reopened.contains("Fiction")
             }
         }
     }
