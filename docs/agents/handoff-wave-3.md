@@ -15,12 +15,24 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 Merge D3 first, then D4. Expect conflicts in `main.blood`, `workspace.blood`, `package.blood`
 files and the docs tables. `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main`.
 
+## Codex integration log
+
+- At `a4f5ecdbf6`, the main checkout and both row worktrees were clean. D3 was at
+  `d997fd77b9` and D4 at `a68e29afed`.
+- Independent `gpt-6.2-sol` agents at medium effort are handling D3 and D4. Each
+  final head awaits review by a fresh `gpt-6.3-astra` at medium effort.
+- On the integration checkout, Blood 0.0.25 verified five pinned dependencies
+  with `blood pkg fetch`, and `blood --frozen check` passed. The native entry
+  points built, both SQLite CI probes and the native server smoke step passed,
+  and `bun run test` and `bun run typecheck` exited successfully. This is
+  baseline evidence.
+
 ## D3, what is left
 
 Reviews: Opus approved the seam `7e3eadaf49`, `12e459cd7d` and `e43fea033c`, and approved
 `98c86642b8` with minor findings. Those were fixed in `d70e444882` and `d997fd77b9`. GPT-6.2 Sol
-then read `d997fd77b9` without being able to run it, and asked for changes. **None of items 1 to 7
-is started.** Paths are in `blood/features/delivery/`.
+then read `d997fd77b9` without being able to run it, and asked for changes. Items 1 to 7
+are assigned to Sol. Paths are in `blood/features/delivery/`.
 
 At `d997fd77b9`: frozen check, lint and all builds pass, and two uncached suites gave 212/212; a third
 was stopped, not failed. The Bun checks and the smoke steps last passed at `8948f04862`. Run the
