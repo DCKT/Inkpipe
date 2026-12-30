@@ -104,6 +104,18 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   after eight competing submissions. The settings-change regression uses
   an already consumed token, so its assertion cannot isolate the settings
   guard. Astra verified that guard separately with a fresh token.
+- D5 Sol passed five uncached suites at 259/259, 1,132 Bun tests,
+  typecheck, builds, smoke, and 36 Chrome checks on
+  `332430ac0d7f83c5724e593bf69f92c36888e0ad`. A fresh
+  `gpt-6.3-astra` at medium effort requested changes at that SHA after
+  reproducing cross-origin forwarding of a Prowlarr credential, partial
+  registration of accepted batches, and missing KCC skip warnings. Source
+  review also found that a failed readiness decode could strand a known
+  magnet. Sol is following up.
+- D6 Sol passed five uncached runs at 262/262 on the approved
+  `4521665845`. Subsequent loopback and Blood probes reproduced partial
+  job registration and queued-job loss on shutdown. D6 will adopt the
+  same atomic Jobs registration transaction as D5 and get a new review.
 
 ## D3 resolution
 
