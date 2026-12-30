@@ -1,27 +1,63 @@
 namespace inkpipe.fetch
 
-// Outbound HTTP through the system curl. Curl reads the address and headers from stdin, so
-// credentials never appear in its arguments or environment.
+// Outbound HTTP through the system curl. Curl reads the address, headers, body and upload path
+// from stdin, so credentials never appear in its arguments or environment.
 
 priv const MAX_URL: u64 = 16 * 1024
 priv const MAX_HEADERS: u64 = 8 * 1024
 priv const MAX_REPLY: u64 = 16 * 1024 * 1024
 priv const MAX_TIMEOUT_MS: u64 = 60_000
+/// Curl before 8 reads at most 100 KiB a configuration line, and escaping can double a body.
+priv const MAX_REQUEST_BODY: u64 = 48 * 1024
+priv const MAX_PATH: u64 = 4 * 1024
+priv const MAX_UPLOAD_TIMEOUT_MS: u64 = 6 * 3_600_000
+/// A streamed upload that moves nothing for this long is given up on.
+priv const MAX_STALL_MS: u64 = 600_000
+priv const CONNECT_SECONDS: str = "10"
 /// How often a waiting request looks for cancellation and its deadline.
 priv const POLL_NS: u64 = 50_000_000
 
 @derive(Copy)
-pub enum HttpMethod { Get }
+pub enum HttpMethod { Get, Post, Put }
 
 pub struct HttpHeader {
     pub name: str,
     pub value: str,
 }
 
+/// A body held in memory, at most 48 KiB and without NUL bytes. Larger or binary data goes
+/// through `http_upload`.
+pub struct HttpBody {
+    pub content_type: str,
+    pub data: std.bytes.Bytes,
+}
+
 pub struct HttpRequest {
     pub method: HttpMethod = .Get,
     pub url: str,
     pub headers: Vec<HttpHeader>,
+    /// Only for `Post` and `Put`. They send an empty body without one.
+    pub body: Option<HttpBody> = .None,
+}
+
+/// A request whose body is one file, streamed from disk as it is sent.
+pub struct HttpUpload {
+    pub method: HttpMethod = .Put,
+    /// Must not end in `/`: curl would append the file's own name.
+    pub url: str,
+    pub headers: Vec<HttpHeader>,
+    /// Absolute path of a regular file the caller owns and keeps unchanged meanwhile.
+    pub path: str,
+    pub content_type: str = "application/octet-stream",
+}
+
+pub struct UploadOptions {
+    /// Longest whole upload, reply included. At most 6 hours.
+    pub timeout_ms: u64 = 3_600_000,
+    /// Longest time without a byte moving. Whole seconds, at most 10 minutes.
+    pub stall_ms: u64 = 120_000,
+    pub max_body: u64 = 65_536,
+    pub ca_file: Option<str> = .None,
 }
 
 /// Redirects are never followed and certificates are always verified.
@@ -51,6 +87,8 @@ pub enum HttpError {
     Transport { code: u8 },
     InvalidResponse,
     Unavailable,
+    /// The file to upload could not be read.
+    Unreadable,
 }
 
 priv fn visible(value: str) -> bool {
@@ -69,44 +107,97 @@ priv fn token(value: str) -> bool {
     value.len() > 0
 }
 
-/// One quoted curl configuration value. Control bytes are refused before this.
-priv fn quoted(mut config: str, option: str, value: str) {
-    config.push(option)
-    config.push(" = \"")
-    let escaped = std.text.replace(value, "\\", "\\\\")
-    config.push(std.text.replace(escaped, "\"", "\\\""))
-    config.push("\"\n")
+/// One quoted curl configuration value. A line break would end it, so it is written as curl's
+/// own escape. NUL cannot be written at all and is refused before this.
+priv fn quoted(mut config: std.bytes.Bytes, option: str, value: [u8]) {
+    config.push_str(option)
+    config.push_str(" = \"")
+    for byte in value {
+        match byte {
+            34 | 92 => { config.push_byte(92u8); config.push_byte(byte) },
+            10 => config.push_str("\\n"),
+            13 => config.push_str("\\r"),
+            _ => config.push_byte(byte),
+        }
+    }
+    config.push_str("\"\n")
 }
 
-priv fn curl_config(request: HttpRequest) -> str fails { HttpError } {
-    let url = request.url.clone()
+priv fn text(mut config: std.bytes.Bytes, option: str, value: str) {
+    quoted(mut config, option, std.bytes.of_str(value).view_of())
+}
+
+/// The address and headers, which every request has.
+priv fn curl_config(url: str, headers: [HttpHeader], content_type: Option<str>) -> std.bytes.Bytes
+    fails { HttpError } {
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > MAX_URL ||
         !visible(url) || url.contains(" ") {
         fail HttpError.InvalidRequest
     }
-    let config = ""
-    quoted(mut config, "url", url)
+    let config = std.bytes.Bytes.new()
+    text(mut config, "url", url)
     let total = 0u64
-    for header in request.headers.view_of() {
+    for header in headers {
         total += header.name.len() + header.value.len()
         if total > MAX_HEADERS || !token(header.name) || !visible(header.value) || header.value.trim() == "" {
             fail HttpError.InvalidRequest
         }
-        quoted(mut config, "header", "${header.name}: ${header.value}")
+        text(mut config, "header", "${header.name}: ${header.value}")
+    }
+    if content_type is .Some(kind) {
+        if kind.len() > MAX_HEADERS || !visible(kind) || kind.trim() == "" { fail HttpError.InvalidRequest }
+        text(mut config, "header", "Content-Type: ${kind}")
     }
     config
 }
 
-priv fn exit_error(exit: std.sys.Exit) fails { HttpError } {
-    match exit {
-        .Code { code: 0 } => (),
-        .Code { code: 6 } => fail HttpError.Unresolved,
-        .Code { code: 7 } => fail HttpError.Refused,
-        .Code { code: 28 } => fail HttpError.Timeout,
-        .Code { code: 60 } => fail HttpError.UntrustedCertificate,
-        .Code { code: 63 } => fail HttpError.BodyTooLarge,
-        .Code { code } => fail HttpError.Transport { code },
-        _ => fail HttpError.InvalidResponse,
+priv fn send_config(request: HttpRequest) -> std.bytes.Bytes fails { HttpError } {
+    let content_type = match request.body {
+        .Some(body) => Option<str>.Some(body.content_type.clone()),
+        .None => Option<str>.None,
+    }
+    let config = curl_config(request.url, request.headers.view_of(), content_type)?
+    if request.method is .Get {
+        if request.body is .Some(_) { fail HttpError.InvalidRequest }
+        return config
+    }
+    if request.method is .Put { text(mut config, "request", "PUT") }
+    match request.body {
+        .Some(body) => {
+            let data = body.data.view_of()
+            if data.len > MAX_REQUEST_BODY { fail HttpError.InvalidRequest }
+            for byte in data { if byte == 0 { fail HttpError.InvalidRequest } }
+            // `data-raw` reads no file when the body starts with `@`.
+            quoted(mut config, "data-raw", data)
+        },
+        .None => text(mut config, "data-raw", ""),
+    }
+    config
+}
+
+priv fn upload_config(upload: HttpUpload) -> std.bytes.Bytes fails { HttpError } {
+    let config = curl_config(upload.url, upload.headers.view_of(), .Some(upload.content_type.clone()))?
+    let target = upload.url
+    let query = std.text.find_byte_in(target, 0, target.len(), 63)
+    if upload.method is .Get || target[0..query].ends_with("/") || target.contains("#") {
+        fail HttpError.InvalidRequest
+    }
+    if !upload_path_supported(upload.path) { fail HttpError.InvalidRequest }
+    text(mut config, "upload-file", upload.path)
+    if upload.method is .Post { text(mut config, "request", "POST") }
+    config
+}
+
+priv fn exit_error(code: u8) fails { HttpError } {
+    match code {
+        0 => (),
+        6 => fail HttpError.Unresolved,
+        7 => fail HttpError.Refused,
+        26 => fail HttpError.Unreadable,
+        28 => fail HttpError.Timeout,
+        60 => fail HttpError.UntrustedCertificate,
+        63 => fail HttpError.BodyTooLarge,
+        _ => fail HttpError.Transport { code },
     }
 }
 
@@ -114,13 +205,56 @@ priv fn broken_pipe() -> HttpError {
     if std.tasks.scope_cancelled() { .Cancelled } else { .Unavailable }
 }
 
+/// The last whole percentage in curl's progress bar, such as ` 45.2%`.
+priv fn percentage(seen: [u8]) -> Option<u64> {
+    let at = seen.len
+    while at > 0 {
+        at -= 1
+        if seen[at] != 37 { continue }
+        let start = at
+        while start > 0 && ((seen[start - 1] >= 48 && seen[start - 1] <= 57) || seen[start - 1] == 46) { start -= 1 }
+        let value = 0u64
+        let digits = 0u64
+        for i in start..at {
+            if seen[i] == 46 || digits == 3 { break }
+            value = value * 10 + (seen[i] - 48).to_u64()
+            digits += 1
+        }
+        if digits > 0 && value <= 100 { return .Some(value) }
+    }
+    .None
+}
+
+/// Report what curl has drawn since the last look. Never waits.
+priv fn report(mut child: std.sys.IoChild, mut seen: std.bytes.Bytes, mut last: u64, progress: (u64) -> ()) {
+    let fresh = std.bytes.Bytes.new()
+    try { let _ = child.read_stderr_within(mut fresh, 0)? } catch { std.sys.IoError { .. } => return }
+    if fresh.is_empty() { return }
+    seen.push_bytes(fresh.view_of())
+    if percentage(seen.view_of()) is .Some(percent) && percent > last {
+        last = percent
+        progress(percent)
+    }
+    // Keeps enough to join a figure split between two reads.
+    if seen.len() > 16 {
+        let tail = std.bytes.Bytes.new()
+        tail.push_bytes(seen.view_range(seen.len() - 16, seen.len()))
+        seen = move tail
+    }
+}
+
 /// Feed curl and collect its output until it closes the pipe.
-priv fn exchange(mut child: std.sys.IoChild, config: str, options: HttpOptions) -> std.bytes.Bytes
-    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
-    try { child.write_all(config)? } catch { std.sys.IoError { .. } => fail broken_pipe() }
+priv fn exchange(mut child: std.sys.IoChild, config: [u8], timeout_ms: u64, max_body: u64, progress: (u64) -> ())
+    -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    // Curl that gives up early closes its input. Its exit status says why, so keep reading.
+    try { child.write_all(config)? } catch {
+        std.sys.IoError { .. } => if std.tasks.scope_cancelled() { fail HttpError.Cancelled },
+    }
     child.close_stdin()
-    let deadline = std.sys.Clock.now() + (options.timeout_ms + 1000) * 1_000_000
+    let deadline = std.sys.Clock.now() + (timeout_ms + 1000) * 1_000_000
     let out = std.bytes.Bytes.new()
+    let seen = std.bytes.Bytes.new()
+    let last = 0u64
     loop {
         if std.tasks.scope_cancelled() { fail HttpError.Cancelled }
         if std.sys.Clock.now() >= deadline { fail HttpError.Timeout }
@@ -128,42 +262,46 @@ priv fn exchange(mut child: std.sys.IoChild, config: str, options: HttpOptions) 
             std.sys.IoError { kind: .TimedOut, .. } => .None,
             std.sys.IoError { .. } => fail if std.tasks.scope_cancelled() { HttpError.Cancelled } else { broken_pipe() },
         }
+        report(mut child, mut seen, mut last, progress)
         if count == .Some(0) { return out }
-        if out.len() > options.max_body + 3 { fail HttpError.BodyTooLarge }
+        if out.len() > max_body + 3 { fail HttpError.BodyTooLarge }
     }
 }
 
-/// One bounded request. The curl child is killed and reaped on every failure and on cancellation.
-pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) -> HttpReply
-    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
-    if options.timeout_ms < 1 || options.timeout_ms > MAX_TIMEOUT_MS || options.max_body > MAX_REPLY {
-        fail HttpError.InvalidRequest
-    }
-    let config = curl_config(request)?
-    let fraction = "${1000 + options.timeout_ms % 1000}"
-    let timeout = "${options.timeout_ms / 1000}.${fraction[1..4]}"
+priv fn seconds(ms: u64) -> str {
+    let fraction = "${1000 + ms % 1000}"
+    "${ms / 1000}.${fraction[1..4]}"
+}
+
+priv fn curl_command(timeout_ms: u64, max_body: u64, ca_file: Option<str>) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/curl")
     cmd.env = .Some([])
     // `-q` must come first: it stops curl from reading the user's configuration.
     cmd.args = [
-        "-q", "--silent", "--globoff", "--disallow-username-in-url", "--proto", "=http,https",
-        "--proto-redir", "=http,https", "--max-time", timeout, "--max-filesize", "${options.max_body}",
+        "-q", "--globoff", "--path-as-is", "--disallow-username-in-url", "--proto", "=http,https",
+        "--proto-redir", "=http,https", "--max-time", seconds(timeout_ms), "--max-filesize", "${max_body}",
         "--write-out", "%{http_code}",
     ]
-    if options.ca_file is .Some(ca) {
+    if ca_file is .Some(ca) {
         cmd.args.push("--cacert")
         cmd.args.push(ca.clone())
     }
+    // Also bounds the wait for the exit status.
+    cmd.timeout_ns = (timeout_ms + 1000) * 1_000_000
+    cmd
+}
+
+/// Run curl over `config`. The child is killed and reaped on every failure and on cancellation.
+priv fn run(move cmd: std.sys.Command, config: [u8], timeout_ms: u64, max_body: u64, move stderr: std.sys.Stream,
+    progress: (u64) -> ()) -> HttpReply needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
     cmd.args.push("--config")
     cmd.args.push("-")
-    // Also bounds the wait for the exit status.
-    cmd.timeout_ns = (options.timeout_ms + 1000) * 1_000_000
     let child = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-            stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+            stdin: .Pipe, stdout: .Capture, stderr, own_group: true, reset_sigpipe: true,
         })?
     } catch { std.sys.IoError { .. } => fail HttpError.Unavailable }
-    let body = try { exchange(mut child, config, options)? } catch {
+    let body = try { exchange(mut child, config, timeout_ms, max_body, progress)? } catch {
         error => {
             child.abort()
             fail error
@@ -173,15 +311,59 @@ pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) ->
         std.sys.IoError { kind: .TimedOut, .. } => fail HttpError.Timeout,
         _ => fail HttpError.Unavailable,
     }
-    exit_error(exit)?
-    if body.len() < 3 { fail HttpError.InvalidResponse }
-    let status_at = body.len() - 3
-    let status: u16 = 0
-    for byte in body.view_range(status_at, body.len()) {
-        if byte < 48 || byte > 57 { fail HttpError.InvalidResponse }
-        status = status * 10 + (byte - 48).to_u16()
+    let code = match exit {
+        .Code { code } => code,
+        _ => fail HttpError.InvalidResponse,
     }
+    let status: u16 = 0
+    if body.len() >= 3 {
+        for byte in body.view_range(body.len() - 3, body.len()) {
+            if byte < 48 || byte > 57 { fail HttpError.InvalidResponse }
+            status = status * 10 + (byte - 48).to_u16()
+        }
+    }
+    // A server may refuse a request and close before all of it is sent. Its status still says why.
+    if !((code == 55 || code == 56) && status >= 400) { exit_error(code)? }
     if status < 100 || status > 599 { fail HttpError.InvalidResponse }
-    body.truncate(status_at)
+    body.truncate(body.len() - 3)
     HttpReply { status, body: move body }
+}
+
+/// One bounded request with its body, if any, in memory.
+pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) -> HttpReply
+    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    if options.timeout_ms < 1 || options.timeout_ms > MAX_TIMEOUT_MS || options.max_body > MAX_REPLY {
+        fail HttpError.InvalidRequest
+    }
+    let config = send_config(request)?
+    let cmd = curl_command(options.timeout_ms, options.max_body, options.ca_file)
+    cmd.args.push("--silent")
+    run(move cmd, config.view_of(), options.timeout_ms, options.max_body, .Null, { _percent => () })?
+}
+
+/// Whether curl can use this local file path. It must be absolute so it does not
+/// stand for standard input or depend on the working directory.
+pub fn upload_path_supported(path: str) -> bool {
+    path.starts_with("/") && !path.ends_with("/") && path.len() <= MAX_PATH && visible(path)
+}
+
+/// Stream one file to a server. `progress` receives rising percentages of the file sent, as
+/// curl reports them; a small file may report none or only 100.
+pub fn http_upload(upload: HttpUpload, options: UploadOptions, progress: (u64) -> ()) -> HttpReply
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { HttpError } {
+    if options.timeout_ms < 1 || options.timeout_ms > MAX_UPLOAD_TIMEOUT_MS || options.max_body > MAX_REPLY ||
+        options.stall_ms < 1000 || options.stall_ms > MAX_STALL_MS {
+        fail HttpError.InvalidRequest
+    }
+    let config = upload_config(upload)?
+    // Curl would follow a link, and block on a FIFO. `lstat` follows neither.
+    let found = try { std.sys.Fs.lstat(upload.path)? } catch { std.sys.IoError { .. } => fail HttpError.Unreadable }
+    if !(found.kind is .File) { fail HttpError.Unreadable }
+    let cmd = curl_command(options.timeout_ms, options.max_body, options.ca_file)
+    // Progress is drawn on standard error, which `--silent` would suppress.
+    for argument in ["--progress-bar", "--connect-timeout", CONNECT_SECONDS, "--speed-limit", "1", "--speed-time"] {
+        cmd.args.push(argument.clone())
+    }
+    cmd.args.push("${options.stall_ms / 1000}")
+    run(move cmd, config.view_of(), options.timeout_ms, options.max_body, .Capture, progress)?
 }

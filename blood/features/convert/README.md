@@ -51,7 +51,7 @@ ends with the job's real result even if another client takes the book first.
 | Finished or failed jobs | kept 10 minutes. A full table drops the oldest failed one.      |
 | Connections             | 48 handlers, 16 more waiting, then 503                          |
 | Of those handlers       | 3 uploads, 12 event streams, 6 downloads                        |
-| `Unlocked` requests     | 4 running                                                       |
+| `Unlocked` requests     | 14 running or waiting, each feature within its own lane         |
 | `Live` connections      | 12 open                                                         |
 | Request head            | 32 KiB within 2 s                                               |
 | Other request bodies    | 64 KiB within 5 s, 2 s between reads                            |
@@ -72,16 +72,41 @@ Once shutdown starts, a request still waiting for the application lock is not
 run; it gets a 503 if its connection is still open.
 
 A route that waits on the network must not hold the lock, or every page waits
-with it. Implement `Unlocked` ([unlocked.blood](unlocked.blood)) and provide it
-in [the server](../../app/server/main.blood), where discovery's `Concurrent` is
-today. There is one such layer, so a second feature has to extend it.
+with it. Implement `Unlocked` ([unlocked.blood](unlocked.blood)) as a layer that
+claims its own routes and passes the rest to the layer beneath, then add it to
+the stack in [the server](../../app/server/main.blood), one line.
 
 ```
-pub layer DiscoveryRoutes: inkpipe.convert.Unlocked {
-    fn claims(method: http.Method, path: str) -> bool { path == "/api/search" || path == "/search" }
-    fn busy(req: http.Request) -> http.Response { ... }  // 503 as JSON or as a page
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if !mine(path) { return inkpipe.convert.Unlocked.lane(method, path) }
+        .Some(inkpipe.convert.Lane { name: "covers", running: 4, waiting: 4, wait_ms: 3000 })
+    }
+    fn busy(req: http.Request) -> http.Response {
+        // Pass other routes down; answer your own with a 503 as JSON or as a page.
+    }
 }
 ```
+
+A lane runs `running` requests at once and holds at most `running + waiting`,
+running or waiting. A request that cannot run at once waits up to `wait_ms` (at
+most 10 s) for a place, then gets the lane's `busy` answer; a
+client that leaves or a server that stops ends the wait. A waiting request holds
+a handler thread, so all lanes together hold at most `Limits.unlocked` (14).
+Keep the sum of `running + waiting` over every lane within that, and no lane can
+starve another: with 3 uploads, 12 event streams, 6 downloads and 12 `Live`
+connections, one of the 48 handlers is then always left for ordinary pages.
+
+| Lane        | Running | Waiting |
+| ----------- | ------- | ------- |
+| `discovery` | 4       | 0       |
+| `delivery`  | 2       | 0       |
+
+The budget is full. 3 uploads, 12 event streams, 6 downloads, 12 `Live`
+connections and 14 lane places can hold 47 of the 48 handlers. Of the 14 places,
+`discovery` has 4 and `delivery` 2; the other 8 are Komga's (D4). Work that takes
+long, as D5's and D6's does, must therefore run as a job: the request starts it
+and returns. A new lane needs a place taken from another one.
 
 A claimed request goes through `http.dispatch` as any other does, so route
 precedence, `Browser`, request logging and 404, 405 and `HEAD` answers are
@@ -100,16 +125,15 @@ lock differs:
   job, not in the request.
 - Watching takes one descriptor per claimed request, closed with it. If none can
   be had, the request is not run and gets the busy answer.
-- At most `Limits.unlocked` (4) claimed requests run together, across all claimed
-  paths. The next gets `busy`, after its body has been read.
+- A request its lane cannot take gets `busy`, after its body has been read.
 - `Settings.load()` is safe to call directly. Each call opens its own SQLite
   connection and waits up to a second for a writer.
 - Shutdown cancels socket waits, which fail with an `IoError`, and
   `std.tasks.sleep`. It cannot interrupt `std.sys.Clock.sleep`, computation or a
   C call. Give every outbound call a deadline anyway.
 
-There is one provider per server. A second feature adds its paths to the same
-layer.
+Features stack: each adds its own layer, which answers for its paths and passes
+the rest down to `NoUnlocked`.
 
 ## Long-lived connections and page panels
 

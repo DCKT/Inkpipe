@@ -1,6 +1,16 @@
 namespace inkpipe.convert
 
 
+const MAX_LANE_WAIT_MS: u64 = 10_000
+
+struct LaneUse {
+    running: u64 = 0,
+    waiting: u64 = 0,
+}
+
+@derive(Copy)
+enum LaneStep { Run, Wait, Full }
+
 /// Everything a connection handler shares.
 struct Hub {
     limits: Limits,
@@ -8,6 +18,7 @@ struct Hub {
     /// Serialises buffered application requests and settings reads, as one reactor did.
     gate: std.sync.Mutex<u64>,
     unlocked: std.sync.Atomic<u64>,
+    lanes: std.sync.Mutex<Map<str, LaneUse>>,
     /// Set once accepting has stopped. Requests still waiting for `gate` then give up.
     stopping: std.sync.Atomic<bool>,
     open_live: std.sync.Atomic<u64>,
@@ -429,12 +440,76 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
     send(mut socket, move response, hub.limits, mode)?
 }
 
+fn departed(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>) -> bool needs { std.sys.Poll } {
+    try {
+        let _ = http.poll.wait_once(mut poll, mut events, .Some(0))?
+        events.any({ event => event.hangup })
+    } catch { std.sys.IoError { .. } => true }
+}
+
+/// One look at the lane. A newcomer does not overtake requests already waiting.
+fn step_lane(hub: Hub, lane: inkpipe.convert.Lane, queued: bool) -> LaneStep {
+    hub.lanes.with { mut lanes =>
+        let held = lanes.lookup(lane.name) ?? LaneUse {}
+        let free = held.running < lane.running && (queued || held.waiting == 0)
+        let step: LaneStep = if free {
+            held.running += 1
+            if queued { held.waiting -= 1 }
+            .Run
+        } else if queued {
+            .Wait
+        } else if held.running + held.waiting < lane.running.saturating_add(lane.waiting) && lane.wait_ms > 0 {
+            // A freed place that a waiting request has not yet taken up still counts, so a
+            // client asking again as soon as it is answered is not refused.
+            held.waiting += 1
+            .Wait
+        } else {
+            .Full
+        }
+        lanes.insert(lane.name.clone(), move held)
+        step
+    }
+}
+
+fn leave_lane(hub: Hub, name: str, waiting: bool) {
+    hub.lanes.with { mut lanes =>
+        let held = lanes.lookup(name) ?? LaneUse {}
+        if waiting { held.waiting -= 1 } else { held.running -= 1 }
+        lanes.insert(name.clone(), move held)
+    }
+}
+
+/// Takes a running place in the lane, waiting for one if the lane allows it. Gives up when
+/// the wait is over, the client leaves or the server stops.
+fn enter_lane(hub: Hub, lane: inkpipe.convert.Lane, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>) -> bool
+    needs { std.sys.Clock, std.sys.Poll } {
+    let until = std.sys.Clock.now() + std.num.min<u64>(lane.wait_ms, MAX_LANE_WAIT_MS) * 1_000_000
+    let queued = false
+    while true {
+        // Looked at before the place: a slot freed by shutdown must not start more work.
+        if hub.stopping.load(.SeqCst) || std.tasks.scope_cancelled() { break }
+        match step_lane(hub, lane, queued) {
+            .Run => return true,
+            .Full => return false,
+            .Wait => queued = true,
+        }
+        if std.sys.Clock.now() >= until || departed(mut poll, mut events) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    if queued { leave_lane(hub, lane.name, true) }
+    false
+}
+
 /// Answers a claimed request and cancels its work if the client leaves. A client that only
 /// closes its sending side looks the same on the socket, so it counts as gone, and is still
 /// sent whatever the cancelled work answers. Nothing is read while watching. `None`, with
-/// the request not run, when the client cannot be watched.
-fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router: http.Router) -> Option<http.Response>
+/// the request not run, when its lane is full or the client cannot be watched.
+fn answer_claimed(hub: Hub, client: i32, start: RequestStart, body: [u8], router: http.Router,
+    lane: inkpipe.convert.Lane) -> Option<http.Response>
     needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, http.App } {
+    // Bounds the handlers that all lanes hold together.
+    if !take_slot(hub.unlocked, hub.limits.unlocked) { return .None }
+    defer free_slot(hub.unlocked)
     let poll = try { std.sys.Poll.open()? } catch {
         std.sys.IoError { kind, .. } => {
             log_event("watch", 503, "", "${kind}")
@@ -450,6 +525,8 @@ fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router
         },
     }
     let events: Vec<std.sys.PollEvent> = []
+    if !enter_lane(hub, lane, mut poll, mut events) { return .None }
+    defer leave_lane(hub, lane.name, false)
     let done = std.sync.Latch.new(1)
     scope {
         let cancel = std.tasks.scope_token()
@@ -460,11 +537,7 @@ fn answer_watched(hub: Hub, client: i32, start: RequestStart, body: [u8], router
             response
         }
         while !std.sync.Latch.wait_timeout(done, std.time.millis(hub.limits.watch_ms)) && !std.tasks.scope_cancelled() {
-            let gone = try {
-                let _ = http.poll.wait_once(mut poll, mut events, .Some(0))?
-                events.any({ event => event.hangup })
-            } catch { std.sys.IoError { .. } => true }
-            if gone { cancel.cancel() }
+            if departed(mut poll, mut events) { cancel.cancel() }
         }
         .Some(std.tasks.Task.join_ok(move work))
     }
@@ -485,20 +558,18 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
         return
     }
     let request = request_of(start, body.view_of())
-    let response = if !Unlocked.claims(start.head.method, path) {
-        hub.gate.with { _ =>
+    let response = match Unlocked.lane(start.head.method, path) {
+        .None => hub.gate.with { _ =>
             if hub.stopping.load(.SeqCst) { http.Response.text(503, "Inkpipe is shutting down.") }
             else { http.dispatch(router, mut request) }
-        }
-    } else if take_slot(hub.unlocked, hub.limits.unlocked) {
-        defer free_slot(hub.unlocked)
-        match move answer_watched(hub, client, start, body.view_of(), router) {
+        },
+        .Some(lane) => match move answer_claimed(hub, client, start, body.view_of(), router, lane) {
             .Some(answered) => answered,
-            .None => Unlocked.busy(request),
-        }
-    } else {
-        log_event(path, 503)
-        Unlocked.busy(request)
+            .None => {
+                log_event(path, 503)
+                Unlocked.busy(request)
+            },
+        },
     }
     let response = Live.decorate(request, move response)
     send(mut socket, move response, hub.limits, body_mode(start))?

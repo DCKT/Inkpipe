@@ -101,7 +101,7 @@ test "a slow search delays nothing and a late answer stays in its own response" 
         provide {
             FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
-            ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent,
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent,
             inkpipe.jobs.JobsLive(true, inkpipe.jobs.SocketLimits {}),
         } {
             let _ = inkpipe.jobs.Jobs.create("queued book")?
@@ -166,7 +166,7 @@ test "shutdown during a search stops the server and hangs up on the provider" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let fake = fork { never_answer(provider, data) }
                 defer std.tasks.Task.join_ok(move fake)
@@ -307,7 +307,7 @@ test "a search whose client leaves ends its provider request and frees its slot"
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -370,7 +370,7 @@ test "a release named like the jobs panel marker reaches both forms unchanged" {
         provide {
             FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
-            ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent,
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent,
             inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
         } {
             scope {
@@ -451,7 +451,7 @@ test "answered, refused and abandoned searches give their descriptors back" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)

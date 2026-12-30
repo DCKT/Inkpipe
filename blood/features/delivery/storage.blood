@@ -1,0 +1,96 @@
+namespace inkpipe.delivery
+
+// Private working directories for jobs, below `<data>/jobs-tmp`, one per job.
+//
+// Only the server that owns the jobs of the data directory makes or sweeps them, so one
+// server never touches another's files. Job ids are never reused, so a job never meets
+// another job's directory.
+
+@derive(Show)
+pub enum StorageError {
+    /// Another server owns the jobs, or ownership could not be established.
+    NotOwner,
+    /// The directory could not be made, or already exists. The message names the path.
+    Unavailable { message: str },
+}
+
+/// The directory of one job. It must be removed, so hold it with `defer`, which also runs
+/// on failure and cancellation.
+pub linear struct JobDir {
+    priv path: str,
+}
+
+pub fn JobDir.path(dir: JobDir) -> str { dir.path.clone() }
+
+/// Removes the directory and all in it, without following links. `false` when something
+/// stayed behind for the next start to sweep.
+pub fn JobDir.remove(move dir: JobDir) -> bool needs { std.sys.Fs } {
+    let JobDir { path } = move dir
+    try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { kind, .. } => kind is .NotFound }
+}
+
+priv fn root_of(data_dir: str) -> str { "${data_dir}/jobs-tmp" }
+
+priv fn private_root(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Another job may make it at the same moment.
+    if !std.sys.Fs.exists(root)? {
+        try { std.sys.Fs.create_dir_mode(root, 0o700)? } catch {
+            std.sys.IoError { kind, path } => if !(kind is .Exists) { fail std.sys.io(kind, path) },
+        }
+    }
+    let found = std.sys.Fs.lstat(root)?
+    if !(found.kind is .Dir) || found.mode % 64 != 0 {
+        fail std.sys.io(.Invalid, "${root}: job storage is not a private directory")
+    }
+}
+
+pub fn open_job_dir(data_dir: str, job: inkpipe.domain.JobId) -> JobDir
+    needs { inkpipe.jobs.Jobs, std.sys.Fs } fails { StorageError } {
+    if !(inkpipe.jobs.Jobs.claim() is .Owned) { fail StorageError.NotOwner }
+    let root = root_of(data_dir)
+    let path = "${root}/job-${job.value}"
+    try {
+        private_root(root)?
+        std.sys.Fs.create_dir_mode(path, 0o700)?
+    } catch {
+        std.sys.IoError { kind, path: at } => fail StorageError.Unavailable {
+            message: "Job storage is unavailable: ${at}: ${kind}",
+        },
+    }
+    JobDir { path: move path }
+}
+
+priv fn job_entry(name: str) -> bool {
+    if !name.starts_with("job-") || name.len() == 4 { return false }
+    for i in 4..name.len() {
+        if name.byte(i) < '0' || name.byte(i) > '9' { return false }
+    }
+    true
+}
+
+/// Remove what a stopped or killed server left, and return how many directories went.
+/// Call it at startup, before anything makes a job directory. It does nothing unless this
+/// server owns the jobs. What cannot be removed is logged and left for the next start.
+pub fn sweep_job_dirs(data_dir: str) -> u64 needs { inkpipe.jobs.Jobs, std.sys.Fs, std.sys.Stdio } {
+    if !(inkpipe.jobs.Jobs.claim() is .Owned) { return 0 }
+    let root = root_of(data_dir)
+    let removed = 0u64
+    try {
+        if !std.sys.Fs.exists(root)? { return 0 }
+        private_root(root)?
+        for entry in std.sys.Fs.list(root)? {
+            if !job_entry(entry.name) { continue }
+            let stale = "${root}/${entry.name}"
+            try {
+                // A link is removed as a link.
+                std.sys.Fs.remove_tree(stale)?
+                removed += 1
+            } catch {
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("delivery: could not remove ${stale}: ${kind}"),
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("delivery: job storage was not swept: ${path}: ${kind}"),
+    }
+    removed
+}
