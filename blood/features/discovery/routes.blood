@@ -31,8 +31,10 @@ priv fn waits_on_prowlarr(path: str) -> bool {
 }
 
 /// Adds search and Latest to the application beneath it.
-pub layer App(limits: ProviderLimits): http.App
-    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+pub layer App(limits: ProviderLimits, move holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>): http.App
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    defer close_downloads(move holder)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(.Get, "/api/search", API_SEARCH)?
@@ -52,8 +54,15 @@ pub layer App(limits: ProviderLimits): http.App
         match route {
             API_SEARCH => api_search(limits, req),
             API_LATEST => api(limits, .Latest),
-            PAGE_SEARCH => search_page(limits, req),
-            _ => listing(limits, .Latest, "", .Latest),
+            _ => {
+                let downloads = current_downloads(holder)
+                defer close_options(move downloads)
+                if route == PAGE_SEARCH {
+                    retained(req, downloads, .Search) ?? search_page(limits, req, downloads)
+                } else {
+                    retained(req, downloads, .Latest) ?? listing(limits, .Latest, "", .Latest, downloads)
+                }
+            },
         }
     }
 }
@@ -89,10 +98,10 @@ priv fn api_search(limits: ProviderLimits, req: http.Request) -> http.Response
 }
 
 priv fn configured(limits: ProviderLimits, lookup: Lookup)
-    -> (inkpipe.domain.ProwlarrConfig, Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>)
+    -> (inkpipe.domain.AppConfig, Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>)
     needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } fails { inkpipe.settings.StorageFailure } {
-    let config = inkpipe.settings.Settings.load()?.prowlarr.clone()
-    let found = try { Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>.Ok(find_releases(config, lookup, limits)?) } catch {
+    let config = inkpipe.settings.Settings.load()?
+    let found = try { Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>.Ok(find_releases(config.prowlarr, lookup, limits)?) } catch {
         error => .Err(error),
     }
     (config, found)
@@ -100,41 +109,52 @@ priv fn configured(limits: ProviderLimits, lookup: Lookup)
 
 priv fn api(limits: ProviderLimits, lookup: Lookup) -> http.Response
     needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
-    let (_, found) = try { configured(limits, lookup)? } catch {
+    let (config, found) = try { configured(limits, lookup)? } catch {
         error => return secured(http.Response.json(
             inkpipe.settings.storage_status(error),
             inkpipe.domain.ApiError.ConfigLoadError { message: "Could not load settings" },
         )),
     }
     secured(match move found {
-        .Ok(releases) => http.Response.json(200, releases),
+        .Ok(releases) => {
+            let out = Vec<inkpipe.domain.ProwlarrResult>.new()
+            let key = config.prowlarr.api_key.trim()
+            let keys = credential_spellings(key)
+            for release in releases.view_of() {
+                out.push(redacted(release, key, keys.view_of()))
+            }
+            http.Response.json(200, out)
+        },
         .Err(.NotConfigured) => http.Response.json(503, inkpipe.domain.ApiError.ProwlarrNotConfigured { message: NOT_CONFIGURED }),
         .Err(.Failed { message }) => http.Response.json(502, inkpipe.domain.ApiError.ProwlarrHttpError { message: message.clone() }),
     })
 }
 
-priv fn search_page(limits: ProviderLimits, req: http.Request) -> http.Response
-    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+priv fn search_page(limits: ProviderLimits, req: http.Request, downloads: Option<Downloads>) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
     let .Some(text) = search_text(req) else {
         return page(400, .Search, "", .Failed { message: "The search address is not readable." })
     }
     let text = text.trim()
     if text == "" { return page(200, .Search, "", .Idle) }
-    listing(limits, .Search, text, .Search { query: text.clone() })
+    listing(limits, .Search, text, .Search { query: text.clone() }, downloads)
 }
 
-priv fn listing(limits: ProviderLimits, which: inkpipe.web.shell.Listing, query: str, lookup: Lookup) -> http.Response
-    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+priv fn listing(limits: ProviderLimits, which: inkpipe.web.shell.Listing, query: str, lookup: Lookup, downloads: Option<Downloads>) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
     let (config, found) = try { configured(limits, lookup)? } catch {
         error => return page(
             inkpipe.settings.storage_status(error), which, query, .Failed { message: "Could not load settings" },
         ),
     }
     match move found {
-        .Ok(releases) => page(200, which, query, .Results {
-            items: presented(move releases, config.api_key.trim()),
-            now_ms: std.sys.Clock.wall().ns / 1_000_000,
-        }),
+        .Ok(releases) => match downloads {
+            .Some(enabled) => browser_results(enabled, which, query, releases.view_of(), config),
+            .None => page(200, which, query, .Results {
+                items: presented(move releases, config.prowlarr.api_key.trim()),
+                now_ms: std.sys.Clock.wall().ns / 1_000_000,
+            }),
+        },
         .Err(.NotConfigured) => page(503, which, query, .Unconfigured),
         .Err(.Failed { message }) => page(502, which, query, .Failed { message: message.clone() }),
     }
@@ -150,22 +170,30 @@ priv fn page(status: u16, which: inkpipe.web.shell.Listing, query: str, move sta
 /// One row per release identity, and the API key never reaches the page.
 pub fn presented(move items: Vec<inkpipe.domain.ProwlarrResult>, api_key: str) -> Vec<inkpipe.domain.ProwlarrResult> {
     let seen = Set<str>.new()
+    let keys = credential_spellings(api_key)
     let out = Vec<inkpipe.domain.ProwlarrResult>.new()
     for i in 0..items.len() {
         let item = items[i].clone()
         if !seen.insert(item.guid.clone()) { continue }
-        if api_key != "" {
-            item.guid = item.guid.replace(api_key, "…")
-            item.title = item.title.replace(api_key, "…")
-            item.indexer = item.indexer.replace(api_key, "…")
-            let categories = Vec<str>.new()
-            for name in item.categories.view_of() { categories.push(name.replace(api_key, "…")) }
-            item.categories = move categories
-            if item.magnet_url is .Some(link) && link.contains(api_key) { item.magnet_url = .None }
-        }
-        out.push(move item)
+        out.push(redacted(item, api_key, keys.view_of()))
     }
     out
+}
+
+priv fn redacted(release: inkpipe.domain.ProwlarrResult, api_key: str, keys: [str]) -> inkpipe.domain.ProwlarrResult {
+    let item = release.clone()
+    if api_key != "" {
+        item.guid = item.guid.replace(api_key, "…")
+        item.title = item.title.replace(api_key, "…")
+        item.indexer = item.indexer.replace(api_key, "…")
+        let categories = Vec<str>.new()
+        for name in item.categories.view_of() { categories.push(name.replace(api_key, "…")) }
+        item.categories = move categories
+        if item.publish_date is .Some(date) && date.contains(api_key) { item.publish_date = .None }
+    }
+    if item.magnet_url is .Some(link) && (link.len() > MAX_LINK || has_provider_credential(link, keys)) { item.magnet_url = .None }
+    if item.download_url is .Some(link) && (link.len() > MAX_LINK || has_provider_credential(link, keys)) { item.download_url = .None }
+    item
 }
 
 /// The releases a submitted selection names, in list order. `all` stands for every

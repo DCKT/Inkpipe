@@ -126,7 +126,7 @@ pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limi
                 .Transport { code } => "${what} failed: the connection failed (curl ${code})",
                 .InvalidResponse => "${what} failed: the reply was not HTTP",
                 .Unavailable => "${what} failed: curl could not be run",
-                .Unreadable => "${what} failed: curl could not be run",
+                .Unreadable | .Unwritable => "${what} failed: curl could not be run",
             },
         },
     }

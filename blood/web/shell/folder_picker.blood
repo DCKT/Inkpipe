@@ -86,10 +86,15 @@ priv fn labels(folders: [str]) -> Vec<str> {
     out
 }
 
+/// How a picker value is encoded, independent of whether the folder already exists.
+@derive(Copy)
+pub enum FolderSource { Typed, Listed }
+
 /// What to deliver into.
 pub struct FolderSelection {
     /// A listed folder as Copyparty wrote it, or a new name as typed.
     pub subfolder: str,
+    pub source: FolderSource,
     /// `None` when the existing folders are unknown, so nothing is claimed about this one.
     pub is_new: Option<bool>,
 }
@@ -99,10 +104,10 @@ pub struct FolderSelection {
 pub fn chosen_folder(folders: Option<[str]>, selected: str, typed: str) -> Option<FolderSelection> {
     let name = folder_name(typed)
     if name != "" {
-        let .Some(known) = folders else { return .Some(FolderSelection { subfolder: name.clone(), is_new: .None }) }
+        let .Some(known) = folders else { return .Some(FolderSelection { subfolder: name.clone(), source: .Typed, is_new: .None }) }
         return .Some(match find_folder(known, name) {
-            .Some(existing) => FolderSelection { subfolder: existing.clone(), is_new: .Some(false) },
-            .None => FolderSelection { subfolder: name.clone(), is_new: .Some(true) },
+            .Some(existing) => FolderSelection { subfolder: existing.clone(), source: .Listed, is_new: .Some(false) },
+            .None => FolderSelection { subfolder: name.clone(), source: .Typed, is_new: .Some(true) },
         })
     }
     if selected == "" { return .None }
@@ -110,7 +115,7 @@ pub fn chosen_folder(folders: Option<[str]>, selected: str, typed: str) -> Optio
     if folders is .Some(known) {
         for folder in known { if folder == selected { listed = true } }
     }
-    .Some(FolderSelection { subfolder: selected.clone(), is_new: if listed { .Some(false) } else { .None } })
+    .Some(FolderSelection { subfolder: selected.clone(), source: .Listed, is_new: if listed { .Some(false) } else { .None } })
 }
 
 /// Why the picker is shown again, or cannot offer everything.

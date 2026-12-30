@@ -44,26 +44,22 @@ and the jobs panel is left out.
 
 The address comes only from saved settings. Private and loopback hosts are
 allowed. The API key reaches curl on stdin. It appears in no argument,
-environment, log or error, and pages redact it from provider text. The API keeps
-the legacy `downloadUrl`, which Prowlarr builds with the key in it.
+environment, log or error, and pages redact it from provider text. Search and
+Latest return a null link for detected credentials, including percent-encoded,
+hex and Base64 forms. Clean links retain their original JSON fields.
 
 ## Pages
 
 Each page is its own document, so a late answer to an abandoned search cannot
 replace a newer one. Without a script the only loading indication is the
-browser's own. Rows are deduplicated by `guid`. Only `magnet:` links are offered,
-because web addresses from the indexer proxy can carry the key.
+browser's own. Rows are deduplicated by `guid`. The server retains a torrent
+address with a detected credential only for the configured Prowlarr origin.
 
-Selection is built but not visible: `listing_page` draws checkboxes, a "select
-all" box and submit buttons once it is given a `SelectionAction`, and `selected`
-reads the submitted form. No action is registered yet, so there is nothing to
-tick. D5 adds download, and D7 Komga badges.
-
-Open for D5: the form posts only GUIDs, or `all`, and does not say which list the
-user saw. A fresh search can have other releases, so `all` could name ones never
-shown. The download address cannot go into the page to solve this, because
-`downloadUrl` carries the Prowlarr key. D5 has to identify the list on the server
-or submit the shown GUIDs.
+D5 enables the native result controls on Search and Latest. The browser posts
+an opaque list token plus row numbers. The server resolves those numbers
+against the exact retained results and uses its own magnet or torrent URL.
+See the [download flow](../download/README.md) for batch, save and folder
+behavior. D7 adds Komga badges and cross-page selection work.
 
 ## Differences from the legacy app
 

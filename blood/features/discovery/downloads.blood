@@ -1,0 +1,210 @@
+namespace inkpipe.discovery
+
+/// Keep both the visible catalogue and the server-owned targets for this exact rendering.
+/// Neither a hidden field nor an indexer GUID identifies a torrent directly.
+pub struct ResultList {
+    pub listing: inkpipe.web.shell.Listing,
+    pub query: str,
+    pub shown: Vec<inkpipe.domain.ProwlarrResult>,
+    pub links: Vec<str>,
+    pub picker: inkpipe.web.shell.FolderPicker,
+    pub profile: str,
+    pub now_ms: i64,
+}
+
+pub linear struct Downloads {
+    pub snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<ResultList>>>>,
+    pub delivery: inkpipe.delivery.CopypartyLimits = inkpipe.delivery.CopypartyLimits {},
+}
+
+pub fn enabled_downloads(move snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<ResultList>>>>) -> std.sync.Shared<std.sync.Mutex<Option<Downloads>>> {
+    std.sync.Shared.new_mutex(.Some(Downloads { snapshots: move snapshots }))
+}
+
+pub fn disabled_downloads() -> std.sync.Shared<std.sync.Mutex<Option<Downloads>>> {
+    std.sync.Shared.new_mutex(Option<Downloads>.None)
+}
+
+priv fn close_downloads(move holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>) {
+    std.sync.Shared.release_mutex_with(move holder) { move downloads => close_options(move downloads) }
+}
+
+priv fn close_options(move downloads: Option<Downloads>) {
+    if (move downloads) is .Some(values) {
+        let Downloads { snapshots, .. } = move values
+        Snapshots.close(move snapshots)
+    }
+}
+
+priv fn current_downloads(holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>) -> Option<Downloads> {
+    holder.with_mutex { state => copy_options(state) }
+}
+
+priv fn copy_options(downloads: Option<Downloads>) -> Option<Downloads> {
+    let .Some(values) = downloads else { return .None }
+    .Some(Downloads { snapshots: values.snapshots.share(), delivery: values.delivery })
+}
+
+priv const RETAINED_ROWS: u64 = 512
+priv const MAX_LINK: u64 = 8192
+priv const MAX_METADATA: u64 = 512
+
+priv fn short_text(value: str) -> str { value[0..value.floor_char_boundary(std.num.min<u64>(value.len(), MAX_METADATA))].clone() }
+
+priv fn web_target(link: str) -> Option<std.url.Url> {
+    let strict = try { std.url.parse_view(link)? } catch { std.Malformed { .. } => return .None }
+    if strict.host == "" || strict.userinfo != "" || strict.fragment.is_some() { return .None }
+    let parsed = try { std.url.parse(link)? } catch { std.Malformed { .. } => return .None }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return .None }
+    .Some(parsed)
+}
+
+priv fn credential_spellings(key: str) -> Vec<str> {
+    if key == "" { return [] }
+    let bytes = std.bytes.of_str(key)
+    [std.text.ascii_lower_str(key), std.enc.hex_str(bytes.view_of()),
+        std.text.ascii_lower_str(std.enc.base64_str(bytes.view_of(), .StandardNoPad)),
+        std.text.ascii_lower_str(std.enc.base64_str(bytes.view_of(), .UrlNoPad))]
+}
+
+priv fn has_provider_credential(link: str, keys: [str]) -> bool {
+    let text = link.clone()
+    for _ in 0..8 {
+        let lower = std.text.ascii_lower_str(text)
+        for key in keys { if lower.contains(key) { return true } }
+        if lower.contains("apikey=") || lower.contains("api_key=") || lower.contains("x-api-key=") { return true }
+        if !text.contains("%") && !text.contains("+") { return false }
+        let decoded = ""
+        try { std.url.decode_component(text, mut decoded)? } catch { std.Malformed { .. } => return true }
+        if decoded == text { return false }
+        text = move decoded
+    }
+    true
+}
+
+/// A credential-bearing torrent can go back only to the configured Prowlarr origin.
+priv fn checked_link(link: str, origin: Option<std.url.Url>, keys: [str]) -> str {
+    if link.len() > MAX_LINK { return "" }
+    if link.starts_with("magnet:") {
+        return if has_provider_credential(link, keys) { "" } else { link.clone() }
+    }
+    let .Some(target) = web_target(link) else { return "" }
+    if origin is .Some(base) && target.scheme == base.scheme && target.host == base.host && target.port == base.port { return target.text.clone() }
+    if has_provider_credential(link, keys) || has_provider_credential(target.text, keys) { return "" }
+    target.text.clone()
+}
+
+pub fn submitted_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> str {
+    let keys = credential_spellings(config.api_key.trim())
+    checked_link(link, web_target(config.url.trim()), keys.view_of())
+}
+
+priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing, text: str,
+    items: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.AppConfig) -> http.Response
+    needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let seen = Set<str>.new()
+    let shown = Vec<inkpipe.domain.ProwlarrResult>.new()
+    let links = Vec<str>.new()
+    let origin = web_target(config.prowlarr.url.trim())
+    let keys = credential_spellings(config.prowlarr.api_key.trim())
+    for release in items {
+        if shown.len() == RETAINED_ROWS { break }
+        if !seen.insert(release.guid.clone()) { continue }
+        let magnet = checked_link(release.magnet_url ?? "", origin, keys.view_of())
+        links.push(if magnet.starts_with("magnet:") { magnet } else { checked_link(release.download_url ?? "", origin, keys.view_of()) })
+        let row = redacted(release, config.prowlarr.api_key.trim(), keys.view_of())
+        row.guid = ""
+        row.title = short_text(row.title)
+        row.indexer = short_text(row.indexer)
+        row.magnet_url = .None
+        row.download_url = .None
+        let categories = Vec<str>.new()
+        for name in row.categories.view_of() {
+            if categories.len() == 8 { break }
+            categories.push(short_text(name))
+        }
+        row.categories = move categories
+        row.publish_date = row.publish_date.map({ move stamp => short_text(stamp) })
+        shown.push(move row)
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    if shown.len() == 0 { return page(200, listing, text, .Results { items: move shown, now_ms: now }) }
+    let selected = settings_picker(config.copyparty, downloads.delivery)
+    let profile = profile_name(config.kcc.profile)
+    let result = ResultList { listing, query: text.clone(), shown: move shown, links: move links, picker: move selected, profile, now_ms: now }
+    let token = Snapshots.remember(downloads.snapshots, result) ?? return page(503, listing, text, .Failed { message: "Could not retain these releases. Try again." })
+    result_page(result, token)
+}
+
+priv fn profile_name(profile: str) -> str {
+    match profile {
+        "kobo-libra-colour" => "Kobo Libra Colour",
+        "kobo-clara-colour" => "Kobo Clara Colour",
+        _ => "your selected device",
+    }
+}
+
+priv fn settings_picker(config: inkpipe.domain.CopypartyConfig, limits: inkpipe.delivery.CopypartyLimits)
+    -> inkpipe.web.shell.FolderPicker needs { std.sys.Clock, std.sys.Process } {
+    if config.url.trim() == "" {
+        return inkpipe.web.shell.FolderPicker { folders: .None, problem: .Some(.Unconfigured) }
+    }
+    let listed = try { inkpipe.delivery.list_folder(config, inkpipe.delivery.Folder.root(), false, limits)? } catch {
+        error => return inkpipe.web.shell.FolderPicker { folders: .None, problem: .Some(.ListFailed { message: inkpipe.delivery.delivery_message(error) }) },
+    }
+    if !listed.readable {
+        return inkpipe.web.shell.FolderPicker { folders: .None, problem: .Some(.ListFailed { message: "The upload folder is unreadable" }) }
+    }
+    let folders = Vec<str>.new()
+    for folder in listed.folders.view_of() {
+        if folders.len() == 512 { break }
+        if folder.len() <= MAX_METADATA { folders.push(folder.clone()) }
+    }
+    inkpipe.web.shell.FolderPicker { folders: .Some(move folders) }
+}
+
+pub fn result_page(list: ResultList, token: str, all: bool = false, status: u16 = 200,
+    notice: str = "", dialog_error: str = "", selected: [u64] = [], folder: str = "", typed: str = "") -> http.Response {
+    let available = Vec<bool>.new()
+    for link in list.links.view_of() { available.push(link != "") }
+    let picker = list.picker.clone()
+    picker.selected = folder.clone()
+    picker.typed = typed.clone()
+    let settings = inkpipe.web.shell.DownloadControls { token: token.clone(), available: move available,
+        selected: std.slice.to_vec(selected), all, picker: move picker, profile: list.profile.clone(), notice: notice.clone(),
+        dialog_error: dialog_error.clone(), failed: status >= 400,
+    }
+    secured(inkpipe.web.shell.listing_page(status, list.listing, list.query,
+        .Results { items: list.shown.clone(), now_ms: list.now_ms }, [], .Some(move settings)))
+}
+
+pub fn busy_results() -> http.Response {
+    page(503, .Search, "", .Failed { message: "Too many provider requests are running. Try again shortly." })
+}
+
+pub fn stale_results(where: inkpipe.web.shell.Listing = .Search) -> http.Response {
+    page(400, where, "", .Failed { message: "These results expired. Load the releases again." })
+}
+
+priv fn retained(req: http.Request, downloads: Option<Downloads>, where: inkpipe.web.shell.Listing) -> Option<http.Response>
+    needs { std.sys.Clock } {
+    let .Some(enabled) = downloads else { return .None }
+    let query = std.bytes.to_str(req.query()) ?? return .None
+    let token = std.url.query_param(query, "list") ?? return .None
+    let .Some(result) = Snapshots.read(enabled.snapshots, token) else { return .Some(stale_results(where)) }
+    let same = match (where, result.listing) { (.Search, .Search) | (.Latest, .Latest) => true, _ => false }
+    if !same { return .Some(stale_results(where)) }
+    let all = (std.url.query_param(query, "select") ?? "") == "all"
+    let notice = match std.url.query_param(query, "started") ?? "" {
+        "saved" => "Saved to AllDebrid.",
+        "jobs" => "Download started. Follow progress in Jobs.",
+        _ => "",
+    }
+    .Some(result_page(result, token, all, 200, notice))
+}
+
+pub fn result_address(list: ResultList, token: str, outcome: str) -> str {
+    let location = match list.listing { .Search => "/search?", .Latest => "/latest?" }
+    location.push("list=${token}&started=${outcome}")
+    location
+}

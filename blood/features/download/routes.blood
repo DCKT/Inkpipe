@@ -1,0 +1,280 @@
+namespace inkpipe.download
+
+priv const API_SAVE: u32 = 600
+priv const API_DOWNLOAD: u32 = 601
+priv const PAGE_SAVE: u32 = 602
+priv const PAGE_DOWNLOAD: u32 = 603
+priv const MAX_REQUEST: u64 = 64 * 1024
+priv const BUSY: str = "Too many downloads are waiting. Try again shortly."
+priv const STORAGE: str = "Job storage is unavailable or owned by another server"
+
+@derive(std.Json)
+@std.Json(tag: "_tag")
+priv enum RouteError {
+    NoMagnetUrl { message: str },
+    AllDebridNotConfigured { message: str },
+    MagnetUploadError { message: str },
+    CopypartyNotConfigured { message: str },
+    CopypartyFolderError { message: str },
+    RequestValidationError { message: str },
+    ConfigLoadError { message: str },
+    DownloadBusy { message: str },
+    JobStorageUnavailable { message: str },
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SaveRequest { magnet_url: Option<str> = .None, download_url: Option<str> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReleaseRequest { title: str, magnet_url: Option<str> = .None, download_url: Option<str> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DownloadRequest { items: Vec<ReleaseRequest>, subfolder: str = "", new_folder: Option<bool> = .None }
+
+@derive(std.Json, Copy)
+priv struct Started { started: u64 }
+
+pub linear struct Routes {
+    pub intake: Intake,
+    pub snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<inkpipe.discovery.ResultList>>>>,
+}
+
+pub fn open_routes(move intake: Intake, move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<inkpipe.discovery.ResultList>>>>)
+    -> std.sync.Shared<std.sync.Mutex<Routes>> {
+    std.sync.Shared.new_mutex(Routes { intake: move intake, snapshots: move snapshots })
+}
+
+priv fn share_routes(holder: std.sync.Shared<std.sync.Mutex<Routes>>) -> Routes {
+    holder.with_mutex { routes => Routes { intake: routes.intake.share(), snapshots: routes.snapshots.share() } }
+}
+
+priv fn close_holder(move holder: std.sync.Shared<std.sync.Mutex<Routes>>) {
+    std.sync.Shared.release_mutex_with(move holder) { move routes => close_routes(move routes) }
+}
+
+priv fn close_routes(move routes: Routes) {
+    let Routes { intake, snapshots } = move routes
+    Intake.release(move intake)
+    inkpipe.discovery.Snapshots.close(move snapshots)
+}
+
+/// Share the discovery lane so saves and SQLite registration leave other pages running.
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if method is .Post && (path == "/api/alldebrid/save-magnet" || path == "/download/save" || path == "/api/download" || path == "/download") {
+            return .Some(inkpipe.convert.Lane { name: "discovery", running: 4 })
+        }
+        inkpipe.convert.Unlocked.lane(method, path)
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        if req.path() == b"/api/alldebrid/save-magnet" || req.path() == b"/api/download" { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
+        if req.path() == b"/download/save" || req.path() == b"/download" { return inkpipe.discovery.busy_results() }
+        inkpipe.convert.Unlocked.busy(req)
+    }
+}
+
+pub layer App(provider: Provider, move holder: std.sync.Shared<std.sync.Mutex<Routes>>): http.App
+    needs { http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process } {
+    defer close_holder(move holder)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Post, "/api/alldebrid/save-magnet", API_SAVE)?
+        b.add(.Post, "/api/download", API_DOWNLOAD)?
+        b.add(.Post, "/download/save", PAGE_SAVE)?
+        b.add(.Post, "/download", PAGE_DOWNLOAD)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < API_SAVE || route > PAGE_DOWNLOAD { return http.App.handle(mut req) }
+        if !inkpipe.settings.local_request(req) { return secured(http.Response.status(403)) }
+        if req.body_bytes().len > MAX_REQUEST { return secured(http.Response.status(413)) }
+        let kind = req.header("Content-Type") ?? ""
+        let semi = std.text.find_byte_in(kind, 0, kind.len(), ';')
+        let wanted = if route < PAGE_SAVE { "application/json" } else { "application/x-www-form-urlencoded" }
+        if !kind[0..semi].trim().eq_ignore_ascii_case(wanted) { return secured(http.Response.status(415)) }
+        let body = std.bytes.to_str(req.body_bytes()) ?? return bad("The request is not valid UTF-8")
+        let state = share_routes(holder)
+        defer close_routes(move state)
+        if route < PAGE_SAVE && !bounded_json(req.body_bytes()) { return bad("The request is too large or malformed") }
+        match route {
+            API_SAVE => api_save(provider, body),
+            API_DOWNLOAD => api_download(state.intake, body),
+            _ => browser_submit(state, provider, body, route == PAGE_SAVE),
+        }
+    }
+}
+
+priv fn secured(move response: http.Response) -> http.Response { inkpipe.settings.no_store(move response) }
+
+priv fn answer<T: std.Json>(status: u16, body: T) -> http.Response { secured(http.Response.json(status, body)) }
+
+priv fn bad(reason: str) -> http.Response { answer(400, RouteError.RequestValidationError { message: reason.clone() }) }
+
+priv fn config_fault(error: inkpipe.settings.StorageFailure) -> http.Response {
+    answer(inkpipe.settings.storage_status(error), RouteError.ConfigLoadError { message: "Could not load settings" })
+}
+
+priv fn api_save(provider: Provider, body: str) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let submitted = try { std.json.decode<SaveRequest>(body)? } catch { std.json.Bad { .. } => return bad("Expected a magnet or torrent address") }
+    let link = source(submitted.magnet_url, submitted.download_url)
+    if link == "" { return answer(422, RouteError.NoMagnetUrl { message: message(.NoLink) }) }
+    let config = try { inkpipe.settings.Settings.load()? } catch { error => return config_fault(error) }
+    let target = inkpipe.discovery.submitted_link(link, config.prowlarr)
+    if target == "" { return bad("Expected a valid magnet or torrent address") }
+    try { answer(200, save(provider, config.alldebrid.api_key, target, { _ => () })?) } catch {
+        Failure.NotConfigured => answer(503, RouteError.AllDebridNotConfigured { message: message(.NotConfigured) }),
+        error => answer(502, RouteError.MagnetUploadError { message: message(error) }),
+    }
+}
+
+priv fn secret_values(config: inkpipe.domain.AppConfig) -> Vec<str> {
+    [config.prowlarr.api_key.trim().clone(), config.alldebrid.api_key.trim().clone(), config.copyparty.password.clone(),
+        config.komga.api_key.trim().clone(), config.annas_archive.api_key.trim().clone(), config.telegram.bot_token.trim().clone()]
+}
+
+priv fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: inkpipe.delivery.Destination, items: [Item])
+    -> bool needs { inkpipe.jobs.Jobs } {
+    let titles = Vec<str>.new()
+    for item in items { titles.push(item.title.clone()) }
+    let ids = try { inkpipe.jobs.Jobs.create_many(titles.view_of())? } catch {
+        inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => {
+            intake.release_place()
+            return false
+        },
+    }
+    let registered = Vec<(inkpipe.domain.JobId, str)>.new()
+    for i in 0..items.len { registered.push((ids[i], items[i].link.clone())) }
+    intake.commit(Batch { items: move registered, key: config.alldebrid.api_key.clone(), copyparty: config.copyparty.clone(),
+        destination: destination.clone(), converter: inkpipe.settings.converter_options(config.kcc), secrets: secret_values(config),
+    })
+    true
+}
+
+priv fn title(raw: str, secrets: [str]) -> str {
+    let visible = redact(raw, secrets)
+    visible[0..visible.floor_char_boundary(std.num.min<u64>(visible.len(), 512))].clone()
+}
+
+priv fn api_download(intake: Intake, body: str) -> http.Response needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs } {
+    let submitted = try { std.json.decode<DownloadRequest>(body)? } catch { std.json.Bad { .. } => return bad("Expected a list of releases") }
+    if submitted.items.len() > MAX_BATCH { return bad("Select at most ${MAX_BATCH} releases per download") }
+    let config = try { inkpipe.settings.Settings.load()? } catch { error => return config_fault(error) }
+    let destination = try { inkpipe.delivery.Destination.requested(submitted.subfolder, submitted.new_folder)? } catch {
+        error => return answer(502, RouteError.CopypartyFolderError { message: inkpipe.delivery.delivery_message(error) }),
+    }
+    if destination.create && config.copyparty.url.trim() == "" {
+        return answer(503, RouteError.CopypartyNotConfigured { message: "Copyparty is not configured" })
+    }
+    let secrets = secret_values(config)
+    let items = Vec<Item>.new()
+    for row in submitted.items.view_of() {
+        let link = inkpipe.discovery.submitted_link(source(row.magnet_url, row.download_url), config.prowlarr)
+        if link == "" { return bad("Each release needs a valid magnet or torrent address") }
+        items.push(Item { title: title(row.title, secrets.view_of()), link })
+    }
+    let count = items.len()
+    if count != 0 {
+        if !intake.reserve() { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
+        if !register(intake, config, destination, items.view_of()) {
+            return answer(503, RouteError.JobStorageUnavailable { message: STORAGE })
+        }
+    }
+    answer(200, Started { started: count })
+}
+
+priv struct Form {
+    token: str = "",
+    rows: Vec<u64> = [],
+    save: Option<u64> = .None,
+    folder: str = "",
+    typed: str = "",
+}
+
+priv fn parse_form(body: str) -> Form fails { std.Malformed, std.Overflow } {
+    let submitted = Form {}
+    let at = 0u64
+    while at < body.len() {
+        let part = try { std.url.next_param(body, mut at)? } catch { NotFound => break, error => fail error }
+        match part.key {
+            "list" if submitted.token == "" => submitted.token = part.value.clone(),
+            "select" if submitted.rows.len() < 512 => submitted.rows.push(std.text.parse_u64(part.value)?),
+            "save" if submitted.save.is_none() => submitted.save = .Some(std.text.parse_u64(part.value)?),
+            "folder" if part.value.len() <= 512 => submitted.folder = part.value.clone(),
+            "new-folder" if part.value.len() <= 512 => submitted.typed = part.value.clone(),
+            "list" | "save" | "select" | "folder" | "new-folder" => fail std.Malformed { at },
+            _ => (),
+        }
+    }
+    submitted
+}
+
+priv fn browser_submit(routes: Routes, provider: Provider, body: str, save_only: bool) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process } {
+    let submitted = try { parse_form(body)? } catch { std.Malformed { .. } | std.Overflow { .. } => return inkpipe.discovery.stale_results() }
+    let .Some(list) = inkpipe.discovery.Snapshots.read(routes.snapshots, submitted.token) else { return inkpipe.discovery.stale_results() }
+    let config = try { inkpipe.settings.Settings.load()? } catch { inkpipe.settings.StorageFailure.Busy | inkpipe.settings.StorageFailure.Unavailable => return shown_error(list, submitted, 503, "Could not load settings", save_only) }
+    if save_only {
+        let row = submitted.save ?? return shown_error(list, submitted, 400, "Select a release to save", true)
+        if row >= list.links.len() || list.links[row] == "" { return shown_error(list, submitted, 400, "This release cannot be saved", true) }
+        if config.alldebrid.api_key.trim() == "" { return shown_error(list, submitted, 503, message(.NotConfigured), true) }
+        if !(inkpipe.discovery.Snapshots.admit(routes.snapshots, submitted.token, { => true }, .Some(row + 1)) is .Some(true)) {
+            return shown_error(list, submitted, 409, "This save was already submitted. Check AllDebrid before trying again.", true)
+        }
+        return try {
+            let _ = save(provider, config.alldebrid.api_key, list.links[row], { _ => () })?
+            sent(list, submitted.token, "saved")
+        } catch { error => shown_error(list, submitted, 502, message(error), true) }
+    }
+    let rows = Set<u64>.new()
+    let items = Vec<Item>.new()
+    for row in submitted.rows.view_of() {
+        if row >= list.links.len() || row >= list.shown.len() || list.links[row] == "" {
+            return shown_error(list, submitted, 400, "Select releases from this list", false)
+        }
+        if rows.insert(row) { items.push(Item { title: list.shown[row].title.clone(), link: list.links[row].clone() }) }
+    }
+    if items.len() == 0 { return shown_error(list, submitted, 400, "Select at least one release", false) }
+    if items.len() > MAX_BATCH { return shown_error(list, submitted, 400, "Select at most ${MAX_BATCH} releases per download", false) }
+    if config.alldebrid.api_key.trim() == "" { return shown_error(list, submitted, 503, message(.NotConfigured), false) }
+    if config.copyparty.url.trim() == "" { return shown_error(list, submitted, 503, "Copyparty is not configured", false) }
+    let folders: Option<[str]> = match list.picker.folders { .Some(names) => .Some(names.view_of()), .None => .None }
+    if submitted.folder != "" && inkpipe.web.shell.folder_name(submitted.typed) == "" && !listed_folder(folders, submitted.folder) {
+        return shown_error(list, submitted, 400, "Choose a folder from this list or type a new one", false)
+    }
+    let chosen = inkpipe.web.shell.chosen_folder(folders, submitted.folder, submitted.typed)
+    let destination = try { inkpipe.delivery.Destination.chosen(chosen)? } catch {
+        error => return shown_error(list, submitted, 400, inkpipe.delivery.delivery_message(error), false),
+    }
+    match inkpipe.discovery.Snapshots.admit(routes.snapshots, submitted.token, { => routes.intake.reserve() }, .Some(0)) {
+        .Some(true) => {
+            if register(routes.intake, config, destination, items.view_of()) { return sent(list, submitted.token, "jobs") }
+            inkpipe.discovery.Snapshots.release_action(routes.snapshots, submitted.token, 0)
+            shown_error(list, submitted, 503, STORAGE, false)
+        },
+        .Some(false) => shown_error(list, submitted, 503, BUSY, false),
+        .None => shown_error(list, submitted, 409, "This download was already submitted. Check Jobs for its progress.", false),
+    }
+}
+
+priv fn listed_folder(folders: Option<[str]>, selected: str) -> bool {
+    let .Some(known) = folders else { return false }
+    for name in known { if name == selected { return true } }
+    false
+}
+
+priv fn shown_error(list: inkpipe.discovery.ResultList, submitted: Form, status: u16, reason: str, save_only: bool) -> http.Response {
+    inkpipe.discovery.result_page(list, submitted.token, false, status,
+        if save_only { reason.clone() } else { "" }, if save_only { "" } else { reason.clone() },
+        submitted.rows.view_of(), submitted.folder, submitted.typed)
+}
+
+priv fn sent(list: inkpipe.discovery.ResultList, token: str, outcome: str) -> http.Response {
+    secured(http.Response.status(303).with_header("Location", inkpipe.discovery.result_address(list, token, outcome)))
+}
