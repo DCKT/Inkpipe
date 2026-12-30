@@ -81,7 +81,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
-            defer archive_intake.fail_pending()
+            defer inkpipe.jobs.Jobs.finish_shutdown()
             scope {
                 let stop_archive = std.tasks.scope_token()
                 let archive = fork { inkpipe.annas.work(archive_intake, data, inkpipe.annas.WorkerOptions {}) }

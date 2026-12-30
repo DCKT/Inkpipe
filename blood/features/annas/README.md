@@ -20,8 +20,9 @@ worker that processes one book at a time. A full queue returns HTTP 503.
 Acceptance means every book has a Jobs record committed in one transaction. An
 accepted browser review token is consumed once. A full queue or a failed
 registration leaves it available for retry. On shutdown the worker is cancelled
-and joined, and any waiting jobs are marked interrupted before the job lock is
-released. Search consumes existing discovery lane places. The browser folder
+and joined. One transaction marks active and waiting jobs interrupted before
+the job lock is released. If SQLite stays busy for 250 ms, the next startup
+retries recovery. Search consumes existing discovery lane places. The browser folder
 lookup uses the existing Copyparty lane.
 
 The configured mirror is tried first, then up to two distinct fallback origins.

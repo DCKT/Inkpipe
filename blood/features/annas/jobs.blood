@@ -73,13 +73,6 @@ fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: Optio
     }
 }
 
-/// Call after the request handlers and worker have joined.
-pub fn Intake.fail_pending(intake: Intake) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
-    while intake.try_take() is .Some(batch) {
-        for (id, _) in batch.items.view_of() { mark_failed(id, STOPPED) }
-    }
-}
-
 priv struct JobProblem { message: str }
 
 priv fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate)
@@ -143,6 +136,7 @@ priv fn transfer(data: str, options: WorkerOptions, batch: Batch, item: inkpipe.
 }
 
 priv fn mark_failed(id: inkpipe.domain.JobId, message: str) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    if std.tasks.scope_cancelled() { return }
     try {
         let _ = inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some(message.clone())) })?
     } catch { _ => std.sys.Stdio.eprintln("Could not mark archive job ${id.value} failed") }
@@ -163,7 +157,7 @@ priv fn run(data: str, options: WorkerOptions, batch: Batch)
     let prepared = false
     let fault: Option<str> = .None
     for (id, item) in batch.items.view_of() {
-        if std.tasks.scope_cancelled() { mark_failed(id, STOPPED); continue }
+        if std.tasks.scope_cancelled() { return }
         // Force-clear can cancel this transfer without cancelling the next item or the worker.
         scope {
             try {
