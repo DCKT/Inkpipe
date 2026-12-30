@@ -86,7 +86,7 @@ test "the folder API keeps the legacy shapes, its guards and its own lane" {
         std.sys.Fs.create_dir_mode("${data}/jobs-tmp/job-1", 0o700)?
         provide {
             FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
-            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.disabled_downloads()),
             inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(.None, false),
             inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent,
             inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),

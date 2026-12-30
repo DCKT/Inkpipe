@@ -6,6 +6,7 @@ pub struct Request {
     id: u64,
     input: str,
     options: Options = Options {},
+    pub reply: Option<std.sync.Sink<Result<Book, RunError>>> = .None,
 }
 
 pub struct Completion {
@@ -59,8 +60,8 @@ pub fn Queue.share(queue: Queue) -> Queue {
 pub fn Queue.submit(queue: Queue, move request: Request) -> Result<(), QueueError> {
     match queue.sender.try_send(move request) {
         .Ok(_) => .Ok(()),
-        .Err(.Full { .. }) => .Err(.Full),
-        .Err(.Closed { .. }) => .Err(.Closed),
+        .Err(.Full { item }) => { drop_request(move item); .Err(.Full) },
+        .Err(.Closed { item }) => { drop_request(move item); .Err(.Closed) },
     }
 }
 
@@ -79,7 +80,7 @@ pub fn Queue.close(move queue: Queue) {
 
 pub fn Worker.close(move worker: Worker) {
     let Worker { receiver, stop, .. } = move worker
-    std.sync.Channel.release(move receiver)
+    std.sync.Channel.close_drain(move receiver) { move request => drop_request(move request) }
     std.tasks.CancelSource.close(move stop)
 }
 
@@ -87,10 +88,48 @@ pub fn Worker.close(move worker: Worker) {
 /// borrow gives a single consumer. Errors complete one request and leave the queue usable.
 pub fn Worker.next(mut worker: Worker, progress: (u64, Progress) -> ())
     -> Option<Completion> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } {
-    let request = try { worker.receiver.recv()? }
-        catch { std.sync.ChannelClosed {} => return .None }
-    let result: Result<Book, RunError> = try convert(worker, request.input, request.options, { event => progress(request.id, event) })
-    .Some(Completion { id: request.id, result })
+    loop {
+        let request = try { worker.receiver.recv()? }
+            catch { std.sync.ChannelClosed {} => return .None }
+        let Request { id, input, options, reply } = move request
+        if (move reply) is .Some(sink) {
+            let result: Result<Book, RunError> = try convert(worker, input, options, { _ => () })
+            match sink.try_send(move result) {
+                .Ok(_) => (),
+                .Err(.Full { item }) | .Err(.Closed { item }) => remove_uncollected(move item),
+            }
+            std.sync.Sink.release(move sink)
+        } else {
+            let result: Result<Book, RunError> = try convert(worker, input, options, { event => progress(id, event) })
+            return .Some(Completion { id, result })
+        }
+    }
+}
+
+priv fn drop_request(move request: Request) {
+    let Request { reply, .. } = move request
+    if (move reply) is .Some(sink) { std.sync.Sink.release(move sink) }
+}
+
+priv fn remove_uncollected(move result: Result<Book, RunError>) needs { std.sys.Fs } {
+    if result is .Ok(book) { std.sys.Fs.remove_tree(book.directory) ?? () }
+}
+
+/// Queue one pipeline conversion on the same worker as the manual route. The caller
+/// must keep the staged input until the worker reports completion or has been joined.
+pub fn Queue.convert_book(queue: Queue, input: str, options: Options) -> Result<Book, RunError>
+    needs { std.sys.Fs } {
+    let completed = std.sync.Channel.new<Result<Book, RunError>>(1)
+    defer std.sync.Channel.close_drain(move completed) { move result => remove_uncollected(move result) }
+    let request = Request { id: 0, input: input.clone(), options, reply: .Some(completed.sink()) }
+    match queue.sender.send(move request) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            drop_request(move item)
+            return .Err(.Shutdown)
+        },
+    }
+    try { completed.recv()? } catch { std.sync.ChannelClosed {} => .Err(.Shutdown) }
 }
 
 fn check_input(input: str) needs { std.sys.Fs } fails { RunError } {

@@ -558,7 +558,7 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
         answer_as(data, "slow")
         provide {
             FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
-            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.disabled_downloads()),
             inkpipe.komga.App(patient, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false),
             inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}), inkpipe.convert.NoUnlocked,
             inkpipe.discovery.Concurrent, inkpipe.komga.Concurrent,

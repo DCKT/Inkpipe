@@ -26,6 +26,19 @@ pub struct SelectionAction {
     pub path: str,
 }
 
+/// The server-held result list and the controls for the releases it can download.
+pub struct DownloadControls {
+    pub token: str,
+    pub available: Vec<bool>,
+    pub selected: Vec<u64> = [],
+    pub all: bool = false,
+    pub picker: FolderPicker,
+    pub profile: str,
+    pub dialog_error: str = "",
+    pub notice: str = "",
+    pub failed: bool = false,
+}
+
 /// `query` is the trimmed search text and is ignored by the Latest page.
 pub fn listing_page(
     status: u16,
@@ -33,6 +46,7 @@ pub fn listing_page(
     query: str,
     move state: ListingState,
     actions: [SelectionAction],
+    downloads: Option<DownloadControls> = .None,
 ) -> http.Response {
     let page = match listing {
         .Search => Page.Search,
@@ -74,7 +88,10 @@ pub fn listing_page(
             }
             "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>${empty}</h2><p class=\"vh\" role=\"status\">${empty}</p></div>"
         } else {
-            release_table(items.view_of(), now_ms, actions)
+            match downloads {
+                .Some(batch) => download_table(items.view_of(), now_ms, again, batch),
+                .None => release_table(items.view_of(), now_ms, actions),
+            }
         },
     }
     page_response(status, document(page, heading, "${controls}${body}"))
@@ -144,16 +161,25 @@ priv fn seeder_tone(seeders: i64) -> str {
     else { "t0" }
 }
 
-priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64, selectable: bool) -> str {
+priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64, selectable: bool,
+    download: bool = false, available: bool = true, checked: bool = false) -> str {
     let title = html_escape(item.title)
-    let pick = if selectable {
-        "<td role=\"cell\" class=\"pickcell\"><label><input class=\"pick\" type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${html_escape(item.guid)}\" aria-label=\"Select ${title}\"></label></td>"
+    let choice = if download { "${index}" } else { html_escape(item.guid) }
+    let state = if checked { " checked" } else { "" }
+    let pick = if selectable && available {
+        "<td role=\"cell\" class=\"pickcell\"><label><input class=\"pick\" type=\"checkbox\" id=\"pick-${index}\" name=\"select\" value=\"${choice}\" aria-label=\"Select ${title}\"${state}></label></td>"
+    } else if selectable { "<td role=\"cell\" class=\"pickcell\"></td>" } else { "" }
+    let save = if download {
+        let button = if available {
+            "<button class=\"row-save\" type=\"submit\" formaction=\"/download/save\" name=\"save\" value=\"${index}\" aria-label=\"Save to AllDebrid: ${title}\">Save</button>"
+        } else { "" }
+        "<td role=\"cell\" class=\"act\">${button}</td>"
     } else { "" }
     let detail = ""
     let categories = std.text.join(item.categories, ", ")
     if categories != "" { detail.push("<span class=\"hint\">${html_escape(categories)}</span>") }
     // Only magnet links are offered: web addresses from the indexer proxy can carry the API key.
-    if item.magnet_url is .Some(link) && link.starts_with("magnet:") {
+    if !download && item.magnet_url is .Some(link) && link.starts_with("magnet:") {
         detail.push(" <a href=\"${html_escape(link)}\" aria-label=\"Magnet link for ${title}\">Magnet link</a>")
     }
     let age = match release_age(now_ms, item.publish_date) {
@@ -166,7 +192,7 @@ priv fn release_row(item: inkpipe.domain.ProwlarrResult, index: u64, now_ms: i64
       <td role="cell" class="right num" data-label="Size">${format_size(item.size)}</td>
       <td role="cell" class="right num" data-label="Seeders">${item.seeders}<span class="level tone ${seeder_tone(item.seeders)}" aria-hidden="true"></span></td>
       <td role="cell" data-label="Indexer"><span class="indexer">${html_escape(item.indexer)}</span></td>
-      <td role="cell" class="right num" data-label="Age">${age}</td>
+      <td role="cell" class="right num" data-label="Age">${age}</td>${save}
     </tr>
     """
 }
@@ -230,4 +256,71 @@ pub fn release_age(now_ms: i64, date: Option<str>) -> Option<ReleaseAge> {
         "${years}y ago"
     }
     .Some(ReleaseAge { relative, full: day.clone() })
+}
+
+priv fn download_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, again: str, controls: DownloadControls) -> str {
+    let rows = ""
+    let selected = Set<u64>.new()
+    for i in controls.selected.view_of() { let _ = selected.insert(i) }
+    let count = 0u64
+    for i in 0..items.len {
+        let available = i < controls.available.len() && controls.available[i]
+        if available { count += 1 }
+        let checked = available && (controls.all || selected.contains(i))
+        rows.push(release_row(items[i], i, now_ms, true, true, available, checked))
+    }
+    let separator = if again.contains("?") { "&" } else { "?" }
+    let retained = html_escape("${again}${separator}list=${controls.token}")
+    let notice = if controls.notice == "" { "" } else {
+        let role = if controls.failed { "alert" } else { "status" }
+        "<p class=\"say\" role=\"${role}\">${html_escape(controls.notice)}</p>"
+    }
+    let action = if count == 0 { "" } else {
+        "<a class=\"end\" href=\"${retained}&amp;select=all\">Select all ${count}</a>"
+    }
+    let count_label = if items.len == 1 { "1 result" } else { "${items.len} results" }
+    let tray = if count == 0 { "" } else {
+        """
+        <div class="tray rev"><p class="picked">selected</p><div class="actions">
+          <a class="button plain" href="${retained}">Clear</a>
+          <button class="button batch-open" type="button" popovertarget="send">Download…</button>
+        </div></div>
+        ${download_sheet(controls, retained)}
+        """
+    }
+    """
+    ${notice}
+    <form class="picks" method="post" action="/download">
+      <input type="hidden" name="list" value="${html_escape(controls.token)}">
+      <div class="bar"><p><strong>${count_label}</strong>, newest first</p>${action}</div>
+      <table class="releases" role="table">
+        <caption class="vh">${count_label}, newest first</caption>
+        <thead role="rowgroup"><tr role="row">
+          <th scope="col" role="columnheader"><span class="vh">Select</span></th><th scope="col" role="columnheader">Title</th>
+          <th scope="col" role="columnheader" class="right">Size</th><th scope="col" role="columnheader" class="right">Seeders</th>
+          <th scope="col" role="columnheader">Indexer</th><th scope="col" role="columnheader" class="right" aria-sort="ascending">Age</th>
+          <th scope="col" role="columnheader"><span class="vh">Save to AllDebrid</span></th>
+        </tr></thead>
+        <tbody role="rowgroup">${rows}</tbody>
+      </table>
+      ${tray}
+    </form>
+    """
+}
+
+priv fn download_sheet(controls: DownloadControls, retained: str) -> str {
+    let open = controls.dialog_error != ""
+    let popover = if open { "" } else { " popover" }
+    let error = if open { "<p role=\"alert\" class=\"say\">${html_escape(controls.dialog_error)}</p>" } else { "" }
+    let close = if open { "<a class=\"button line\" href=\"${retained}\">Cancel</a>" }
+        else { "<button class=\"button line batch-open\" type=\"button\" popovertarget=\"send\" popovertargetaction=\"hide\">Cancel</button>" }
+    """
+    <div class="sheet" id="send"${popover} role="dialog" aria-labelledby="send-t">
+      <h2 id="send-t">Download the selection</h2>
+      <p class="hint">Each book is downloaded, converted for ${html_escape(controls.profile)} and filed on Copyparty.</p>
+      ${error}
+      <div class="fields">${folder_picker("send", controls.picker)}</div>
+      <div class="actions"><button class="button" type="submit" formaction="/download">Start download</button>${close}</div>
+    </div>
+    """
 }

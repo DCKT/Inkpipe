@@ -52,10 +52,18 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     let lock = inkpipe.jobs.open_lock(data)?
     defer inkpipe.jobs.close_lock(lock)
     let live = inkpipe.jobs.live_assets(root.clone())
+    let provider = inkpipe.download.Provider {}
+    let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+    defer inkpipe.discovery.Snapshots.close(move snapshots)
+    let intake = inkpipe.download.Intake.new()
+    defer inkpipe.download.Intake.release(move intake)
+    let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+    let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
-        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
+        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
+        inkpipe.download.App(provider, move downloads),
         inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
         inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
@@ -63,6 +71,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         // each claims its own and passes the rest down.
         inkpipe.convert.NoUnlocked,
         inkpipe.discovery.Concurrent,
+        inkpipe.download.Concurrent,
         inkpipe.delivery.Concurrent,
         inkpipe.komga.Concurrent,
     } {
@@ -76,7 +85,37 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
-            inkpipe.convert.serve(listener, config)?
+            let holder = std.sync.Shared.new_mutex(intake.share())
+            defer close_intake(move holder)
+            serve_downloads(listener, config, holder, provider)?
         }
+    }
+}
+
+priv fn close_intake(move holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>) {
+    std.sync.Shared.release_mutex_with(move holder) { move intake => inkpipe.download.Intake.release(move intake) }
+}
+
+/// The provider worker joins before its routes, converter queue and job lock are released.
+priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>,
+    provider: inkpipe.download.Provider)
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings,
+        inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
+        std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let intake = holder.with_mutex { state => state.share() }
+    defer inkpipe.download.Intake.release(move intake)
+    defer intake.cleanup(provider)
+    scope {
+        let cancel = std.tasks.scope_token()
+        let worker = fork {
+            let handle = holder.with_mutex { state => state.share() }
+            defer inkpipe.download.Intake.release(move handle)
+            inkpipe.download.work(handle, config.data_dir, provider)
+        }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        defer intake.stop()
+        inkpipe.convert.serve_with_queue(listener, config, { move queue => intake.set_queue(move queue) })?
     }
 }

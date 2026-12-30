@@ -228,6 +228,14 @@ fn accept_until(hub: Hub, listener: std.os.Fd, pending: std.sync.Channel<std.os.
 pub fn serve(listener: std.os.Fd, config: Config)
     needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict } {
+    serve_with_queue(listener, config, { move queue => inkpipe.kcc.Queue.close(move queue) })?
+}
+
+/// A long-running producer can share the server's serial queue. The callback takes
+/// one queue reference and is called only when this server owns a configured converter.
+pub fn serve_with_queue(listener: std.os.Fd, config: Config, ready: |move inkpipe.kcc.Queue| -> ())
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
     let limits = config.limits
     let router = http.compile_app()?
     let root = "${config.data_dir}/convert"
@@ -252,6 +260,7 @@ pub fn serve(listener: std.os.Fd, config: Config)
     } catch {
         _ => fail std.sys.io(.Invalid, "Invalid conversion limits or storage"),
     }
+    if owned && converter != "" { ready(queue.share()) }
     let hub = Hub {
         limits,
         registry: std.sync.Mutex.new(Registry {}),

@@ -1,0 +1,435 @@
+namespace inkpipe.server
+
+test "download ingress rejects foreign origins before opening provider connections" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let routes = inkpipe.download.open_routes(intake.share(), inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>())
+        let debrid = inkpipe.download.Provider {}
+        provide { inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.download.App(debrid, move routes), FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                for path in ["/api/download", "/api/alldebrid/save-magnet"] {
+                    let req = "POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://evil.invalid\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                    assert raw_reply(port, req).starts_with("HTTP/1.1 403 ")
+                }
+            }
+        }
+    }
+}
+
+test "a download accepts a batch then delivers an existing EPUB and deletes the remote magnet" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-pipeline")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let routes = inkpipe.download.open_routes(intake.share(), inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>())
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}" }
+        provide { inkpipe.download.App(debrid, move routes), FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+                let holder = std.sync.Shared.new_mutex(intake.share())
+                defer close_intake(move holder)
+                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let saved = send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(
+                    "{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"},\"copyparty\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"uploadPath\":\"/books\"}}"
+                ).view_of())?
+                assert saved.starts_with("HTTP/1.1 200 ")
+                let accepted = send_form(port, "/api/download", "application/json", std.bytes.of_str(
+                    "{\"items\":[{\"title\":\"Fixture Volume\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]}"
+                ).view_of())?
+                assert accepted.starts_with("HTTP/1.1 200 ") && accepted.ends_with("{\"started\":1}")
+                let fake = fork { copyparty(provider, [
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"ready\":true}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"n\":\"fixture.epub\",\"s\":7,\"l\":\"https://fixture.invalid/resource\"}]}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"http://127.0.0.1:${provider_port}/book\"}}"),
+                    upstream_reply("fixture"),
+                    upstream_reply("{\"fileurl\":\"http://127.0.0.1:${provider_port}/books/fixture.epub\",\"filesz\":7}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{}}"),
+                ]) }
+                let lines = std.tasks.Task.join_ok(move fake)
+                assert lines[0].starts_with("GET /v4/magnet/upload?")
+                assert lines[1].starts_with("POST /v4/magnet/files?")
+                assert lines[2].starts_with("POST /v4/link/unlock?")
+                assert lines[3] == "GET /book HTTP/1.1"
+                assert lines[4] == "PUT /books/fixture.epub?j HTTP/1.1"
+                assert lines[5].starts_with("GET /v4/magnet/delete?")
+                let _ = wait_job_reply(port, "\"title\":\"Fixture Volume\",\"stage\":\"DONE\"")?
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                let reset = posted(port, "/api/settings/import", "application/json", b"{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"},\"copyparty\":{\"url\":\"\"}}")
+                assert reset.starts_with("HTTP/1.1 200 ")
+                let no_delivery = fork { copyparty(provider, [
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":43,\"ready\":true}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"n\":\"fixture.epub\",\"s\":7,\"l\":\"https://fixture.invalid/resource\"}]}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"http://127.0.0.1:${provider_port}/book\"}}"),
+                    upstream_reply("fixture"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{}}"),
+                ]) }
+                assert posted(port, "/api/download", "application/json", b"{\"items\":[{\"title\":\"No delivery\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]}").ends_with("{\"started\":1}")
+                let skipped = std.tasks.Task.join_ok(move no_delivery)
+                assert skipped[3] == "GET /book HTTP/1.1" && skipped[4].starts_with("GET /v4/magnet/delete?")
+                let _ = wait_job_reply(port, "\"title\":\"No delivery\",\"stage\":\"DONE\"")?
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+            }
+        }
+    }
+}
+
+test "download forms keep torrent credentials server-side and saving queues no job" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-save")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        let routes = inkpipe.download.open_routes(intake.share(), snapshots.share())
+        let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}" }
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
+            inkpipe.download.App(debrid, move routes), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked,
+            inkpipe.discovery.Concurrent, inkpipe.download.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+                let holder = std.sync.Shared.new_mutex(intake.share())
+                defer close_intake(move holder)
+                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let imported = send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(
+                    "{\"alldebrid\":{\"apiKey\":\"secret-debrid\"},\"prowlarr\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"apiKey\":\"secret-indexer\"}}"
+                ).view_of())?
+                assert imported.starts_with("HTTP/1.1 200 ")
+                let releases = "[{\"title\":\"Fixture secret-indexer\",\"guid\":\"private-guid\",\"downloadUrl\":\"http://127.0.0.1:${provider_port}/fixture?apikey=secret-indexer\"}]"
+                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                let fake = fork { copyparty(provider, [upstream_reply(releases), upstream_reply("d4:infode"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":42,\"ready\":false}]}}"),
+                    upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":43,\"ready\":true}]}}"),
+                ]) }
+                let page = page_of(port, "/search?q=fiction")
+                assert page.contains("formaction=\"/download/save\"") && page.contains("aria-label=\"Save to AllDebrid: Fixture …\"")
+                assert page.contains("Download the selection")
+                assert !page.contains("secret-indexer") && !page.contains("secret-debrid") && !page.contains("private-guid")
+                let at = (page.find("name=\"list\" value=\"") ?? 0) + 19
+                assert at > 19 && at + 36 <= page.len()
+                let token = page[at..at + 36].clone()
+                let form = "application/x-www-form-urlencoded"
+                let wrong = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=1").view_of())
+                assert wrong.starts_with("HTTP/1.1 400 ") && wrong.contains("This release cannot be saved")
+                let stale = posted(port, "/download/save", form, b"list=nope&save=0")
+                assert stale.starts_with("HTTP/1.1 400 ") && stale.contains("These results expired")
+                let saved = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=0&downloadUrl=file%3A%2F%2Fforged").view_of())
+                assert saved.starts_with("HTTP/1.1 303 ") && saved.contains("started=saved")
+                let replay = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=0").view_of())
+                assert replay.starts_with("HTTP/1.1 409 ") && replay.contains("already submitted")
+                let done = page_of(port, "/search?list=${token}&started=saved")
+                assert done.contains("Saved to AllDebrid") && !done.contains("secret-indexer")
+                let missing = posted(port, "/api/alldebrid/save-magnet", "application/json", b"{}")
+                assert missing.starts_with("HTTP/1.1 422 ") && missing.contains("\"_tag\":\"NoMagnetUrl\"")
+                let api = posted(port, "/api/alldebrid/save-magnet", "application/json", std.bytes.of_str(
+                    "{\"magnetUrl\":\"${magnet}\",\"downloadUrl\":\"http://127.0.0.1:${provider_port}/ignored\"}"
+                ).view_of())
+                assert api.starts_with("HTTP/1.1 200 ") && api.ends_with("{\"id\":43,\"ready\":true}")
+                let lines = std.tasks.Task.join_ok(move fake)
+                assert lines[0].starts_with("GET /api/v1/search?")
+                assert lines[1] == "GET /fixture?apikey=secret-indexer HTTP/1.1"
+                assert lines[2].starts_with("POST /v4/magnet/upload/file?")
+                assert lines[3].starts_with("GET /v4/magnet/upload?")
+                assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
+                assert !std.sys.Fs.exists("${data}/jobs-tmp")?
+            }
+        }
+    }
+}
+
+priv fn response_status(status: str, body: str) -> str {
+    "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+test "download batch rejects another jobs owner and replay while siblings share a new literal folder" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-siblings")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        let routes = inkpipe.download.open_routes(intake.share(), snapshots.share())
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}", timeout_ms: 1000 }
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.download.App(debrid, move routes), ShellBrowser,
+            Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let holder = std.sync.Shared.new_mutex(intake.share())
+                defer close_intake(move holder)
+                let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let config_json = "{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"},\"copyparty\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"uploadPath\":\"/books\"}}"
+                assert (send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(config_json).view_of())?).starts_with("HTTP/1.1 200 ")
+                let ready = upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"ready\":true}]}}")
+                let files = upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"n\":\"fixture.epub\",\"l\":\"https://fixture.invalid/resource\"}]}]}}")
+                let unlock = upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"http://127.0.0.1:${provider_port}/book\"}}")
+                let delete = upstream_reply("{\"status\":\"success\",\"data\":{}}")
+                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                let list = inkpipe.discovery.ResultList { listing: .Search, query: "fixture",
+                    shown: [download_release("One"), download_release("Two")],
+                    links: [magnet.clone(), magnet.clone()], picker: inkpipe.web.shell.FolderPicker { folders: .None },
+                    profile: "Kobo Libra Colour", now_ms: 0,
+                }
+                let token = inkpipe.discovery.Snapshots.remember(snapshots, list) ?? ""
+                assert token != ""
+                let form = std.bytes.of_str("list=${token}&select=0&select=1&new-folder=%252F")
+                let kind = "application/x-www-form-urlencoded"
+                {
+                    let foreign = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
+                    defer std.sys.Fs.close_quiet(move foreign)
+                    std.sys.Fs.lock(foreign, .ExclusiveNonBlocking)?
+                    let denied = posted(port, "/download", kind, form.view_of())
+                    assert denied.starts_with("HTTP/1.1 503 ") && denied.contains("owned by another server")
+                    assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
+                }
+                let fake = fork { copyparty(provider, [response_status("201 Created", ""), response_status("403 Forbidden", ""),
+                    ready.clone(), files.clone(), unlock.clone(), upstream_reply("fixture"),
+                    upstream_reply("{\"fileurl\":\"http://127.0.0.1:${provider_port}/books/%252F/fixture.epub\",\"filesz\":7}"), delete.clone(),
+                    ready.clone(), files.clone(), unlock.clone(), upstream_reply("fixture"),
+                    response_status("502 Bad Gateway", "not stored or already stored"), delete.clone(),
+                ]) }
+                let accepted = posted(port, "/download", kind, form.view_of())
+                assert accepted.starts_with("HTTP/1.1 303 ") && accepted.contains("started=jobs")
+                let replay = posted(port, "/download", kind, form.view_of())
+                assert replay.starts_with("HTTP/1.1 409 ") && replay.contains("already submitted")
+                let lines = std.tasks.Task.join_ok(move fake)
+                assert lines[0] == "POST /books/ HTTP/1.1" && lines[1] == "GET /books/?scan HTTP/1.1"
+                assert lines[6] == "PUT /books/%252F/fixture.epub?j HTTP/1.1"
+                assert lines[12] == lines[6]
+                assert lines[7].starts_with("GET /v4/magnet/delete?") && lines[13].starts_with("GET /v4/magnet/delete?")
+                let result = wait_job_reply(port, "\"title\":\"Two\",\"stage\":\"FAILED\"")?
+                assert result.contains("\"title\":\"One\",\"stage\":\"DONE\"")
+                assert result.contains("Look for the file on Copyparty before trying again")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+            }
+        }
+    }
+}
+
+priv fn download_release(title: str) -> inkpipe.domain.ProwlarrResult {
+    inkpipe.domain.ProwlarrResult { title: title.clone(), guid: title.clone(), magnet_url: .None, download_url: .None,
+        size: 0, seeders: 0, indexer: "", categories: [], publish_date: .None }
+}
+
+priv fn wait_job_reply(port: u16, expected: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let jobs = fetch(port, "/api/jobs")?
+        if jobs.contains(expected) { return jobs }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail std.sys.io(.TimedOut, fetch(port, "/api/jobs")?)
+}
+
+priv fn posted(port: u16, path: str, kind: str, body: [u8]) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try { send_form(port, path, kind, body)? } catch { _ => { assert false; "" } }
+}
+
+priv struct DownloadFixture {
+    body: Vec<u8> = [],
+    claimed: Option<u64> = .None,
+    upload: bool = false,
+}
+
+priv struct SeenDownload {
+    line: str,
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+priv fn json_fixture(body: str) -> DownloadFixture { DownloadFixture { body: std.bytes.of_str(body) } }
+
+priv fn full_exchange(listener: std.os.Fd, steps: [DownloadFixture]) -> Vec<SeenDownload>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.test.Asserts } {
+    let records = Vec<SeenDownload>.new()
+    for step in steps {
+        try { records.push(record_download(listener, step)?) } catch { _ => assert false }
+    }
+    records
+}
+
+priv fn record_download(listener: std.os.Fd, step: DownloadFixture) -> SeenDownload
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let until = std.sys.Clock.now() + 8_000_000_000
+    let buf = std.bytes.Bytes.new()
+    let end = 0u64
+    loop {
+        end = std.bytes.find(buf.view_of(), 0, buf.len(), b"\r\n\r\n")
+        if end < buf.len() { break }
+        if fixture_read(mut socket, mut buf, until)? == 0 || buf.len() > 131_072 { fail std.sys.io(.Invalid, "fixture request header") }
+    }
+    let head = std.bytes.to_str(buf.view_of()[0..end])?
+    let line = head[0..std.text.find_byte_in(head, 0, head.len(), 13)].clone()
+    let length = 0u64
+    for header in std.text.split_views(head, "\r\n") {
+        if header.starts_with("Content-Length: ") { length = std.text.parse_u64(header[16..header.len()].clone())? }
+    }
+    if length > 2_000_000 { fail std.sys.io(.Invalid, "fixture request body too large") }
+    let at = std.sys.Clock.now()
+    let start = end + 4
+    while buf.len() < start + length {
+        if fixture_read(mut socket, mut buf, until)? == 0 { fail std.sys.io(.Invalid, "fixture request body incomplete") }
+    }
+    let bytes = std.slice.to_vec(buf.view_of()[start..start + length])
+    let payload = if step.upload {
+        let stop = line.find("?j") ?? fail std.sys.io(.Invalid, "fixture upload URL")
+        if !line.starts_with("PUT /") { fail std.sys.io(.Invalid, "fixture expected PUT") }
+        let path = line[4..stop]
+        std.bytes.of_str("{\"fileurl\":\"${path}\",\"filesz\":${length}}")
+    } else { step.body.clone() }
+    let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${step.claimed ?? payload.len()}\r\nConnection: close\r\n\r\n"
+    fixture_write(mut socket, std.bytes.of_str(reply).view_of(), until)?
+    fixture_write(mut socket, payload.view_of(), until)?
+    SeenDownload { line, at, bytes: move bytes }
+}
+
+test "download waits three seconds for readiness and sends both Rust outputs once" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let archive = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
+        assert archive.len() > 4 && std.bytes.eq(archive.view_of()[0..4], b"PK\x03\x04")
+        let .Some(binary) = std.sys.Env.var("INKPIPE_KCC_TEST_BINARY") else { return }
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-download-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let routes = inkpipe.download.open_routes(intake.share(), inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>())
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}", timeout_ms: 3000 }
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.download.App(debrid, move routes), ShellBrowser,
+            Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let holder = std.sync.Shared.new_mutex(intake.share())
+                defer close_intake(move holder)
+                let config = inkpipe.convert.Config { data_dir: data.clone(), converter: binary.clone() }
+                let server = fork { try { serve_downloads(listener, config, holder, debrid)? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let config_json = "{\"alldebrid\":{\"apiKey\":\"fixture-debrid\"},\"copyparty\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"uploadPath\":\"/books\"},\"kcc\":{\"profile\":\"kobo-libra-colour\",\"format\":\"CBZ\"}}"
+                assert posted(port, "/api/settings/import", "application/json", std.bytes.of_str(config_json).view_of()).starts_with("HTTP/1.1 200 ")
+                let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                let ready = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"ready\":true}]}}")
+                let pending = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"ready\":false}]}}")
+                let waiting = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"statusCode\":2}]}}")
+                let finished = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"statusCode\":4}]}}")
+                let error_status = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":42,\"statusCode\":5}]}}")
+                let files = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"e\":[{\"n\":\"A.cbz\",\"l\":\"https://fixture.invalid/a\"},{\"n\":\"B.cbz\",\"l\":\"https://fixture.invalid/b\"}]}]}]}}")
+                let empty = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[]}]}}")
+                let one = json_fixture("{\"status\":\"success\",\"data\":{\"magnets\":[{\"files\":[{\"n\":\"A.cbz\",\"l\":\"https://fixture.invalid/a\"}]}]}}")
+                let unlock_a = json_fixture("{\"status\":\"success\",\"data\":{\"filename\":\"A.cbz\",\"filesize\":${archive.len()},\"link\":\"http://127.0.0.1:${provider_port}/archive-a\"}}")
+                let unlock_b = json_fixture("{\"status\":\"success\",\"data\":{\"filename\":\"B.cbz\",\"filesize\":${archive.len()},\"link\":\"http://127.0.0.1:${provider_port}/archive-b\"}}")
+                let unlock_invalid = json_fixture("{\"status\":\"success\",\"data\":{\"filename\":\"A.cbz\",\"filesize\":7,\"link\":\"http://127.0.0.1:${provider_port}/bad-archive\"}}")
+                let delete = json_fixture("{\"status\":\"success\",\"data\":{}}")
+                let fake = fork { full_exchange(provider, [pending.clone(), waiting.clone(), finished.clone(), files.clone(),
+                    unlock_a.clone(), DownloadFixture { body: archive.clone() }, unlock_b.clone(), DownloadFixture { body: archive.clone() },
+                    DownloadFixture { upload: true }, DownloadFixture { upload: true }, delete.clone(),
+                    pending.clone(), error_status.clone(), delete.clone(),
+                    ready.clone(), empty.clone(), delete.clone(),
+                    ready.clone(), one.clone(), unlock_a.clone(), DownloadFixture { body: std.bytes.of_str("partial"), claimed: .Some(archive.len()) }, delete.clone(),
+                    ready.clone(), one.clone(), unlock_invalid.clone(), json_fixture("not zip"), delete.clone(),
+                ]) }
+                let names = ["Two archives", "Status error", "Empty files", "Partial file", "Broken archive"]
+                let items = Vec<str>.new()
+                for name in names { items.push("{\"title\":\"${name}\",\"magnetUrl\":\"${magnet}\"}") }
+                let batch = "{\"items\":[${std.text.join(items, ",")}]}"
+                assert posted(port, "/api/download", "application/json", std.bytes.of_str(batch).view_of()).ends_with("{\"started\":5}")
+                let during = try { wait_job_reply(port, "\"title\":\"Two archives\",\"stage\":\"DEBRID_PROCESSING\"")? } catch { _ => { assert false; "" } }
+                assert during.contains("\"stage\":\"DEBRID_PROCESSING\",\"progress\":50")
+                let seen = std.tasks.Task.join_ok(move fake)
+                assert seen[2].line.starts_with("POST /v4.1/magnet/status?")
+                assert seen[2].at - seen[1].at >= 3_000_000_000
+                assert seen[8].line == "PUT /books/A.kobo.cbz?j HTTP/1.1" && seen[9].line == "PUT /books/B.kobo.cbz?j HTTP/1.1"
+                for i in [8u64, 9u64] {
+                    assert seen[i].bytes.len() > 4
+                    assert std.bytes.eq(seen[i].bytes.view_of()[0..4], b"PK\x03\x04")
+                }
+                for i in [10u64, 13u64, 16u64, 21u64, 26u64] { assert seen[i].line.starts_with("GET /v4/magnet/delete?") }
+                let result = wait_job_reply(port, "\"title\":\"Broken archive\",\"stage\":\"FAILED\"")?
+                assert result.contains("\"title\":\"Two archives\",\"stage\":\"DONE\",\"progress\":100")
+                assert result.contains("AllDebrid magnet failed (status 5)") && result.contains("No files returned from AllDebrid")
+                assert result.contains("Could not download an AllDebrid file") && result.contains("Rust converter could not convert an archive")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+                assert std.sys.Fs.list("${data}/convert/output")?.len() == 0
+            }
+        }
+    }
+}
+
+priv fn fixture_read(mut socket: http.Socket, mut buf: std.bytes.Bytes, until: u64) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    try { socket.read(mut buf, 4096, until)? } catch { _ => fail std.sys.io(.Invalid, "Could not read the loopback fixture request") }
+}
+
+priv fn fixture_write(mut socket: http.Socket, bytes: [u8], until: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    try { socket.write_all(bytes, until)? } catch { _ => fail std.sys.io(.Invalid, "Could not write the loopback fixture reply") }
+}

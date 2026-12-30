@@ -73,7 +73,7 @@ test "both searches send the legacy request and the API answers as the legacy se
         let port = std.sys.Net.local_port(listener)?
         // A base path and a trailing slash, as behind a reverse proxy.
         let url = "HTTP://127.0.0.1:${port}/prowlarr/"
-        provide { SavedProwlarr(url.clone(), KEY.clone()), Beneath, App(ProviderLimits {}) } {
+        provide { std.sys.Random.Live, SavedProwlarr(url.clone(), KEY.clone()), Beneath, App(ProviderLimits {}, disabled_downloads()) } {
             scope {
                 let server = fork {
                     let heads = Vec<str>.new()
@@ -157,7 +157,7 @@ priv fn page_body(response: http.Response) -> str {
 
 test "routes report missing configuration and provider errors in API and page form" {
     provide { std.sys.SystemProcess, std.sys.Clock.Live, Beneath } {
-        provide { SavedProwlarr("", KEY.clone()), App(ProviderLimits {}) } {
+        provide { std.sys.Random.Live, SavedProwlarr("", KEY.clone()), App(ProviderLimits {}, disabled_downloads()) } {
             let api = http.call(.Get, "/api/search?q=synthetic")
             assert api.status == 503
             assert text_body(api) == "{\"_tag\":\"ProwlarrNotConfigured\",\"message\":\"Prowlarr is not configured\"}"
@@ -173,7 +173,7 @@ test "routes report missing configuration and provider errors in API and page fo
                 assert http.call(.Get, spelling).status == 404
             }
         }
-        provide { SavedProwlarr("http://127.0.0.1:1", KEY.clone()), App(ProviderLimits {}) } {
+        provide { std.sys.Random.Live, SavedProwlarr("http://127.0.0.1:1", KEY.clone()), App(ProviderLimits {}, disabled_downloads()) } {
             let api = http.call(.Get, "/api/latest")
             assert api.status == 502
             assert text_body(api) == "{\"_tag\":\"ProwlarrHttpError\",\"message\":\"Prowlarr latest failed: could not connect\"}"

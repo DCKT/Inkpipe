@@ -372,3 +372,19 @@ pub fn http_upload(upload: HttpUpload, options: UploadOptions, progress: (u64) -
     cmd.args.push("${options.stall_ms / 1000}")
     run(move cmd, config.view_of(), options.timeout_ms, options.max_body, .Capture, progress)?
 }
+
+/// Send a bounded binary POST. Curl consumes the remaining stdin as the body when the
+/// last configuration directive is `data-binary = "@-"`. Neither data nor headers go to disk.
+pub fn http_post_binary(url: str, headers: [HttpHeader], content_type: str, data: [u8], options: HttpOptions)
+    -> HttpReply needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    if options.timeout_ms < 1 || options.timeout_ms > MAX_TIMEOUT_MS || options.max_body > MAX_REPLY ||
+        data.len > 1_048_576 {
+        fail HttpError.InvalidRequest
+    }
+    let config = curl_config(url, headers, .Some(content_type.clone()))?
+    text(mut config, "data-binary", "@-")
+    config.push_bytes(data)
+    let cmd = curl_command(options.timeout_ms, options.max_body, options.ca_file)
+    cmd.args.push("--silent")
+    run(move cmd, config.view_of(), options.timeout_ms, options.max_body, .Null, { _ => () })?
+}

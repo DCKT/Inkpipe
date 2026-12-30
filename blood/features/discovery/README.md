@@ -54,16 +54,11 @@ replace a newer one. Without a script the only loading indication is the
 browser's own. Rows are deduplicated by `guid`. Only `magnet:` links are offered,
 because web addresses from the indexer proxy can carry the key.
 
-Selection is built but not visible: `listing_page` draws checkboxes, a "select
-all" box and submit buttons once it is given a `SelectionAction`, and `selected`
-reads the submitted form. No action is registered yet, so there is nothing to
-tick. D5 adds download, and D7 Komga badges.
-
-Open for D5: the form posts only GUIDs, or `all`, and does not say which list the
-user saw. A fresh search can have other releases, so `all` could name ones never
-shown. The download address cannot go into the page to solve this, because
-`downloadUrl` carries the Prowlarr key. D5 has to identify the list on the server
-or submit the shown GUIDs.
+D5 enables the native result controls on Search and Latest. The browser posts
+an opaque list token plus row numbers. The server resolves those numbers
+against the exact retained results and uses its own magnet or torrent URL.
+See the [download flow](../download/README.md) for batch, save and folder
+behavior. D7 adds Komga badges and cross-page selection work.
 
 ## Differences from the legacy app
 

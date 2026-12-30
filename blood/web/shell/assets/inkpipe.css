@@ -555,3 +555,19 @@ summary { cursor: pointer; }
   .list .main + td { grid-area: 2 / 2; } .list .main + td + td { grid-area: 2 / 3; } .list .main + td + td + td { grid-area: 2 / 4; }
   .list td[data-l]::before { content: attr(data-l) " "; }
 }
+
+/* Search and Latest delivery controls. */
+.row-save { min-inline-size: 2.75rem; min-height: 2.75rem; border: 0; padding: 0 .4rem; color: inherit; background: transparent; text-decoration: underline; font: 800 .9375rem var(--text); cursor: pointer; }
+.row-save:hover { background: var(--field); }
+.button.plain { background: transparent; color: var(--paper); border-color: transparent; text-decoration: underline; }
+.button.plain:hover { background: var(--paper); color: var(--ink); }
+.sheet { width: min(34rem, 100% - 2rem); max-height: 85dvh; margin: auto; padding: 1.5rem; border: 6px solid var(--ink); color: var(--ink); background: var(--paper); overflow: auto; }
+.sheet::backdrop { background: radial-gradient(circle, #000 1.7px, transparent 2.2px) 0 0 / 5px 5px, rgb(0 0 0 / .45); }
+.sheet .fields { margin-block: 1.25rem; }
+.sheet:not([popover]) { margin-block: 1rem; }
+.sheet .button { border-color: var(--ink); }
+.sheet .button.line { color: var(--ink); }
+.sheet .button.line:hover { color: var(--paper); background: var(--ink); }
+.sheet .button:focus-visible { outline-color: var(--ink); }
+.batch-open { display: none; }
+@supports selector(:popover-open) { .batch-open { display: inline-flex; } }
