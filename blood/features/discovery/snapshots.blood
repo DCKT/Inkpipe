@@ -3,32 +3,28 @@ namespace inkpipe.discovery
 priv const REMEMBERED: u64 = 8
 priv const LIFETIME_NS: u64 = 600_000_000_000
 
-priv struct Snapshot<T> { token: str, until: u64, value: T }
+pub struct Snapshot<T> { priv token: str, priv until: u64, priv value: T }
 
 /// The latest result sets shown to browser clients. A caller bounds the size of each set.
-pub linear struct Snapshots<T> {
-    priv recent: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>,
+pub fn Snapshots.new<T: std.Portable>() -> std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>> {
+    std.sync.Shared.new_mutex(Vec<Snapshot<T>>.new())
 }
 
-pub fn Snapshots.new<T: std.Portable>() -> Snapshots<T> {
-    Snapshots { recent: std.sync.Shared.new_mutex(Vec<Snapshot<T>>.new()) }
-}
-
-pub fn Snapshots.remember<T: std.Clone + std.Portable>(snapshots: Snapshots<T>, value: T) -> Option<str>
+pub fn Snapshots.remember<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, value: T) -> Option<str>
     needs { std.sys.Random, std.sys.Clock } {
     let token = try { std.text.show(std.Uuid.v7()?) } catch { _ => return .None }
     let until = std.sys.Clock.now() + LIFETIME_NS
-    snapshots.recent.with_mutex { mut recent =>
+    snapshots.with_mutex { mut recent =>
         if recent.len() >= REMEMBERED { try { let _ = recent.remove(0)? } catch { NotFound => () } }
         recent.push(Snapshot { token: token.clone(), until, value: value.clone() })
     }
     .Some(token)
 }
 
-pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: Snapshots<T>, token: str) -> Option<T> needs { std.sys.Clock } {
+pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str) -> Option<T> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let result = std.sync.Mutex.new(Option<T>.None)
-    snapshots.recent.with_mutex { recent => copy_snapshot(recent.view_of(), token, now, result) }
+    snapshots.with_mutex { recent => copy_snapshot(recent.view_of(), token, now, result) }
     std.sync.Mutex.into_inner(move result)
 }
 
@@ -42,28 +38,27 @@ priv fn copy_snapshot<T: std.Clone + std.Portable>(items: [Snapshot<T>], token: 
 }
 
 /// Keep a separate handle for a route layer or a worker. Release each handle once.
-pub fn Snapshots.share<T: std.Portable>(snapshots: Snapshots<T>) -> Snapshots<T> {
-    Snapshots { recent: snapshots.recent.share() }
+pub fn Snapshots.share<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>) -> std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>> {
+    snapshots.share()
 }
 
 /// Release the retained values when the last handle closes.
-pub fn Snapshots.close<T: std.Portable>(move snapshots: Snapshots<T>) {
-    let Snapshots { recent } = move snapshots
-    std.sync.Shared.release_mutex(move recent)
+pub fn Snapshots.close<T: std.Portable>(move snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>) {
+    std.sync.Shared.release_mutex(move snapshots)
 }
 
 test "discovery snapshot keeps an owned value behind each bounded token" {
     provide { std.sys.Random.Live, std.sys.Clock.Live } {
         let snapshots = Snapshots.new<Vec<str>>()
         defer Snapshots.close(move snapshots)
-        let other = snapshots.share()
+        let other = Snapshots.share(snapshots)
         defer Snapshots.close(move other)
-        let one = snapshots.remember(["first release"]) ?? ""
+        let one = Snapshots.remember(snapshots, ["first release"]) ?? ""
         assert one.len() == 36
-        let read = other.read(one) ?? Vec<str>.new()
+        let read = Snapshots.read(other, one) ?? Vec<str>.new()
         read.push("mutated copy")
-        assert (snapshots.read(one) ?? Vec<str>.new()).len() == 1
-        for _ in 0..REMEMBERED { assert snapshots.remember(["next release"]).is_some() }
-        assert snapshots.read(one).is_none()
+        assert (Snapshots.read(snapshots, one) ?? Vec<str>.new()).len() == 1
+        for _ in 0..REMEMBERED { assert Snapshots.remember(snapshots, ["next release"]).is_some() }
+        assert Snapshots.read(snapshots, one).is_none()
     }
 }
