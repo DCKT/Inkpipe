@@ -34,8 +34,8 @@ fn batch_items(items: [inkpipe.domain.AnnasArchiveResult], key: str) -> Option<V
     .Some(move safe)
 }
 
-pub fn api_download(req: http.Request, queue: std.sync.Channel<Batch>) -> http.Response
-    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs } {
+pub fn api_download(req: http.Request, intake: Intake) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Stdio } {
     if !inkpipe.settings.local_request(req) { return inkpipe.settings.no_store(http.Response.status(403)) }
     let content_type = req.header("Content-Type") ?? ""
     let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
@@ -62,11 +62,12 @@ pub fn api_download(req: http.Request, queue: std.sync.Channel<Batch>) -> http.R
         return answer(503, DownloadError.PipelineError { message: "This server could not take ownership of download jobs" })
     }
     let count = items.len()
-    if !enqueue(queue, Batch {
-        archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(),
-        destination: if configured { .Some(move destination) } else { .None }, items: move items,
-    }) {
+    if !intake.reserve() {
         return answer(503, DownloadError.PipelineError { message: QUEUE_FULL })
+    }
+    let folder: Option<inkpipe.delivery.Destination> = if configured { .Some(move destination) } else { .None }
+    if !register(intake, config, folder, items.view_of()) {
+        return answer(503, DownloadError.PipelineError { message: REGISTRATION_FAILED })
     }
     inkpipe.settings.no_store(http.Response.json(200, Started { started: count }))
 }

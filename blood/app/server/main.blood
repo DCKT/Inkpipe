@@ -52,14 +52,14 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     let lock = inkpipe.jobs.open_lock(data)?
     defer inkpipe.jobs.close_lock(lock)
     let live = inkpipe.jobs.live_assets(root.clone())
-    let archive_queue = inkpipe.annas.new_queue()
-    defer std.sync.Channel.close_drain(move archive_queue) { move _ => () }
+    let archive_intake = inkpipe.annas.Intake.new()
+    defer inkpipe.annas.Intake.close(move archive_intake)
     let archive_snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
-        inkpipe.annas.App(inkpipe.annas.Provider {}, archive_queue, move archive_snapshots),
+        inkpipe.annas.App(inkpipe.annas.Provider {}, archive_intake, move archive_snapshots),
         inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
         inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
@@ -81,9 +81,10 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
+            defer archive_intake.fail_pending()
             scope {
                 let stop_archive = std.tasks.scope_token()
-                let archive = fork { inkpipe.annas.work(archive_queue, data, inkpipe.annas.WorkerOptions {}) }
+                let archive = fork { inkpipe.annas.work(archive_intake, data, inkpipe.annas.WorkerOptions {}) }
                 defer std.tasks.Task.join_ok(move archive)
                 defer stop_archive.cancel()
                 inkpipe.convert.serve(listener, config)?

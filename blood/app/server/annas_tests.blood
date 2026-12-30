@@ -11,10 +11,10 @@ test "archive search uses the approved source selector and refuses malformed que
         let port = std.sys.Net.local_port(listener)?
         let lock = inkpipe.jobs.open_lock(data)?
         defer inkpipe.jobs.close_lock(lock)
-        let queue = inkpipe.annas.new_queue()
-        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let intake = inkpipe.annas.Intake.new()
+        defer inkpipe.annas.Intake.close(move intake)
         let provider = inkpipe.annas.Provider { mirrors: ["http://127.0.0.1:0", "", ""] }
-        provide { inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent, inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}) } {
+        provide { inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, intake, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent, inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}) } {
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -125,12 +125,13 @@ priv fn archive_config(port: u16, primary: str, delivery: str) -> str
     send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(document).view_of())?
 }
 
-priv fn serve_with_archive(listener: std.os.Fd, data: str, queue: std.sync.Channel<inkpipe.annas.Batch>, provider: inkpipe.annas.Provider)
+priv fn serve_with_archive(listener: std.os.Fd, data: str, intake: inkpipe.annas.Intake, provider: inkpipe.annas.Provider)
     needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs,
         std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    defer intake.fail_pending()
     scope {
         let stop = std.tasks.scope_token()
-        let worker = fork { inkpipe.annas.work(queue, data, inkpipe.annas.WorkerOptions { provider: provider.clone() }) }
+        let worker = fork { inkpipe.annas.work(intake, data, inkpipe.annas.WorkerOptions { provider: provider.clone() }) }
         defer std.tasks.Task.join_ok(move worker)
         defer stop.cancel()
         run_converting_server(listener, data, "/never-used-converter")
@@ -158,16 +159,16 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
         let provider = inkpipe.annas.Provider { mirrors: ["http://127.0.0.1:${primary_port}", "http://127.0.0.1:${fallback_port}", "http://127.0.0.1:${fallback_port}"], timeout_ms: 5000 }
         let lock = inkpipe.jobs.open_lock(data)?
         defer inkpipe.jobs.close_lock(lock)
-        let queue = inkpipe.annas.new_queue()
-        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let intake = inkpipe.annas.Intake.new()
+        defer inkpipe.annas.Intake.close(move intake)
         provide {
             inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
-            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, intake, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()),
             ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
         } {
             scope {
                 let server = fork {
-                    serve_with_archive(listener, data, queue, provider)
+                    serve_with_archive(listener, data, intake, provider)
                     mark("${data}/fixture-server-exited")
                 }
                 defer std.tasks.Task.join_ok(move server)
@@ -256,11 +257,20 @@ test "archive mirrors fail over to a direct file, report progress, deliver once 
                 std.sys.Fs.remove("${data}/fixture-half")?
                 assert archive_payload(port)?.ends_with("{\"started\":1}")
                 await_mark("${data}/fixture-half")?
+                for _ in 0..3 {
+                    assert archive_payload(port)?.ends_with("{\"started\":1}")
+                }
+                let full = archive_payload(port)?
+                assert full.starts_with("HTTP/1.1 503 ") && full.contains("Too many archive downloads")
+                assert inkpipe.jobs.Jobs.list()?.len() == 10
                 stop_server(data)
                 await_mark("${data}/fixture-hung-up")?
                 await_mark("${data}/fixture-server-exited")?
-                let stopped = await_archive(.Failed, 0.0, 7)?
-                assert stopped.error == .Some("Interrupted by server shutdown")
+                let stopped = inkpipe.jobs.Jobs.list()?
+                assert stopped.len() == 10
+                for i in 0..4 {
+                    assert stopped[i].stage == .Failed && stopped[i].error == .Some("Interrupted by server shutdown")
+                }
                 assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
             }
         }
@@ -295,12 +305,12 @@ test "archive browser submits only the shown results and preserves typed folder 
         let provider = inkpipe.annas.Provider { mirrors: [address.clone(), address.clone(), address.clone()], timeout_ms: 5000 }
         let lock = inkpipe.jobs.open_lock(data)?
         defer inkpipe.jobs.close_lock(lock)
-        let queue = inkpipe.annas.new_queue()
-        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let intake = inkpipe.annas.Intake.new()
+        defer inkpipe.annas.Intake.close(move intake)
         let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
         provide {
             inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
-            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move snapshots),
+            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, intake, move snapshots),
             ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent,
             inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
         } {
@@ -320,8 +330,10 @@ test "archive browser submits only the shown results and preserves typed folder 
                         let search = archive_fixture(upstream, upstream_reply(html))?
                         assert search.starts_with("GET /search?q=fiction HTTP/")
                         assert !search.contains("fixture-annas")
-                        let folders = archive_fixture(upstream, upstream_reply("{\"dirs\":[[\"Hidden/\"]],\"files\":[],\"perms\":[\"write\"]}"))?
-                        assert folders.starts_with("GET /books/?ls HTTP/")
+                        for _ in 0..2 {
+                            let folders = archive_fixture(upstream, upstream_reply("{\"dirs\":[[\"Hidden/\"]],\"files\":[],\"perms\":[\"write\"]}"))?
+                            assert folders.starts_with("GET /books/?ls HTTP/")
+                        }
                     } catch { _ => assert false }
                 }
                 defer std.tasks.Task.join_ok(move fake)
@@ -345,28 +357,42 @@ test "archive browser submits only the shown results and preserves typed folder 
                 assert foreign.starts_with("HTTP/1.1 403 ")
                 let invalid = archive_form(port, submit, "selection=${draft}&folder=Hidden")?
                 assert invalid.starts_with("HTTP/1.1 422 ") && invalid.contains("Choose a listed folder or type a folder name")
-                assert std.sync.Channel.try_recv(queue) is .Err(_)
-                let placeholder = inkpipe.annas.Batch {
-                    items: [], archive: inkpipe.domain.AnnasArchiveConfig {}, copyparty: inkpipe.domain.CopypartyConfig {}, destination: .None,
+                assert intake.try_take().is_none()
+                for _ in 0..3 {
+                    assert archive_payload(port)?.ends_with("{\"started\":1}")
                 }
-                for _ in 0..3 { assert inkpipe.annas.enqueue(queue, placeholder.clone()) }
                 let fields = "selection=${draft}&new-folder=%252F&items=forged"
                 let full = archive_form(port, submit, fields)?
                 assert full.starts_with("HTTP/1.1 503 ") && archive_token(full) == draft
-                for _ in 0..3 { assert std.sync.Channel.try_recv(queue) is .Ok(_) }
+                assert inkpipe.jobs.Jobs.list()?.len() == 3
+                for _ in 0..3 { assert intake.try_take().is_some() }
+                let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db", 250)?
+                defer inkpipe.db.Connection.close(move db)
+                db.execute(
+                    "CREATE TRIGGER reject_archive_review BEFORE INSERT ON jobs WHEN NEW.title = 'Second & …' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+                )?
+                let refused = archive_form(port, submit, fields)?
+                assert refused.starts_with("HTTP/1.1 503 ") && archive_token(refused) == draft
+                assert inkpipe.jobs.Jobs.list()?.len() == 3
+                assert intake.try_take().is_none()
+                db.execute("DROP TRIGGER reject_archive_review")?
                 let accepted = archive_form(port, submit, fields)?
                 assert accepted.starts_with("HTTP/1.1 303 ") && accepted.contains("/jobs")
-                let .Ok(batch) = std.sync.Channel.try_recv(queue) else { assert false; return }
-                assert batch.items.len() == 2 && batch.items[0].md5 == ARCHIVE_HASH
-                assert batch.items[1].md5 == "11111111111111111111111111111111"
-                assert batch.items[1].title == "Second & …"
+                let .Some(batch) = intake.try_take() else { assert false; return }
+                assert batch.items.len() == 2 && batch.items[0].1.md5 == ARCHIVE_HASH
+                assert batch.items[1].1.md5 == "11111111111111111111111111111111"
+                assert batch.items[1].1.title == "Second & …"
                 let .Some(destination) = batch.destination else { assert false; return }
                 assert destination.create && destination.folder.name() == "%2F"
                 assert archive_form(port, submit, fields)?.starts_with("HTTP/1.1 409 ")
-                assert std.sync.Channel.try_recv(queue) is .Err(_)
+                assert intake.try_take().is_none()
+                let fresh = archive_form(port, choose, "selection=${token}&select=0")?
+                let fresh_draft = archive_token(fresh)
+                assert fresh.starts_with("HTTP/1.1 200 ") && fresh_draft.len() == 36 && fresh_draft != draft
                 assert archive_config(port, address, "")?.starts_with("HTTP/1.1 200 ")
-                assert archive_form(port, submit, "selection=${draft}")?.starts_with("HTTP/1.1 409 ")
-                assert std.sync.Channel.try_recv(queue) is .Err(_)
+                let changed = archive_form(port, submit, "selection=${fresh_draft}")?
+                assert changed.starts_with("HTTP/1.1 409 ") && changed.contains("The Copyparty settings changed.")
+                assert intake.try_take().is_none()
             }
         }
     }
@@ -427,8 +453,8 @@ test "archive browser review shares the two Copyparty slots and cancels abandone
         let address = "http://127.0.0.1:${upstream_port}"
         let lock = inkpipe.jobs.open_lock(data)?
         defer inkpipe.jobs.close_lock(lock)
-        let queue = inkpipe.annas.new_queue()
-        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let intake = inkpipe.annas.Intake.new()
+        defer inkpipe.annas.Intake.close(move intake)
         let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
         let token = inkpipe.discovery.Snapshots.remember(snapshots, inkpipe.annas.PageSnapshot.Results {
             query: "fixture",
@@ -437,7 +463,7 @@ test "archive browser review shares the two Copyparty slots and cancels abandone
         let provider = inkpipe.annas.Provider { mirrors: [address.clone(), "", ""] }
         provide {
             inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
-            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move snapshots),
+            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, intake, move snapshots),
             inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(.None, false),
             inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent, inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
         } {
@@ -474,6 +500,61 @@ test "archive browser review shares the two Copyparty slots and cancels abandone
                 await_mark("${data}/second-closed")?
                 let reopened = await_archive_review(port, path, fields)?
                 assert reopened.starts_with("HTTP/1.1 200 ") && reopened.contains("Fiction")
+            }
+        }
+    }
+}
+
+test "archive API registers a complete batch before acknowledging it" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-annas-registration")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let db_path = "${data}/inkpipe.db"
+        let db = inkpipe.db.Connection.open_existing(db_path, 250)?
+        defer inkpipe.db.Connection.close(move db)
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let intake = inkpipe.annas.Intake.new()
+        defer inkpipe.annas.Intake.close(move intake)
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
+        let provider = inkpipe.annas.Provider { mirrors: ["", "", ""] }
+        provide {
+            inkpipe.jobs.StoredJobs(db_path, lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
+            inkpipe.settings.Api, inkpipe.annas.App(provider, intake, move snapshots), ShellBrowser, Site(.None, false),
+            inkpipe.convert.NoUnlocked, inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
+        } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                db.execute(
+                    "CREATE TRIGGER reject_archive_job BEFORE INSERT ON jobs WHEN NEW.title = 'Fixture Rejected' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+                )?
+                let items: Vec<inkpipe.domain.AnnasArchiveResult> = [
+                    inkpipe.domain.AnnasArchiveResult { md5: ARCHIVE_HASH, title: "Fixture First" },
+                    inkpipe.domain.AnnasArchiveResult { md5: "11111111111111111111111111111111", title: "Fixture Rejected" },
+                ]
+                let payload = "{\"items\":${std.json.encode(items)}}"
+                let revision = inkpipe.jobs.Jobs.version().revision
+                let refused = archive_payload(port, payload)?
+                assert refused.starts_with("HTTP/1.1 503 ") && refused.contains("PipelineError")
+                assert inkpipe.jobs.Jobs.version().revision == revision
+                assert inkpipe.jobs.Jobs.list()?.len() == 0
+                assert intake.try_take().is_none()
+                db.execute("DROP TRIGGER reject_archive_job")?
+                let accepted = archive_payload(port, payload)?
+                assert accepted.starts_with("HTTP/1.1 200 ") && accepted.ends_with("{\"started\":2}")
+                let stored = inkpipe.jobs.Jobs.list()?
+                assert stored.len() == 2 && stored[0].title == "Fixture Rejected" && stored[1].title == "Fixture First"
+                assert inkpipe.jobs.Jobs.version().revision == revision + 1
+                let .Some(batch) = intake.try_take() else { assert false; return }
+                assert batch.items.len() == 2
+                assert batch.items[0].0 == stored[1].id && batch.items[1].0 == stored[0].id
             }
         }
     }

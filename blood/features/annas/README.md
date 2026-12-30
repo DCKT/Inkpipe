@@ -16,10 +16,11 @@ submissions are refused.
 `POST /api/annas-archive/download` accepts the legacy
 `{items,subfolder?,newFolder?}` JSON shape and returns `{started}` on acceptance.
 The service accepts 1–16 items per batch, with three waiting batches and one
-worker that processes one book at a time. A full queue returns HTTP 503. Each
-book gets a Jobs record as work begins. An accepted browser review token is
-consumed once. A full queue leaves it available for retry. An accepted batch waiting in memory is
-lost on shutdown. The worker is cancelled and joined before the job lock is
+worker that processes one book at a time. A full queue returns HTTP 503.
+Acceptance means every book has a Jobs record committed in one transaction. An
+accepted browser review token is consumed once. A full queue or a failed
+registration leaves it available for retry. On shutdown the worker is cancelled
+and joined, and any waiting jobs are marked interrupted before the job lock is
 released. Search consumes existing discovery lane places. The browser folder
 lookup uses the existing Copyparty lane.
 

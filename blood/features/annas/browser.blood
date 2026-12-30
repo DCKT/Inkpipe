@@ -14,6 +14,8 @@ pub struct Review {
 
 priv const FORM_TYPE: str = "application/x-www-form-urlencoded"
 priv const STALE: str = "The archive selection expired. Search again to choose these books."
+priv const REVIEW_DOWNLOAD: u64 = 0
+const REGISTRATION_FAILED: str = "Could not register archive download jobs."
 priv const RETRY_LIST: str = "Could not keep this selection. Search again to choose these books."
 
 priv struct Form {
@@ -128,8 +130,8 @@ fn choose(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpi
     draw_review(200, token, draft)
 }
 
-fn submit(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>, queue: std.sync.Channel<Batch>) -> http.Response
-    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock } {
+fn submit(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>, intake: Intake) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Stdio } {
     let form = parse_form(req) ?? return fail_page(400, "The archive selection could not be read.")
     let .Some(.Review { draft }) = inkpipe.discovery.Snapshots.read(snapshots, form.token) else { return fail_page(409, STALE) }
     let config = try { inkpipe.settings.Settings.load()? } catch {
@@ -158,13 +160,15 @@ fn submit(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpi
     if !(inkpipe.jobs.Jobs.claim() is .Owned) {
         return draw_review(503, form.token, draft, "This server could not take ownership of download jobs.", form.folder, form.typed)
     }
-    let batch = Batch {
-        archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(), items: move items, destination: move destination,
-    }
-    let admitted = inkpipe.discovery.Snapshots.admit(snapshots, form.token, { => enqueue(queue, batch.clone()) })
-    match admitted {
-        .Some(true) => inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs")),
-        .Some(false) => draw_review(503, form.token, draft, QUEUE_FULL, form.folder, form.typed),
+    match inkpipe.discovery.Snapshots.admit(snapshots, form.token, { => intake.reserve() }, .Some(REVIEW_DOWNLOAD)) {
         .None => fail_page(409, STALE, draft.query),
+        .Some(false) => draw_review(503, form.token, draft, QUEUE_FULL, form.folder, form.typed),
+        .Some(true) => {
+            if !register(intake, config, destination, items.view_of()) {
+                inkpipe.discovery.Snapshots.release_action(snapshots, form.token, REVIEW_DOWNLOAD)
+                return draw_review(503, form.token, draft, REGISTRATION_FAILED, form.folder, form.typed)
+            }
+            inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs"))
+        },
     }
 }

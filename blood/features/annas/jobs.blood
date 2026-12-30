@@ -13,19 +13,70 @@ pub struct WorkerOptions {
 }
 
 pub struct Batch {
-    pub items: Vec<inkpipe.domain.AnnasArchiveResult>,
+    pub items: Vec<(inkpipe.domain.JobId, inkpipe.domain.AnnasArchiveResult)>,
     pub archive: inkpipe.domain.AnnasArchiveConfig,
     pub copyparty: inkpipe.domain.CopypartyConfig,
     pub destination: Option<inkpipe.delivery.Destination>,
 }
 
-pub fn new_queue() -> std.sync.Channel<Batch> { std.sync.Channel.new<Batch>(QUEUE_CAPACITY) }
+pub struct Intake {
+    priv batches: std.sync.Channel<Batch>,
+    priv places: std.sync.Channel<()>,
+}
 
-/// Intake returns immediately. Only the server-scoped worker can create a job and use providers.
-pub fn enqueue(queue: std.sync.Channel<Batch>, move batch: Batch) -> bool {
-    match move queue.try_send(move batch) {
+pub fn Intake.new() -> Intake {
+    let places = std.sync.Channel.new<()>(QUEUE_CAPACITY)
+    for _ in 0..QUEUE_CAPACITY { let _ = places.try_send(()) }
+    Intake { batches: std.sync.Channel.new<Batch>(QUEUE_CAPACITY), places: move places }
+}
+
+pub fn Intake.close(move intake: Intake) {
+    let Intake { batches, places } = move intake
+    std.sync.Channel.close_drain(move batches) { move _ => () }
+    std.sync.Channel.close_drain(move places) { move _ => () }
+}
+
+// A place is held while a handler registers a batch and while that batch is waiting.
+fn Intake.reserve(intake: Intake) -> bool { intake.places.try_recv() is .Ok(_) }
+
+priv fn Intake.release_place(intake: Intake) { let _ = intake.places.try_send(()) }
+
+pub fn Intake.try_take(intake: Intake) -> Option<Batch> {
+    match move intake.batches.try_recv() {
+        .Ok(batch) => { intake.release_place(); .Some(move batch) },
+        .Err(_) => .None,
+    }
+}
+
+fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: Option<inkpipe.delivery.Destination>,
+    items: [inkpipe.domain.AnnasArchiveResult]) -> bool needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    let titles = Vec<str>.new()
+    for item in items { titles.push(item.title.clone()) }
+    let ids = try { inkpipe.jobs.Jobs.create_many(titles.view_of())? } catch {
+        inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => {
+            intake.release_place()
+            return false
+        },
+    }
+    let registered = Vec<(inkpipe.domain.JobId, inkpipe.domain.AnnasArchiveResult)>.new()
+    for i in 0..items.len { registered.push((ids[i], items[i].clone())) }
+    match move intake.batches.try_send(Batch {
+        items: move registered, archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(),
+        destination: destination.clone(),
+    }) {
         .Ok(_) => true,
-        .Err(_) => false,
+        .Err(_) => {
+            intake.release_place()
+            for id in ids.view_of() { mark_failed(id, STOPPED) }
+            false
+        },
+    }
+}
+
+/// Call after the request handlers and worker have joined.
+pub fn Intake.fail_pending(intake: Intake) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    while intake.try_take() is .Some(batch) {
+        for (id, _) in batch.items.view_of() { mark_failed(id, STOPPED) }
     }
 }
 
@@ -65,7 +116,6 @@ priv fn transfer_error(error: inkpipe.fetch.HttpError) -> str {
 
 priv fn transfer(data: str, options: WorkerOptions, batch: Batch, item: inkpipe.domain.AnnasArchiveResult, id: inkpipe.domain.JobId, token: std.tasks.CancelToken)
     needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { JobProblem } {
-    transition(id, .Downloading, 0.0)?
     let url = try { resolve_link(batch.archive, item.md5, options.provider)? } catch {
         error => fail JobProblem { message: archive_error(error, LINK_FAILED) },
     }
@@ -110,28 +160,31 @@ priv fn prepare(batch: Batch, options: WorkerOptions) -> Option<str> needs { std
 
 priv fn run(data: str, options: WorkerOptions, batch: Batch)
     needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let fault = prepare(batch, options)
-    for item in batch.items.view_of() {
-        if std.tasks.scope_cancelled() { return }
-        let job = try { inkpipe.jobs.Jobs.create(item.title)? } catch {
-            _ => { std.sys.Stdio.eprintln("Could not create an archive download job"); continue },
-        }
-        if fault is .Some(message) { mark_failed(job.id, message); continue }
+    let prepared = false
+    let fault: Option<str> = .None
+    for (id, item) in batch.items.view_of() {
+        if std.tasks.scope_cancelled() { mark_failed(id, STOPPED); continue }
         // Force-clear can cancel this transfer without cancelling the next item or the worker.
         scope {
             try {
-                transfer(data, options, batch, item, job.id, std.tasks.scope_token())?
-                transition(job.id, .Done, 100.0)?
-            } catch { JobProblem { message } => mark_failed(job.id, message) }
+                transition(id, .Downloading, 0.0)?
+                if !prepared {
+                    fault = prepare(batch, options)
+                    prepared = true
+                }
+                if fault is .Some(message) { fail JobProblem { message: message.clone() } }
+                transfer(data, options, batch, item, id, std.tasks.scope_token())?
+                transition(id, .Done, 100.0)?
+            } catch { JobProblem { message } => mark_failed(id, message) }
         }
     }
 }
 
-pub fn work(queue: std.sync.Channel<Batch>, data: str, options: WorkerOptions)
+pub fn work(intake: Intake, data: str, options: WorkerOptions)
     needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
-        let batch = try { queue.recv()? } catch { std.sync.ChannelClosed {} => return }
-        if std.tasks.scope_cancelled() { return }
+        let batch = try { intake.batches.recv()? } catch { std.sync.ChannelClosed {} => return }
+        intake.release_place()
         run(data, options, batch)
     }
 }

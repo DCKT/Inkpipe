@@ -63,8 +63,8 @@ priv fn close_snapshots(move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpi
     inkpipe.discovery.Snapshots.close(move snapshots)
 }
 
-pub layer App(provider: Provider, queue: std.sync.Channel<Batch>, move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>): http.App
-    needs { http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+pub layer App(provider: Provider, intake: Intake, move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>): http.App
+    needs { http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     defer close_snapshots(move snapshots)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -78,10 +78,10 @@ pub layer App(provider: Provider, queue: std.sync.Channel<Batch>, move snapshots
 
     fn handle(mut req: http.Request) -> http.Response {
         let route = req.route_id()
-        if route == API_DOWNLOAD { return api_download(req, queue) }
+        if route == API_DOWNLOAD { return api_download(req, intake) }
         if route == CHOOSE || route == SUBMIT {
             if !inkpipe.settings.local_request(req) { return outside(req, false) }
-            return if route == CHOOSE { choose(req, snapshots) } else { submit(req, snapshots, queue) }
+            return if route == CHOOSE { choose(req, snapshots) } else { submit(req, snapshots, intake) }
         }
         let api = route == API_SEARCH
         if !api && route != PAGE_SEARCH && !from_selector(req) { return http.App.handle(mut req) }
