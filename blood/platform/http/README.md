@@ -61,7 +61,7 @@ and sends the path as written.
 
 | Call          | Request body                               | Time                                              | Reply        |
 | ------------- | ------------------------------------------ | ------------------------------------------------- | ------------ |
-| `http_send`   | GET, or POST and PUT with 1 MiB in memory  | 60 s at most                                      | 16 MiB, bytes |
+| `http_send`   | GET, or POST and PUT with 48 KiB in memory  | 60 s at most                                      | 16 MiB, bytes |
 | `http_upload` | One file, streamed from disk by POST or PUT | 1 h by default, 6 h at most; 2 min without a byte | 16 MiB, bytes |
 
 `HttpError` says whether the host was unresolved or refused, the request timed out
@@ -74,10 +74,19 @@ The address, headers, body and file path reach curl as a configuration on stdin,
 so credentials never appear in its arguments or environment. Quotes and
 backslashes are escaped, and no value is read as an option or as an `@file`.
 Control characters are refused in addresses, headers, content types and paths.
-An in-memory body may hold any byte but NUL; send binary data as a file. An
+An in-memory body may hold any byte but NUL; send binary data as a file. It is
+kept to 48 KiB because curl before 8, such as 7.88.1, reads at most 100 KiB a
+configuration line and escaping can double a body. An
 upload address cannot end in `/`, where curl would append the local file name.
-Curl follows symbolic links, so a caller checks the file it names. The child is
-killed on a deadline and when the calling task scope is cancelled.
+`http_upload` refuses anything but a regular file, a link included, so it needs
+`std.sys.Fs`. The check and curl's own open are two steps: the file must be in a
+directory no one else writes to. There is no call that downloads to a file.
+
+The child is killed on a deadline and when the calling task scope is cancelled.
+A server killed with `kill -9` cannot do that: curl runs on until it finishes or
+reaches its own `--max-time`, so an upload can continue for up to its whole limit
+after the restart. Do not retry an interrupted upload automatically; the old one
+may still be writing, and Copyparty would keep both.
 
 The native `http.Client` was not used: its TLS is pre-alpha and unaudited, and
 curl gives one verified path for both schemes.

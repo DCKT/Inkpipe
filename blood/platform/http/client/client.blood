@@ -7,7 +7,8 @@ priv const MAX_URL: u64 = 16 * 1024
 priv const MAX_HEADERS: u64 = 8 * 1024
 priv const MAX_REPLY: u64 = 16 * 1024 * 1024
 priv const MAX_TIMEOUT_MS: u64 = 60_000
-priv const MAX_REQUEST_BODY: u64 = 1_048_576
+/// Curl before 8 reads at most 100 KiB a configuration line, and escaping can double a body.
+priv const MAX_REQUEST_BODY: u64 = 48 * 1024
 priv const MAX_PATH: u64 = 4 * 1024
 priv const MAX_UPLOAD_TIMEOUT_MS: u64 = 6 * 3_600_000
 /// A streamed upload that moves nothing for this long is given up on.
@@ -24,7 +25,7 @@ pub struct HttpHeader {
     pub value: str,
 }
 
-/// A body held in memory, at most 1 MiB and without NUL bytes. Larger or binary data goes
+/// A body held in memory, at most 48 KiB and without NUL bytes. Larger or binary data goes
 /// through `http_upload`.
 pub struct HttpBody {
     pub content_type: str,
@@ -45,7 +46,7 @@ pub struct HttpUpload {
     /// Must not end in `/`: curl would append the file's own name.
     pub url: str,
     pub headers: Vec<HttpHeader>,
-    /// Absolute path of a file the caller owns. Curl follows links, so check it first.
+    /// Absolute path of a regular file the caller owns and keeps unchanged meanwhile.
     pub path: str,
     pub content_type: str = "application/octet-stream",
 }
@@ -347,12 +348,15 @@ pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) ->
 /// Stream one file to a server. `progress` receives rising percentages of the file sent, as
 /// curl reports them; a small file may report none or only 100.
 pub fn http_upload(upload: HttpUpload, options: UploadOptions, progress: (u64) -> ()) -> HttpReply
-    needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { HttpError } {
     if options.timeout_ms < 1 || options.timeout_ms > MAX_UPLOAD_TIMEOUT_MS || options.max_body > MAX_REPLY ||
         options.stall_ms < 1000 || options.stall_ms > MAX_STALL_MS {
         fail HttpError.InvalidRequest
     }
     let config = upload_config(upload)?
+    // Curl would follow a link, and block on a FIFO. `lstat` follows neither.
+    let found = try { std.sys.Fs.lstat(upload.path)? } catch { std.sys.IoError { .. } => fail HttpError.Unreadable }
+    if !(found.kind is .File) { fail HttpError.Unreadable }
     let cmd = curl_command(options.timeout_ms, options.max_body, options.ca_file)
     // Progress is drawn on standard error, which `--silent` would suppress.
     for argument in ["--progress-bar", "--connect-timeout", CONNECT_SECONDS, "--speed-limit", "1", "--speed-time"] {
