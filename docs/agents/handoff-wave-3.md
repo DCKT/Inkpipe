@@ -60,7 +60,11 @@ files and the docs tables. `assets_data.blood` is generated: rerun `blood run in
   `b56b597b4de9566d78ceb714496181c0b93706e3`. Astra reproduced missing
   truncation on repeated final pages and on a listing beyond the aggregate
   byte bound. The browser replay also produced a fourth timeout in a silent
-  burst. Sol is following up.
+  burst. Sol fixed those cases at `4e6f02acc50afb928347a50c41f1f160684c3888`.
+  The regressions failed on the old code. Five uncached suites passed
+  227/227 and the browser matrix passed 16/16 after the fix. Frozen check,
+  lint, builds, SQLite probes, CI smoke, and Bun gates passed. A fresh
+  Astra review is running.
 - The owner approved restoring the per-result Save to AllDebrid action in
   Search and Latest for D5, using the approved button style.
 
