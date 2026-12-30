@@ -1,0 +1,62 @@
+namespace inkpipe.discovery
+
+priv const REMEMBERED: u64 = 8
+priv const LIFETIME_NS: u64 = 600_000_000_000
+
+priv struct Snapshot<T> { token: str, until: u64, value: T }
+
+/// The latest result sets shown to browser clients. A caller bounds the size of each set.
+pub struct Snapshots<T> {
+    priv recent: std.sync.Mutex<Vec<Snapshot<T>>>,
+}
+
+pub fn Snapshots.new<T>() -> Snapshots<T> {
+    Snapshots { recent: std.sync.Mutex.new(Vec<Snapshot<T>>.new()) }
+}
+
+pub fn Snapshots.remember<T: std.Clone + std.Portable>(snapshots: Snapshots<T>, value: T) -> Option<str>
+    needs { std.sys.Random, std.sys.Clock } {
+    let token = try { std.text.show(std.Uuid.v7()?) } catch { _ => return .None }
+    let until = std.sys.Clock.now() + LIFETIME_NS
+    snapshots.recent.with { mut recent =>
+        if recent.len() >= REMEMBERED { try { let _ = recent.remove(0)? } catch { NotFound => () } }
+        recent.push(Snapshot { token: token.clone(), until, value: value.clone() })
+    }
+    .Some(token)
+}
+
+pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: Snapshots<T>, token: str) -> Option<T> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let result = std.sync.Mutex.new(Option<T>.None)
+    snapshots.recent.with { recent => copy_snapshot(recent.view_of(), token, now, result) }
+    std.sync.Mutex.into_inner(move result)
+}
+
+priv fn copy_snapshot<T: std.Clone + std.Portable>(items: [Snapshot<T>], token: str, now: u64, result: std.sync.Mutex<Option<T>>) {
+    for item in items {
+        if item.token == token && item.until > now {
+            result.with { mut found => found = .Some(item.value.clone()) }
+            return
+        }
+    }
+}
+
+/// Release the retained values after request workers have joined.
+pub fn Snapshots.close<T>(move snapshots: Snapshots<T>) {
+    let Snapshots { recent } = move snapshots
+    let _ = std.sync.Mutex.into_inner(move recent)
+}
+
+test "discovery snapshot keeps an owned value behind each bounded token" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let snapshots = Snapshots.new<Vec<str>>()
+        defer Snapshots.close(move snapshots)
+        let one = snapshots.remember(["first release"]) ?? ""
+        assert one.len() == 36
+        let read = snapshots.read(one) ?? Vec<str>.new()
+        read.push("mutated copy")
+        assert (snapshots.read(one) ?? Vec<str>.new()).len() == 1
+        for _ in 0..REMEMBERED { assert snapshots.remember(["next release"]).is_some() }
+        assert snapshots.read(one).is_none()
+    }
+}
