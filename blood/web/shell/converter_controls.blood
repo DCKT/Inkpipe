@@ -156,7 +156,7 @@ pub fn converter_compatibility(config: inkpipe.domain.KccConfig) -> str {
         "<p class=\"hint\">Rust KCC ignores these legacy fields. Backups preserve their values.</p><p class=\"hint\">${ignored}</p>"
     }
     """
-    <div class="compatibility">
+    <div class="note wide compatibility">
       <h3>Rust KCC compatibility</h3>
       <p>${readiness}</p>
       ${problems}

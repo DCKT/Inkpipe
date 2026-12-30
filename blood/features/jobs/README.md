@@ -81,9 +81,11 @@ connections per host.
 ## The panel
 
 [jobs_view.blood](../../web/shell/jobs_view.blood) renders it. The server puts it
-in the sidebar of every page, or in the main column of `/jobs`, for local
-requests only. It opens by itself while a job is active. Clearing is confirmed by
-opening a disclosure, with no script.
+in the sidebar of every page, in a panel on Overview, or in the main column of
+`/jobs`, for local requests only. On a narrow screen a Jobs button with the active
+count opens it, where the browser has popovers. Each job shows five stage cells
+beside its text, and a failed job claims no stage. Clearing is confirmed by opening
+a disclosure, with no script.
 
 It updates live when `INKPIPE_ASSET_DIR` holds `htmx.min.js` (htmx 2.0.11) and
 `ws.js` (htmx-ext-ws 2.0.4) with the checksums in the
@@ -92,6 +94,8 @@ of the counts and the list, so forms, open confirmations, focus and the list's
 scroll position stay. Nothing is sent when nothing visible changed. The page's
 script policy names each script file. The server repeats a status
 line every five seconds; if none arrives for 16 seconds, CSS alone replaces it
-with "Updates disconnected". Without the two files the panel is as of page load
+with "Updates disconnected". The Jobs button of a narrow screen then reads
+"offline". A closed panel stays rendered, invisibly, so that its timer keeps
+running. Without the two files the panel is as of page load
 and has a "Refresh jobs" link. Ages are rounded and refresh every 15 seconds on a
 live page.

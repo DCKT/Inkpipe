@@ -62,14 +62,14 @@ test "result rows escape provider text, link only magnets and state their order"
     let response = listing_page(200, .Search, "a\"b", results(), none.view_of())
     let page = markup(response)
     // The caption names the table, so the live region that announces the count is its own element.
-    assert page.contains("<caption>2 results, newest first</caption>") && page.contains("aria-sort=\"descending\"")
+    assert page.contains("<caption>2 results, newest first</caption>") && page.contains("aria-sort=\"ascending\"")
     assert page.contains("role=\"status\">2 results, newest first</p>")
     assert page.contains("<span class=\"indexer\">A&amp;B</span>")
     assert page.contains("&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;") && !page.contains("<img")
     assert page.contains("&lt;b&gt;Comics&lt;/b&gt;") && page.contains("A&amp;B") && page.contains("1.5 KB")
     assert page.contains("href=\"magnet:?xt=a&amp;dn=&quot;x&quot;\"")
     assert !page.contains("javascript:") && !page.contains("prowlarr.invalid") && !page.contains("apikey")
-    assert page.contains("value=\"a&quot;b\"") && page.contains("href=\"/\" aria-current=\"page\"")
+    assert page.contains("value=\"a&quot;b\"") && page.contains("href=\"/search\" data-stock=\"search\" aria-current=\"page\"")
     // Without an action there is nothing to select.
     assert !page.contains("type=\"checkbox\"") && !page.contains("<form method=\"post\"")
     assert !page.contains("<script")
@@ -82,7 +82,7 @@ test "a registered action brings a checkbox per release and one for all of them"
     assert page.contains("name=\"all\" value=\"1\">Select all 2 results")
     assert page.contains("name=\"select\" value=\"&quot;&gt;&lt;script&gt;\"") && page.contains("name=\"select\" value=\"second\"")
     assert page.contains("formaction=\"/download\">Download selected</button>")
-    assert page.contains("href=\"/latest\" aria-current=\"page\"")
+    assert page.contains("href=\"/latest\" data-stock=\"latest\" aria-current=\"page\"")
 }
 
 test "empty, unconfigured and failed pages say what to do next" {
@@ -119,4 +119,14 @@ test "outside text never forges the place of the jobs panel" {
     for page in pages {
         assert std.text.count(markup(page), "<!--inkpipe:") == 1
     }
+}
+
+test "result pages space an age from its date and announce emptiness apart from the heading" {
+    let none = Vec<SelectionAction>.new()
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(inkpipe.domain.ProwlarrResult { title: "t", guid: "g", size: 1, seeders: 1, indexer: "i", categories: [], magnet_url: .None, download_url: .None, publish_date: .Some("2026-01-02T00:00:00Z") })
+    let listed = markup(listing_page(200, .Search, "t", .Results { items: move items, now_ms: 0 }, none.view_of()))
+    assert listed.contains("</time> <span class=\"hint\">2026-01-02</span>")
+    let empty = markup(listing_page(200, .Latest, "", .Results { items: Vec<inkpipe.domain.ProwlarrResult>.new(), now_ms: 0 }, none.view_of()))
+    assert empty.contains("<h2>No recent releases found.</h2><p class=\"vh\" role=\"status\">No recent releases found.</p>")
 }

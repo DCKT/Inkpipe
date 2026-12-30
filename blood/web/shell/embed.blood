@@ -1,0 +1,49 @@
+namespace inkpipe.web.shell
+
+/// Where the sources of the embedded files live, from `blood/`.
+pub const ASSET_SOURCES: str = "web/shell/assets"
+pub const ASSET_MODULE: str = "web/shell/assets_data.blood"
+
+priv struct Embedded {
+    constant: str,
+    file: str,
+    url: str,
+    data: str,
+}
+
+priv fn embedded(constant: str, file: str, bytes: [u8]) -> Embedded {
+    let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+    let dot = file.find(".") ?? file.len()
+    Embedded {
+        constant: constant.clone(),
+        file: file.clone(),
+        url: "/assets/${file[0..dot]}-${digest[0..12]}${file[dot..file.len()]}",
+        data: std.enc.base64_str(bytes, .Standard),
+    }
+}
+
+/// The text of `ASSET_MODULE` for the files in `dir`. Each address carries a hash of the
+/// contents, so the stylesheet is rewritten to name the others before it is hashed.
+pub fn render_assets(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files = Vec<Embedded>.new()
+    for (constant, file) in [
+        ("RAMP", "ramp.svg"), ("DELA", "dela.woff2"), ("KANJI", "kanji.woff2"), ("ARCHIVO", "archivo.woff2"),
+        ("STILL", "still.css"), ("NOSCRIPT", "noscript.css"),
+    ] {
+        let bytes = std.sys.Fs.read("${dir}/${file}")?
+        files.push(embedded(constant, file, bytes.view_of()))
+    }
+    let style = std.sys.Fs.read_text("${dir}/inkpipe.css")?
+    for other in files {
+        style = style.replace("url(\"${other.file}\")", "url(\"${other.url[8..other.url.len()]}\")")
+    }
+    files.push(embedded("STYLE", "inkpipe.css", std.bytes.of_str(style).view_of()))
+
+    let constants = ""
+    let arms = ""
+    for file in files {
+        constants.push("pub const ${file.constant}_URL: str = \"${file.url}\"\npriv const ${file.constant}_DATA: str = \"${file.data}\"\n")
+        arms.push("    if path == ${file.constant}_URL { return .Some(${file.constant}_DATA) }\n")
+    }
+    "namespace inkpipe.web.shell\n\n// Generated from assets/ by `blood run inkpipe.embed.main`. Do not edit.\n\n${constants}\n/// The base64 of the file served at `path`.\npriv fn embedded_data(path: str) -> Option<str> {\n${arms}    .None\n}\n"
+}

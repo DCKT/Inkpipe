@@ -38,7 +38,7 @@ test "settings shows every section, escapes legacy values and keeps saved secret
         assert response.status == 200
         assert response.header("cache-control") == .Some("no-store")
         if response.body is .Text(markup) {
-            assert markup.contains("<a href=\"/settings\" aria-current=\"page\">Settings</a>")
+            assert markup.contains("<a href=\"/settings\" data-stock=\"settings\" aria-current=\"page\"><b>Settings</b>")
             for id in ["general", "kcc", "prowlarr", "alldebrid", "copyparty", "komga", "annas-archive", "telegram"] {
                 assert markup.contains("name=\"section\" value=\"${id}\"")
             }

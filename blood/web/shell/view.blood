@@ -1,198 +1,119 @@
 namespace inkpipe.web.shell
 
 @derive(Copy)
-priv enum Page { Search, Latest, Convert, Settings, Jobs, Missing }
+priv enum Page { Overview, Search, Latest, Convert, Settings, Jobs, Missing }
 
-priv const STYLE: str = """
-:root {
-  color-scheme: dark;
-  --bg: #16161a;
-  --sidebar: #1c1c22;
-  --pane: #222229;
-  --field: #19191e;
-  --line: #3b3b47;
-  --ink: #f2efeb;
-  --muted: #bebbc6;
-  --accent: #d7ed9f;
-  --focus: #e8f7bc;
-  --success: #dfefba;
-  --success-bg: #303820;
-  --error: #ffd5ca;
-  --error-bg: #472b28;
-  background: var(--bg);
-  color: var(--ink);
-  font: 1rem/1.55 ui-sans-serif, system-ui, sans-serif;
-}
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100dvh; }
-h1, h2, p { margin: 0; }
-h1, h2 { line-height: 1.15; letter-spacing: -.025em; }
-h1 { font-size: clamp(2.1rem, 5vw, 3.15rem); }
-a { color: inherit; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
-.skip {
-  position: absolute; z-index: 1; inset: .75rem auto auto .75rem;
-  padding: .6rem 1rem; background: var(--pane); transform: translateY(-200%);
-}
-.skip:focus { transform: none; }
-.shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); min-height: 100dvh; }
-.sidebar { background: var(--sidebar); border-inline-end: 1px solid var(--line); padding: 2rem 1.15rem; }
-.brand { display: inline-flex; gap: .75rem; align-items: center; padding: 0 .45rem; text-decoration: none; font-size: 1.25rem; font-weight: 750; }
-.brand-mark {
-  display: grid; place-items: center; width: 2rem; height: 2rem;
-  border-radius: .55rem; background: var(--accent); color: #242a18;
-}
-nav { display: grid; gap: .4rem; margin-block: 2.25rem; }
-nav a {
-  display: flex; align-items: center; min-height: 2.75rem;
-  padding: .5rem .85rem; border-radius: .55rem; color: var(--muted); text-decoration: none;
-}
-nav a:hover, nav a[aria-current] { background: #2e3129; color: var(--accent); }
-.sidebar-slot { border-block-start: 1px solid var(--line); padding: 1rem .75rem; color: var(--muted); font-size: .9rem; }
-main { width: min(100%, 56rem); margin-inline: auto; padding: clamp(1.25rem, 5vw, 4rem); }
-.page-intro { color: var(--muted); margin-top: .75rem; max-width: 46ch; }
-.panel {
-  display: block; position: static; width: 100%; margin: 2rem 0 0;
-  padding: clamp(1rem, 3vw, 2rem); background: var(--pane); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 1rem;
-}
-.panel-header { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
-.panel h2 { font-size: 1.35rem; }
-.panel p + a { margin-top: 1.25rem; }
-.form-error, .toast {
-  margin-block: 1rem; padding: .8rem 1rem; border: 1px solid currentColor; border-radius: .55rem;
-}
-.form-error { color: var(--error); background: var(--error-bg); }
-.toast { color: var(--success); background: var(--success-bg); }
-.hint { color: var(--muted); font-size: .9rem; margin-top: .45rem; }
-.fields { display: grid; gap: 1rem; margin-block: 1.25rem; }
-.options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-.settings-nav {
-  display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1.5rem 0;
-}
-.settings-nav a { min-height: 2.4rem; border: 1px solid var(--line); padding-inline: .7rem; }
-.settings-form { margin-top: 1rem; }
-.settings-options { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
-.settings-checkbox { display: inline-flex; gap: .5rem; align-items: center; min-height: 2.5rem; cursor: pointer; }
-.settings-checkbox input { width: 1.05rem; height: 1.05rem; accent-color: var(--accent); }
-.search { margin-top: 1rem; }
-.search-row { display: flex; flex-wrap: wrap; gap: .75rem; }
-.search-row input { flex: 1 1 12rem; width: auto; }
-.toolbar { margin-block: 1rem; }
-.releases { width: 100%; border-collapse: collapse; margin-top: 1.5rem; font-size: .92rem; }
-.releases caption { text-align: start; color: var(--muted); padding-bottom: .5rem; }
-.releases th, .releases td { padding: .6rem .5rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
-.releases .release-title { font-weight: 650; overflow-wrap: anywhere; }
-.releases .size { white-space: nowrap; }
-.releases .indexer { display: inline-block; max-width: 9rem; overflow-wrap: break-word; vertical-align: top; }
-.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.releases .hint { display: block; font-weight: 400; }
-.releases time, .releases time + .hint { white-space: nowrap; }
-@media (max-width: 55rem) {
-  .releases, .releases caption, .releases tbody, .releases tr, .releases td { display: block; }
-  .releases thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .releases tr { border: 1px solid var(--line); border-radius: .55rem; padding: .5rem .75rem; margin-bottom: .6rem; }
-  .releases td { padding: .15rem 0; border: 0; }
-  .releases td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
-  .releases .hint { display: inline; }
-  /* A card has the whole width, so only a word wider than it breaks. */
-  .releases .indexer { display: inline; }
-}
-.progress { margin-block: 1rem; padding-inline-start: 1.4rem; color: var(--muted); }
-.compatibility { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .55rem; margin-block: 1rem; }
-.compatibility h3 { margin: 0 0 .45rem; font-size: 1rem; }
-.compatibility ul { margin-block: .45rem 0; padding-inline-start: 1.4rem; }
-.compatibility code { overflow-wrap: anywhere; }
-.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
-.field { display: block; font-weight: 650; margin-bottom: .35rem; }
-select, input[type="file"], input[type="text"], input[type="password"] {
-  width: 100%; min-width: 0; min-height: 2.8rem; padding: .45rem .7rem;
-  border: 1px solid #6a6975; border-radius: .5rem; color: var(--ink);
-  background: var(--field); font: inherit;
-}
-input[type="file"] { padding: .3rem; }
-input::file-selector-button {
-  min-height: 2.15rem; margin-inline-end: .6rem; padding: 0 .6rem; border: 0;
-  border-radius: .35rem; background: var(--line); color: var(--ink); font: inherit; cursor: pointer;
-}
-[aria-invalid="true"] { border-color: var(--error); }
-.button {
-  display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center;
-  padding: .45rem .9rem; border-radius: .55rem; border: 1px solid transparent;
-  background: var(--accent); color: #232918; text-decoration: none; font: inherit; font-weight: 750; cursor: pointer;
-}
-.button:hover { background: var(--focus); }
-.close { background: transparent; color: var(--muted); border-color: var(--line); }
-.close:hover { background: var(--line); color: var(--ink); }
-@media (max-width: 43rem) {
-  .shell { display: block; }
-  .sidebar { padding: .7rem 1.25rem; border-inline-end: 0; border-block-end: 1px solid var(--line); }
-  nav { display: flex; flex-wrap: wrap; margin-block: .75rem 0; }
-  .sidebar-slot { margin-top: .65rem; padding: .65rem .45rem 0; }
-  .panel { margin-top: 1.4rem; }
-}
-@media (max-width: 24rem) { .options { grid-template-columns: 1fr; } }
-"""
-
-priv fn sidebar_slot(page: Page) -> str {
-    // The jobs page carries the panel in its main column instead.
-    if page is .Jobs { "" } else { "<div class=\"sidebar-slot\">${SIDEBAR_MARK}</div>" }
+/// The paper and ink of a section. See docs/design/.
+priv fn stock(page: Page) -> str {
+    match page {
+        .Search => "search",
+        .Latest => "latest",
+        .Convert => "convert",
+        .Settings => "settings",
+        .Overview => "overview",
+        .Jobs => "overview",
+        .Missing => "overview",
+    }
 }
 
-priv fn current(active: bool) -> str {
-    if active { " aria-current=\"page\"" } else { "" }
+priv fn section_link(href: str, stock: str, label: str, kanji: str, active: bool) -> str {
+    let current = if active { " aria-current=\"page\"" } else { "" }
+    "<a href=\"${href}\" data-stock=\"${stock}\"${current}><b>${label}</b><span lang=\"ja\" aria-hidden=\"true\">${kanji}</span></a>"
+}
+
+priv fn masthead(heading: str, kanji: str) -> str {
+    "<div class=\"mast\"><h1>${heading}</h1><span class=\"ja screen\" lang=\"ja\" aria-hidden=\"true\">${kanji}</span></div>"
 }
 
 priv fn document(page: Page, heading: str, move content: str, move status: str = "", move head: str = "") -> str {
     let name = inkpipe.domain.name()
-    let search = current(page is .Search)
-    let latest = current(page is .Latest)
-    let conversion = current(page is .Convert)
-    let settings = current(page is .Settings)
-    let slot = sidebar_slot(page)
+    let overview = section_link("/", "overview", "Overview", "目次", page is .Overview)
+    let search = section_link("/search", "search", "Search", "検索", page is .Search)
+    let latest = section_link("/latest", "latest", "Latest", "新着", page is .Latest)
+    let conversion = section_link("/convert", "convert", "Convert", "変換", page is .Convert)
+    let settings = section_link("/settings", "settings", "Settings", "設定", page is .Settings)
+    // Overview and the missing page draw their own heading.
+    let mast = match page {
+        .Search => masthead(heading, "検索"),
+        .Latest => masthead(heading, "新着"),
+        .Convert => masthead(heading, "変換"),
+        .Settings => masthead(heading, "設定"),
+        .Jobs => masthead(heading, "進行"),
+        .Overview => "<h1 class=\"vh\">${heading}</h1>",
+        .Missing => "",
+    }
+    // Overview and the jobs page carry the panel in their main column instead.
+    let slot = if page is .Overview || page is .Jobs { "<div class=\"edge-tail\" aria-hidden=\"true\"></div>" } else { SIDEBAR_MARK.clone() }
+    let paper = stock(page)
     """
     <!doctype html>
     <html lang="en">
     <head>
       <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
       <title>${heading} · ${name}</title>
-      <style>${STYLE}${JOBS_STYLE}</style>
+      <link rel="stylesheet" href="${STYLE_URL}">
       ${head}
     </head>
-    <body>
-      <a class="skip" href="#content">Skip to content</a>
-      <div class="shell">
-        <aside class="sidebar">
-          <a class="brand" href="/">
-            <span class="brand-mark" aria-hidden="true">▮</span>
-            ${name}
-          </a>
-          <nav aria-label="Main navigation">
-            <a href="/"${search}>Search</a>
-            <a href="/latest"${latest}>Latest</a>
-            <a href="/convert"${conversion}>Conversion</a>
-            <a href="/settings"${settings}>Settings</a>
-          </nav>
-          ${slot}
-        </aside>
-        <main id="content" tabindex="-1">
-          <h1>${heading}</h1>
-          ${status}
-          ${content}
-        </main>
-      </div>
+    <body data-stock="${paper}">
+      <a class="skip rev" data-stock="overview" href="#content">Skip to content</a>
+      <header class="top" data-stock="overview">
+        <a class="brand" href="/">${name}</a>
+      </header>
+      <nav class="edge" aria-label="Main navigation">
+        ${overview}
+        ${search}
+        ${latest}
+        ${conversion}
+        ${settings}
+      </nav>
+      ${slot}
+      <main id="content" tabindex="-1">
+        ${mast}
+        ${status}
+        ${content}
+      </main>
     </body>
     </html>
     """
 }
 
+/// What `/` shows. It asks no provider anything: Latest is a link.
+priv fn overview() -> str {
+    // The jobs panel is empty for a request that may not see jobs, so nothing may sit beside it.
+    document(.Overview, "Overview", """
+    <div class="spread">
+      <section class="koma k-search" data-stock="search" aria-labelledby="find-title">
+        <h2 id="find-title"><label for="q">Find something to read</label><span lang="ja" aria-hidden="true">検索</span></h2>
+        <form action="/search" method="get" role="search">
+          <input id="q" name="q" type="search" required placeholder="Title or author">
+          <button class="button" type="submit">Search</button>
+        </form>
+      </section>
+      <section class="koma k-convert" data-stock="convert" aria-labelledby="convert-title">
+        <div class="ramp" aria-hidden="true"></div>
+        <h2 id="convert-title">Convert<span lang="ja" aria-hidden="true">変換</span></h2>
+        <p>Make a Kobo book from a CBZ.</p>
+        <p><a class="button" href="/convert">Choose a file</a></p>
+      </section>
+      <div class="koma k-jobs" data-stock="overview">${PAGE_MARK}</div>
+      <section class="koma k-latest" data-stock="latest" aria-labelledby="latest-title">
+        <h2 id="latest-title"><a href="/latest">Latest</a></h2>
+        <p>Recent comic releases from your indexers. They are asked when you open Latest, and can take up to 30 seconds.</p>
+        <p><a class="button" href="/latest">Show the latest releases</a></p>
+        <span class="huge" lang="ja" aria-hidden="true">新着</span>
+      </section>
+    </div>
+    """)
+}
+
 priv fn missing() -> str {
     document(.Missing, "Page not found", """
-    <section class="panel" aria-labelledby="missing-title">
-      <h2 id="missing-title">This page is unavailable</h2>
-      <p class="hint">Check the address or return to search.</p>
-      <a class="button" href="/">Back to search</a>
-    </section>
+    <div class="void">
+      <span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
+      <h1>This page is missing</h1>
+      <p class="lede">Rakuchō is what a printer calls a book bound with a page left out. Check the address, or start again from the overview.</p>
+      <a class="button" href="/">Go to the overview</a>
+    </div>
     """)
 }

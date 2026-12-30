@@ -469,7 +469,9 @@ test "upgrades and state changes require a well formed same-origin local request
                 let rebound = exchange(port, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n")?
                 assert rebound.starts_with("HTTP/1.1 200") && !rebound.contains("Private") && !rebound.contains("inkpipe:jobs")
                 let own = call(port, "GET", "/jobs")?
-                assert own.contains("<h1>Jobs</h1>") && own.contains("<details class=\"jobs\" open>")
+                assert own.contains("<h1>Jobs</h1>")
+                // Shown in the page itself, not behind the popover button.
+                assert own.contains("<section class=\"jobs\" id=\"jobs\" data-stock=\"overview\" aria-label=\"Jobs\">")
                 assert own.contains("action=\"/jobs/clear-active\"") && own.contains("action=\"/jobs/clear\"")
                 let head = call(port, "HEAD", "/jobs")?
                 assert head.starts_with("HTTP/1.1 200") && body_of(head) == ""
@@ -836,7 +838,7 @@ test "a panel update replaces only the contents, and only when something changed
                 defer client.close()
                 let first = message(mut client)?
                 assert first.contains("<span id=\"jobs-counts\" hx-swap-oob=\"innerHTML\">1 active, 0 finished</span>")
-                assert first.contains("<div id=\"jobs-list\" hx-swap-oob=\"innerHTML\"><ul>")
+                assert first.contains("<div id=\"jobs-list\" hx-swap-oob=\"innerHTML\"><h3>Active")
                 assert !first.contains("tabindex")
                 // Shows the same, so nothing but the heartbeat follows.
                 assert Jobs.update(job.id, stage(.Downloading, 42.2))?
@@ -883,7 +885,7 @@ test "a change that lands while the list is read is not lost" {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-jobs")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
-        for (target, wanted) in [("/api/jobs/ws", "\"title\":\"late\""), ("/jobs/ws", "<strong>late</strong>")] {
+        for (target, wanted) in [("/api/jobs/ws", "\"title\":\"late\""), ("/jobs/ws", "<p class=\"name\">late</p>")] {
             let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
             defer std.sys.Net.close_quiet(move listener)
             let port = std.sys.Net.local_port(listener)?
@@ -1070,5 +1072,12 @@ test "a change is refused until recovery has run, even once the database is free
             let jobs = Jobs.list()?
             assert jobs.len() == 1 && jobs[0].stage == .Uploading
         }
+    }
+}
+
+test "each stage fills its own cells" {
+    let stages: Vec<inkpipe.store.JobStage> = [.Uploading, .DebridProcessing, .Downloading, .Converting, .UploadingCopyparty, .Done]
+    for index in 0..stages.len() {
+        assert stages_behind(stages[index]) == index
     }
 }

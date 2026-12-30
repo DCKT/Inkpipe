@@ -1,0 +1,3 @@
+/* For a page that reloads itself: the press holds still, and reloading does not turn the page. */
+@view-transition { navigation: none; }
+.press .strip, .press .glyph, .press .print { animation: none !important; }

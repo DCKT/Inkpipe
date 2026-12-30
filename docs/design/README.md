@@ -1,6 +1,6 @@
 # Koguchi: a design direction for Inkpipe
 
-Open [`prototype/index.html`](prototype/index.html). It is plain HTML and one stylesheet, with fictional data and no JavaScript. Nothing in the Blood app has changed.
+Open [`prototype/index.html`](prototype/index.html). It is plain HTML and one stylesheet, with fictional data and no JavaScript. The Blood app now follows it; see [the shell](../../blood/web/shell/README.md).
 
 ## Concept
 

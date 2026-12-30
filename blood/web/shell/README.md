@@ -1,11 +1,14 @@
-# C3 browser shell
+# Browser shell
 
-The Blood server renders Search at `/`, Latest at `/latest` and Book conversion at
-`/convert`. [discovery_view.blood](discovery_view.blood) renders the
+The Blood server renders Overview at `/`, Search at `/search`, Latest at `/latest`,
+Book conversion at `/convert`, Settings at `/settings` and jobs at `/jobs`.
+[discovery_view.blood](discovery_view.blood) renders the
 [result pages](../../features/discovery/README.md).
 Navigation, history, file selection and form submission use native browser
 controls. The layout includes the navigation, the sidebar's [jobs panel](../../features/jobs/README.md), a skip
-link, an in-page status toast and a 404 view. Errors appear inside their form.
+link, in-page status messages and a 404 view. Form errors appear with their form:
+settings errors inside it, the conversion form's error above it. Overview asks Prowlarr
+nothing: it has a search box, a link to Latest, Convert and the jobs panel.
 
 ## Book conversion
 
@@ -23,7 +26,7 @@ responds without performing filesystem, network or process operations.
 The [native server](../../app/server/main.blood) delegates to the shell through
 `ShellBrowser` after checking registered API routes and exact static assets.
 
-The shell handles GET and HEAD for `/`, the search form. Other GET and HEAD requests outside
+The shell handles GET and HEAD for `/` and `/assets/`. Other GET and HEAD requests outside
 `/api` receive HTML 404 when their Accept header includes `text/html`. The caller
 owns transport framing, HEAD body suppression, API routing and assets.
 
@@ -34,6 +37,32 @@ The browser controls committed navigation, so a response from an abandoned
 navigation cannot replace the current page. No POST result is stored on the
 server. Scripts are limited to the pinned htmx files, on the conversion status
 page and, when the jobs panel is live, on every page.
+
+## Look and assets
+
+The pages follow the [Koguchi design](../../../docs/design/README.md), in a day and
+a night edition ([ADR 0010](../../../docs/adr/0010-blood-day-and-night-editions.md)).
+The stylesheet, the ramp image and three subset fonts live in [assets](assets/),
+with the font licences beside them. Blood 0.0.25 cannot embed a file, so
+[assets_data.blood](assets_data.blood) holds them as base64. After changing
+anything in `assets/`, run this from `blood/` and commit the result:
+
+```sh
+blood run inkpipe.embed.main
+```
+
+The test "the embedded files match their sources" fails until you do. Each file is
+served at a URL carrying a hash of its contents, cached for a year, with its type
+and `nosniff`. `INKPIPE_ASSET_DIR` is needed only for htmx.
+
+The content policy allows styles, fonts and the image by exact URL, with no
+`unsafe-inline`. A request whose local origin cannot be established gets `'self'`
+instead. No markup carries a `style` attribute.
+
+Fallbacks: without `:has()` the drop zone and fore-edge lose their selected-state
+extras, without popover support the jobs panel stays in the page, and without view
+transitions pages simply change. Under `prefers-reduced-motion` the press changes
+page every two seconds without sliding, and forced colours keep borders and text.
 
 The [B2 standalone proof](../host/README.md) retains the pinned Wasm host. Its
 controls and transport demonstration run separately from this form. Live

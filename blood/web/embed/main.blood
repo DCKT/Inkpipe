@@ -1,0 +1,7 @@
+namespace inkpipe.embed
+
+/// Writes the shell's embedded files. Run from `blood/`: `blood run inkpipe.embed.main`.
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = inkpipe.web.shell.render_assets(inkpipe.web.shell.ASSET_SOURCES)?
+    std.sys.write_text(inkpipe.web.shell.ASSET_MODULE, text)?
+}
