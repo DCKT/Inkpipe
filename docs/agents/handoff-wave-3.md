@@ -176,7 +176,8 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   worktree was removed and its branch retained.
 - D7 started in `../inkpipe-blood-d7` from
   `938c0068d9a8bb33bff5541230d7f65eb4f9b0b0` with `gpt-6.2-sol` at medium
-  effort. Browser push remains blocked and the owner decision for E5 is pending.
+  effort. The owner approved Telegram-only E5 for now. E3 stays blocked and
+  the two-channel acceptance case remains pending.
 
 ## D3 resolution
 

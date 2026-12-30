@@ -432,16 +432,20 @@ order for unconverted files. A failed sibling job must not remove a successful u
 
 ### Wave 4 · Restore watches and notifications
 
+The owner approved Telegram-only E5 for now. E3 remains blocked on the
+browser host bindings. Keep the two-channel acceptance case pending until
+browser push is available.
+
 | ID  | Depends on  | Sol deliverable                                                                                                              | Astra acceptance test                                                                                                                                                            |
 | --- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | E1  | D2, D5      | `features/watches/` CRUD, detail, filter editor, unread badge, acknowledge one/all, manual trigger and shared match service. | Enforce 300-second minimum and AND across groups. Race two triggers and require one insert per `(watch_id, guid)`. Preserve magnet and download URL fallback.                    |
 | E2  | E1          | `watcher/` separate scheduler executable using the same store and match service.                                             | With a fake clock verify cadence and disabled watches. Race manual and scheduled runs. Only the successful insert emits an alert. Kill the watcher and keep serving HTTP.        |
 | E3  | E1, B2 push | `features/push/` subscription APIs, browser controls, worker asset and Web Push delivery via established libraries.          | Preserve VAPID identity, reject corrupt key files without replacement, prevent lost concurrent updates, prune 404/410 endpoints and test click-through.                          |
 | E4  | E1          | `features/telegram/` test message, notification formatting and server-side callback polling.                                 | Check five buttons plus overflow summary and optional public URL. Reject wrong chats and replayed actions. Verify download outcome, acknowledgement and auto-pause.              |
-| E5  | E2, E3, E4  | Integrator wires the same notification service to both manual and scheduled matches.                                         | A folder selects download, an empty folder selects save-magnet. Exercise both actions from web and Telegram. A broken channel must not suppress the other or duplicate an alert. |
+| E5  | E2, E4      | Wire the same Telegram notification service to manual and scheduled matches.                                              | A folder selects download, an empty folder selects save-magnet. Exercise both actions from web and Telegram. A channel failure cannot duplicate an alert. |
 
-**Milestone 3.** Start both native processes on a fixture database. Simulate a new release,
-observe one alert and the expected notification per channel, act on it via Telegram, then restart.
+**Milestone 3, Telegram scope.** Start both native processes on a fixture database. Simulate a new release,
+observe one alert and one Telegram notification, act on it via Telegram, then restart.
 Verify that the watch stays paused and the same GUID produces no second notification.
 Use local sinks for all automated messages and callbacks.
 
