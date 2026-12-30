@@ -1,9 +1,15 @@
 namespace inkpipe.discovery
 
 priv const REMEMBERED: u64 = 8
+priv const MAX_ACTION: u64 = 512
 priv const LIFETIME_NS: u64 = 600_000_000_000
 
-pub struct Snapshot<T> { priv token: str, priv until: u64, priv value: T }
+pub struct Snapshot<T> {
+    priv token: str,
+    priv until: u64,
+    priv value: T,
+    priv admitted: Set<u64> = [],
+}
 
 /// The latest result sets shown to browser clients. A caller bounds the size of each set.
 pub fn Snapshots.new<T: std.Portable>() -> std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>> {
@@ -21,14 +27,26 @@ pub fn Snapshots.remember<T: std.Clone + std.Portable>(snapshots: std.sync.Share
     }
 }
 
-/// Remove a token only after its work enters the queue. Enqueue must be non-blocking.
-pub fn Snapshots.admit<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str, enqueue: () -> bool)
-    -> Option<bool> needs { std.sys.Clock } {
+/// A successful admission consumes the token. If an action is given, only that
+/// action is consumed and the snapshot remains readable. Enqueue must be non-blocking.
+pub fn Snapshots.admit<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str,
+    enqueue: () -> bool, action: Option<u64> = .None) -> Option<bool> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    snapshots.with_mutex { mut recent => admit_snapshot(mut recent, token, now, enqueue) }
+    snapshots.with_mutex { mut recent => admit_snapshot(mut recent, token, now, enqueue, action) }
 }
 
-priv fn admit_snapshot<T>(mut recent: Vec<Snapshot<T>>, token: str, now: u64, enqueue: () -> bool) -> Option<bool> {
+priv fn admit_snapshot<T>(mut recent: Vec<Snapshot<T>>, token: str, now: u64, enqueue: () -> bool, action: Option<u64>) -> Option<bool> {
+    if action is .Some(key) {
+        if key > MAX_ACTION { return .None }
+        for snapshot in mut recent {
+            if snapshot.token != token || snapshot.until <= now { continue }
+            if snapshot.admitted.contains(key) { return .None }
+            if !enqueue() { return .Some(false) }
+            let _ = snapshot.admitted.insert(key)
+            return .Some(true)
+        }
+        return .None
+    }
     for i in 0..recent.len() {
         if recent[i].token != token || recent[i].until <= now { continue }
         if !enqueue() { return .Some(false) }
@@ -36,6 +54,18 @@ priv fn admit_snapshot<T>(mut recent: Vec<Snapshot<T>>, token: str, now: u64, en
         return .Some(true)
     }
     .None
+}
+
+/// Release an action whose work could not be admitted. The token can be tried again.
+pub fn Snapshots.release_action<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str, action: u64) {
+    snapshots.with_mutex { mut recent =>
+        for snapshot in mut recent {
+            if snapshot.token == token {
+                let _ = snapshot.admitted.remove(action)
+                break
+            }
+        }
+    }
 }
 
 pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str) -> Option<T> needs { std.sys.Clock } {
@@ -90,5 +120,22 @@ test "discovery admission keeps a refused token and consumes an accepted token o
         assert Snapshots.admit(snapshots, token, { => true }) == .Some(true)
         assert Snapshots.read(snapshots, token).is_none()
         assert Snapshots.admit(snapshots, token, { => assert false; true }).is_none()
+    }
+}
+
+
+test "discovery action admission keeps the result list and allows distinct actions" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let snapshots = Snapshots.new<str>()
+        defer Snapshots.close(move snapshots)
+        let token = Snapshots.remember(snapshots, "releases") ?? ""
+        assert Snapshots.admit(snapshots, token, { => false }, .Some(0)) == .Some(false)
+        assert Snapshots.admit(snapshots, token, { => true }, .Some(0)) == .Some(true)
+        assert Snapshots.admit(snapshots, token, { => assert false; true }, .Some(0)).is_none()
+        assert Snapshots.admit(snapshots, token, { => true }, .Some(1)) == .Some(true)
+        Snapshots.release_action(snapshots, token, 0)
+        assert Snapshots.admit(snapshots, token, { => true }, .Some(0)) == .Some(true)
+        assert Snapshots.admit(snapshots, token, { => assert false; true }, .Some(1)).is_none()
+        assert Snapshots.read(snapshots, token) == .Some("releases")
     }
 }
