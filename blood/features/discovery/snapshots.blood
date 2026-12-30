@@ -56,6 +56,18 @@ priv fn admit_snapshot<T>(mut recent: Vec<Snapshot<T>>, token: str, now: u64, en
     .None
 }
 
+/// Release an action whose work could not be admitted. The token can be tried again.
+pub fn Snapshots.release_action<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str, action: u64) {
+    snapshots.with_mutex { mut recent =>
+        for snapshot in mut recent {
+            if snapshot.token == token {
+                let _ = snapshot.admitted.remove(action)
+                break
+            }
+        }
+    }
+}
+
 pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str) -> Option<T> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let result = std.sync.Mutex.new(Option<T>.None)
@@ -121,6 +133,9 @@ test "discovery action admission keeps the result list and allows distinct actio
         assert Snapshots.admit(snapshots, token, { => true }, .Some(0)) == .Some(true)
         assert Snapshots.admit(snapshots, token, { => assert false; true }, .Some(0)).is_none()
         assert Snapshots.admit(snapshots, token, { => true }, .Some(1)) == .Some(true)
+        Snapshots.release_action(snapshots, token, 0)
+        assert Snapshots.admit(snapshots, token, { => true }, .Some(0)) == .Some(true)
+        assert Snapshots.admit(snapshots, token, { => assert false; true }, .Some(1)).is_none()
         assert Snapshots.read(snapshots, token) == .Some("releases")
     }
 }
