@@ -9,7 +9,7 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 | Branch         | Worktree              | State                                                                                                          |
 | -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `blood/wave-2` | the main checkout     | Integrated base. C5, D1, D2 and Koguchi are merged. All checks passed at `982c06ab57`; only docs changed since |
-| `blood/d3`     | `../inkpipe-blood-d3` | Copyparty. `d997fd77b9` or later. Not merged                                                                   |
+| `blood/d3`     | `../inkpipe-blood-d3` | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`.                                                                   |
 | `blood/d4`     | `../inkpipe-blood-d4` | Komga. `a68e29afed` or later, with the approved seam `e43fea033c` merged in. Not merged                        |
 
 Merge D3 first, then D4. Expect conflicts in `main.blood`, `workspace.blood`, `package.blood`
@@ -42,7 +42,13 @@ files and the docs tables. `assets_data.blood` is generated: rerun `blood run in
   both at `d73424dc261db691375fefc890396d17ef01902f`. The two regression
   probes failed on the old code and the 29 affected delivery tests passed
   after the fixes. Authorized package fetch verified five dependencies with
-  no lockfile change. Complete checks and a fresh review remain.
+  no lockfile change. Sol passed five uncached suites at 215/215 and all other
+  required local checks. A fresh `gpt-6.3-astra` at medium effort approved
+  `d73424dc261db691375fefc890396d17ef01902f` with independent loopback
+  results, N1 and N2 mutation failures, and an uncached 215/215 suite.
+- D3 merged locally as `5860c0d6a367c4ec47ff5c558a73cd5848d4d86c`. Its
+  post-merge gates passed, including five uncached Blood runs at 215/215,
+  1,132 Bun tests and the CI smoke. The plan records the full results.
 - D4 Sol completed the requested browser matrix. All 54 healthy covers
   appeared on each run with a single stuck cover. The fourth suite showed a
   flaky provider hit-count assertion. Sol synchronized the test with the
@@ -58,7 +64,7 @@ files and the docs tables. `assets_data.blood` is generated: rerun `blood run in
 - The owner approved restoring the per-result Save to AllDebrid action in
   Search and Latest for D5, using the approved button style.
 
-## D3, what is left
+## D3 resolution
 
 Reviews: Opus approved the seam `7e3eadaf49`, `12e459cd7d` and `e43fea033c`, and approved
 `98c86642b8` with minor findings. Those were fixed in `d70e444882` and `d997fd77b9`. GPT-6.2 Sol
