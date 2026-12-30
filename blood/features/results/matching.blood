@@ -1,0 +1,162 @@
+namespace inkpipe.results
+
+priv const MAX_ROWS: u64 = 512
+priv const MAX_TITLE_BYTES: u64 = 512
+priv const MAX_POSTINGS: u64 = 1_000_000
+priv const MAX_VISITS: u64 = 2_000_000
+
+/// Only the labels need to outlive this request. A failed Komga lookup leaves discovery usable.
+pub fn owned(releases: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.AppConfig)
+    -> Vec<Option<inkpipe.domain.ReleaseOwnership>> needs { std.sys.Clock, std.sys.Process } {
+    if releases.len == 0 || !inkpipe.komga.configured(config.komga) || std.tasks.scope_cancelled() { return [] }
+    let catalog = try {
+        inkpipe.komga.series_catalog(config.komga, inkpipe.komga.ProviderLimits {
+            timeout_ms: 3_000, deadline_ms: 5_000,
+            max_body: 2_097_152, max_total_body: 8_388_608, max_values: 50_000,
+        })?
+    } catch { inkpipe.komga.KomgaError.NotConfigured | inkpipe.komga.KomgaError.Failed { .. } => return [] }
+    let series = catalog.series.view_of()
+    let index = build_index(series)
+    let out = Vec<Option<inkpipe.domain.ReleaseOwnership>>.new()
+    let visits = MAX_VISITS
+    for i in 0..std.num.min<u64>(releases.len, MAX_ROWS) {
+        if visits == 0 || std.tasks.scope_cancelled() { break }
+        let title = releases[i].title
+        if title == "" || title.len() > MAX_TITLE_BYTES {
+            out.push(.None)
+            continue
+        }
+        let name = inkpipe.domain.clean_title(title)
+        let result = best_match(name, index, mut visits)
+        out.push(result.map({ move i => display_match(series[i], config) }))
+    }
+    out
+}
+
+priv fn display_match(series: inkpipe.domain.SeriesName, config: inkpipe.domain.AppConfig) -> inkpipe.domain.ReleaseOwnership {
+    let name = if series.title != "" && series.title.len() <= MAX_TITLE_BYTES { series.title.clone() }
+        else if series.name != "" && series.name.len() <= MAX_TITLE_BYTES { series.name.clone() }
+        else { "…" }
+    for secret in [config.prowlarr.api_key.trim(), config.alldebrid.api_key.trim(), config.copyparty.password.clone(),
+        config.annas_archive.api_key.trim(), config.telegram.bot_token.trim()] {
+        if secret != "" { name = name.replace(secret, "…") }
+    }
+    let end = name.floor_char_boundary(std.num.min<u64>(name.len(), MAX_TITLE_BYTES))
+    inkpipe.domain.ReleaseOwnership { series_name: name[0..end].clone(), books_count: series.books_count }
+}
+
+@derive(Copy)
+priv struct Posting {
+    variant: u64,
+    previous: Option<u64>,
+}
+
+@derive(Copy)
+priv struct Variant {
+    series: u64,
+    count: u64,
+}
+
+priv struct Index {
+    heads: Map<u64, u64> = Map.new(),
+    postings: Vec<Posting> = [],
+    variants: Vec<Variant> = [],
+}
+
+priv fn add_variant(mut index: Index, name: str, series: u64) -> bool {
+    if name.len() > MAX_TITLE_BYTES { return true }
+    let grams = inkpipe.domain.title_trigrams(name)
+    if grams.len() > MAX_POSTINGS - index.postings.len() { return false }
+    let variant = index.variants.len()
+    index.variants.push(Variant { series, count: grams.len() })
+    for gram in grams.items_view() {
+        let previous = index.heads.lookup(gram)
+        index.heads.insert(gram, index.postings.len())
+        index.postings.push(Posting { variant, previous })
+    }
+    true
+}
+
+priv fn build_index(series: [inkpipe.domain.SeriesName]) -> Index {
+    let index = Index {}
+    for i in 0..series.len {
+        if std.tasks.scope_cancelled() { break }
+        if !add_variant(mut index, series[i].name, i) { break }
+        if series[i].title != series[i].name && !add_variant(mut index, series[i].title, i) { break }
+    }
+    index
+}
+
+priv fn best_match(title: str, index: Index, mut visits: u64) -> Option<u64> {
+    let grams = inkpipe.domain.title_trigrams(title)
+    let overlaps = Map<u64, u64>.new()
+    for gram in grams.items_view() {
+        let at = index.heads.lookup(gram)
+        while at is .Some(position) {
+            if visits == 0 { return .None }
+            visits -= 1
+            let posting = index.postings[position]
+            overlaps.insert(posting.variant, (overlaps.lookup(posting.variant) ?? 0) + 1)
+            at = posting.previous
+        }
+        if std.tasks.scope_cancelled() { return .None }
+    }
+    let best: Option<u64> = .None
+    let best_score = 0.0
+    let keys = overlaps.keys_view()
+    let counts = overlaps.values_view()
+    for i in 0..keys.len {
+        let variant = index.variants[keys[i]]
+        let score = inkpipe.domain.trigram_similarity(grams.len(), variant.count, counts[i])
+        if score < inkpipe.domain.MATCH_THRESHOLD { continue }
+        if best is .Some(prior) && (score < best_score || (score == best_score && variant.series >= prior)) { continue }
+        best = .Some(variant.series)
+        best_score = score
+    }
+    best
+}
+
+test "Komga result index agrees with the legacy matcher and stops before scoring an incomplete row" {
+    let series: Vec<inkpipe.domain.SeriesName> = [
+        inkpipe.domain.SeriesName { id: "first", name: "Cosmic Deer", title: "Star Field", books_count: 7 },
+        inkpipe.domain.SeriesName { id: "second", name: "Star Field", title: "Burning Comet", books_count: 3 },
+        inkpipe.domain.SeriesName { id: "third", name: "Coppermills", title: "Firefly", books_count: 1 },
+        inkpipe.domain.SeriesName { id: "fourth", name: "星をみるひと", title: "Hoshi", books_count: 1 },
+    ]
+    let index = build_index(series.view_of())
+    let visits = MAX_VISITS
+    for release in ["[Comic] Star Field v04.cbz", "Burning Comet", "Copper v01", "xyz", "星をみるひと v1"] {
+        let baseline = inkpipe.domain.find_best_match(release, series.view_of())
+        let actual = best_match(inkpipe.domain.clean_title(release), index, mut visits)
+        assert actual.map({ move i => series[i].id.clone() }) == baseline.map({ move hit => hit.series_id.clone() })
+    }
+    assert best_match("Star Field", index, mut visits) == .Some(0)
+    assert best_match("Copper", index, mut visits) == .Some(2)
+    let almost_empty = 1u64
+    assert best_match("Star Field", index, mut almost_empty).is_none() && almost_empty == 0
+}
+
+test "Komga match labels never display a clipped configured credential" {
+    let config = inkpipe.domain.AppConfig {
+        prowlarr: inkpipe.domain.ProwlarrConfig { api_key: "synthetic-boundary-key" },
+        alldebrid: inkpipe.domain.AlldebridConfig { api_key: "fixture-debrid" },
+    }
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "Abyss Observatory fixture-debrid",
+        title: "${std.text.repeat("é", 251)}synthetic-boundary-key", books_count: 7,
+    }
+    let label = display_match(series, config)
+    assert !label.series_name.contains("synthetic-")
+    assert label.series_name == "Abyss Observatory …" && label.books_count == 7
+
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "", title: std.text.repeat("界", 171), books_count: 7,
+    }
+    assert display_match(series, config).series_name == "…"
+
+    let short_key = inkpipe.domain.AppConfig { prowlarr: inkpipe.domain.ProwlarrConfig { api_key: "x" } }
+    let series = inkpipe.domain.SeriesName {
+        id: "test", name: "Abyss Observatory", title: std.text.repeat("x", MAX_TITLE_BYTES), books_count: 7,
+    }
+    assert display_match(series, short_key).series_name == std.text.repeat("…", 170)
+}

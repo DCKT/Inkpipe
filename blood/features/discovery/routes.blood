@@ -7,16 +7,16 @@ priv const PAGE_LATEST: u32 = 203
 
 priv const BUSY: str = "Too many searches are running. Try again shortly."
 
-/// These routes wait on Prowlarr, so they must not hold the application lock.
+/// These routes wait on providers, so they must not hold the application lock.
 pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
     fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
-        if !waits_on_prowlarr(path) { return inkpipe.convert.Unlocked.lane(method, path) }
+        if !waits_on_discovery(path) { return inkpipe.convert.Unlocked.lane(method, path) }
         .Some(inkpipe.convert.Lane { name: "discovery", running: 4 })
     }
 
     fn busy(req: http.Request) -> http.Response {
         let path = std.bytes.to_str(req.path()) ?? ""
-        if !waits_on_prowlarr(path) { return inkpipe.convert.Unlocked.busy(req) }
+        if !waits_on_discovery(path) { return inkpipe.convert.Unlocked.busy(req) }
         if path.starts_with("/api/") {
             return secured(http.Response.json(503, inkpipe.domain.ApiError.ProwlarrHttpError { message: BUSY }))
         }
@@ -26,7 +26,7 @@ pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked 
     }
 }
 
-priv fn waits_on_prowlarr(path: str) -> bool {
+priv fn waits_on_discovery(path: str) -> bool {
     path == "/api/search" || path == "/api/latest" || path == "/search" || path == "/latest"
 }
 
@@ -150,10 +150,13 @@ priv fn listing(limits: ProviderLimits, which: inkpipe.web.shell.Listing, query:
     match move found {
         .Ok(releases) => match downloads {
             .Some(enabled) => browser_results(enabled, which, query, releases.view_of(), config),
-            .None => page(200, which, query, .Results {
-                items: presented(move releases, config.prowlarr.api_key.trim()),
-                now_ms: std.sys.Clock.wall().ns / 1_000_000,
-            }),
+            .None => {
+                let items = presented(move releases, config.prowlarr.api_key.trim())
+                let owned = inkpipe.results.owned(items.view_of(), config)
+                secured(inkpipe.web.shell.listing_page(200, which, query, .Results {
+                    items: move items, now_ms: std.sys.Clock.wall().ns / 1_000_000,
+                }, [], .None, owned.view_of()))
+            },
         },
         .Err(.NotConfigured) => page(503, which, query, .Unconfigured),
         .Err(.Failed { message }) => page(502, which, query, .Failed { message: message.clone() }),

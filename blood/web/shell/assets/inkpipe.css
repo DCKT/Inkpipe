@@ -181,6 +181,8 @@ input[type="checkbox"]:checked::before { visibility: visible; }
 .releases tbody tr:hover { background-color: var(--field); }
 .releases tbody tr:has(.pick:checked):hover { background-color: var(--paper); }
 .releases .release-title { font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.releases .owned { display: block; margin-top: .25rem; font-size: .875rem; font-weight: 700; }
+.releases .owned::before { content: ""; display: inline-block; width: .55em; height: .8em; margin-inline-end: .45em; background: currentColor; vertical-align: -.05em; }
 .releases .release-title .hint { display: inline-block; margin: .25rem .75rem 0 0; font-size: .875rem; }
 .releases .release-title a { display: inline-flex; align-items: center; min-height: 2.75rem; margin-block: -.5rem; font-size: .9375rem; }
 .releases .right { text-align: end; white-space: nowrap; }
