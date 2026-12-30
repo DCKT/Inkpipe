@@ -80,10 +80,10 @@ priv fn watch_json(watch: inkpipe.store.Watch, unread: Option<i64> = .None) -> W
 priv fn alert_json(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig) -> AlertJson {
     AlertJson {
         id: alert.id, watch_id: alert.fields.watch_id,
-        guid: inkpipe.discovery.public_provider_text(alert.fields.guid, config.api_key),
+        guid: "alert-${alert.id.value}",
         title: inkpipe.discovery.public_provider_text(alert.fields.title, config.api_key),
-        magnet_url: inkpipe.discovery.public_provider_link(alert.fields.magnet_url ?? "", config),
-        download_url: inkpipe.discovery.public_provider_link(alert.fields.download_url ?? "", config),
+        magnet_url: alert_magnet(alert.fields.magnet_url ?? "", config),
+        download_url: inkpipe.discovery.public_torrent_link(alert.fields.download_url ?? "", config),
         size: alert.fields.size, seeders: alert.fields.seeders,
         indexer: inkpipe.discovery.public_provider_text(alert.fields.indexer, config.api_key),
         matched_at: alert.fields.matched_at, acknowledged: alert.fields.acknowledged,

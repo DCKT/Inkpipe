@@ -58,13 +58,43 @@ priv fn unchanged(before: MatchInput, after: MatchInput) -> bool {
         && std.json.encode(before.watch.fields.filter_groups) == std.json.encode(after.watch.fields.filter_groups)
 }
 
-/// A valid magnet is preferred, with the checked HTTP torrent as a fallback.
-/// Only a trusted Prowlarr-origin torrent can carry the saved key.
+priv fn encoded_hash(hash: str, length: u64, base32: bool = false) -> bool {
+    if hash.len() != length { return false }
+    for i in 0..length {
+        let byte = std.text.byte(hash, i)
+        let valid = if base32 { (byte >= 'a' && byte <= 'z') || (byte >= '2' && byte <= '7') }
+            else { (byte >= 'a' && byte <= 'f') || (byte >= '0' && byte <= '9') }
+        if !valid { return false }
+    }
+    true
+}
+
+priv fn torrent_topic(topic: str) -> bool {
+    let topic = std.text.ascii_lower_str(topic)
+    if topic.starts_with("urn:btih:") {
+        let hash = topic[9..topic.len()]
+        return encoded_hash(hash, 40) || encoded_hash(hash, 32, true)
+    }
+    topic.starts_with("urn:btmh:1220") && encoded_hash(topic[13..topic.len()], 64)
+}
+
+priv fn alert_magnet(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    if !link.starts_with("magnet:?") { return .None }
+    let .Some(safe) = inkpipe.discovery.public_provider_link(link, config) else { return .None }
+    let parsed = std.url.parse_view(safe) ?? return .None
+    if parsed.fragment.is_some() { return .None }
+    let query = link[8..link.len()].clone()
+    for field in std.text.split(query, "&").view_of() {
+        let topic = std.url.query_param(field, "xt") ?? continue
+        if torrent_topic(topic) { return .Some(safe.clone()) }
+    }
+    .None
+}
+
+/// Prefer a valid magnet, with a publicly usable torrent as the fallback.
 pub fn alert_target(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
-    let magnet = inkpipe.discovery.submitted_link(alert.fields.magnet_url ?? "", config)
-    if magnet.starts_with("magnet:") { return .Some(magnet) }
-    let torrent = inkpipe.discovery.submitted_link(alert.fields.download_url ?? "", config)
-    if torrent == "" { .None } else { .Some(torrent) }
+    if alert_magnet(alert.fields.magnet_url ?? "", config) is .Some(magnet) { return .Some(magnet.clone()) }
+    inkpipe.discovery.public_torrent_link(alert.fields.download_url ?? "", config)
 }
 
 priv fn matches(found: [inkpipe.domain.ProwlarrResult], snapshot: MatchInput, at: i64) -> Vec<inkpipe.store.AlertFields> fails { RunFailure } {
@@ -74,14 +104,12 @@ priv fn matches(found: [inkpipe.domain.ProwlarrResult], snapshot: MatchInput, at
         if std.tasks.scope_cancelled() { fail RunFailure.Cancelled }
         if !inkpipe.domain.matches_filter(result.title, snapshot.watch.fields.filter_groups.view_of()) { continue }
         if !seen.insert(result.guid.clone()) { continue }
-        let magnet = inkpipe.discovery.submitted_link(result.magnet_url ?? "", snapshot.prowlarr)
-        let torrent = inkpipe.discovery.submitted_link(result.download_url ?? "", snapshot.prowlarr)
         fields.push(inkpipe.store.AlertFields {
             watch_id: snapshot.watch.id, guid: result.guid.clone(),
             title: inkpipe.discovery.public_provider_text(result.title, snapshot.prowlarr.api_key),
             indexer: inkpipe.discovery.public_provider_text(result.indexer, snapshot.prowlarr.api_key),
-            magnet_url: if magnet.starts_with("magnet:") { .Some(magnet) } else { .None },
-            download_url: if torrent != "" { .Some(torrent) } else { .None },
+            magnet_url: alert_magnet(result.magnet_url ?? "", snapshot.prowlarr),
+            download_url: inkpipe.discovery.public_torrent_link(result.download_url ?? "", snapshot.prowlarr),
             size: result.size.to_f64(), seeders: result.seeders.to_f64(), matched_at: at,
         })
     }

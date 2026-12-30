@@ -24,16 +24,24 @@ requests and processes. Callers should dispatch notifications only for the
 returned rows. E5 wires notification dispatch.
 
 Matching uses case-insensitive title substrings and requires every group to
-pass. The two link kinds stay available to the server. `alert_target` prefers
-a valid magnet and falls back to a checked torrent URL. E5 should pass the
-current Prowlarr configuration to that helper before a transfer. Browser
-pages contain neither provider links nor raw alert GUIDs. Legacy JSON keeps
-the shape and clean links and redacts current credentials; the database does
-not track arbitrary secrets from prior configurations, so JSON cannot
-identify every possible historic credential in a previously stored value.
-E5 owns the Download and Save to AllDebrid controls. Browser push is pending.
+pass. `alert_target` prefers a magnet with a valid v1 or v2 BitTorrent topic
+and falls back to a checked public torrent URL. New alerts do not retain
+Prowlarr-origin torrent URLs or links with recognized credentials. Titles
+and indexers are sanitized using the settings at match time and again when
+read. Browser pages contain neither provider links nor raw alert GUIDs.
+Legacy JSON keeps its shape and uses `alert-<id>` as the stable string in
+`guid`. The raw GUID remains in SQLite for `(watch_id, guid)` deduplication.
+
+The schema is unchanged. For pre-existing alerts, reads omit links with
+recognizable credentials and links at the current Prowlarr origin. Arbitrary
+retired credentials in previously stored links or labels cannot be identified
+from the current configuration. E5 needs an explicit policy for historical
+links before sending them to a provider. E5 owns the Download and Save to
+AllDebrid controls. Browser push is pending.
 
 The server's focused Blood cases cover CRUD and minimum interval, native draft
 editing, overlapping manual requests, both link kinds, acknowledgement and
 cascade deletion, pause and settings races, cross-site access, the unread
-badge and the browser/JSON provider failure difference.
+badge and the browser/JSON provider failure difference. The review cases also
+cover an opaque Prowlarr URL through settings rotation, a historical GUID and
+a percent-encoded key parameter, and a valid torrent behind a malformed magnet.

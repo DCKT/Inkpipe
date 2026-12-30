@@ -105,6 +105,10 @@ priv fn has_provider_credential(link: str, keys: [str], label: bool = false) -> 
     true
 }
 
+priv fn same_origin(target: std.url.Url, base: std.url.Url) -> bool {
+    target.scheme == base.scheme && target.host == base.host && target.port == base.port
+}
+
 /// A credential-bearing torrent can go back only to the configured Prowlarr origin.
 priv fn checked_link(link: str, origin: Option<std.url.Url>, keys: [str]) -> str {
     if link.len() > MAX_LINK { return "" }
@@ -112,7 +116,7 @@ priv fn checked_link(link: str, origin: Option<std.url.Url>, keys: [str]) -> str
         return if has_provider_credential(link, keys) { "" } else { link.clone() }
     }
     let .Some(target) = web_target(link) else { return "" }
-    if origin is .Some(base) && target.scheme == base.scheme && target.host == base.host && target.port == base.port { return target.text.clone() }
+    if origin is .Some(base) && same_origin(target, base) { return target.text.clone() }
     if has_provider_credential(link, keys) || has_provider_credential(target.text, keys) { return "" }
     target.text.clone()
 }
@@ -245,4 +249,12 @@ pub fn public_provider_link(link: str, config: inkpipe.domain.ProwlarrConfig) ->
     let keys = credential_spellings(config.api_key.trim())
     let checked = checked_link(link, .None, keys.view_of())
     if checked == "" { .None } else { .Some(checked) }
+}
+
+/// Watch alerts can retain a publicly usable torrent only. A Prowlarr-origin
+/// link can carry provider access in its path as well as in its query string.
+pub fn public_torrent_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    let .Some(safe) = public_provider_link(link, config) else { return .None }
+    let .Some(target) = web_target(safe) else { return .None }
+    if web_target(config.url.trim()) is .Some(base) && same_origin(target, base) { .None } else { .Some(safe.clone()) }
 }
