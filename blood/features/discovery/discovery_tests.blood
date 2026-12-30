@@ -192,7 +192,7 @@ test "routes report missing configuration and provider errors in API and page fo
 }
 
 test "only the four provider routes leave the lock, and a full limit answers in their own form" {
-    provide { Concurrent, Full } {
+    provide { inkpipe.convert.NoUnlocked, Concurrent, Full } {
         let api = http.call(.Get, "/api/search?q=x")
         assert api.status == 503 && api.header("Cache-Control") == .Some("no-store")
         assert text_body(api).starts_with("{\"_tag\":\"ProwlarrHttpError\",\"message\":\"Too many searches")
@@ -201,10 +201,10 @@ test "only the four provider routes leave the lock, and a full limit answers in 
         assert page_body(page).contains("href=\"/search?q=berserk\">Try again</a>")
         assert page_body(http.call(.Get, "/latest")).contains("href=\"/latest\">Try again</a>")
         for path in ["/api/search", "/api/latest", "/search", "/latest"] {
-            assert inkpipe.convert.Unlocked.claims(.Get, path)
+            assert inkpipe.convert.Unlocked.lane(.Get, path).is_some()
         }
         for path in ["/", "/settings", "/api/settings", "/convert"] {
-            assert !inkpipe.convert.Unlocked.claims(.Get, path)
+            assert inkpipe.convert.Unlocked.lane(.Get, path).is_none()
         }
     }
 }
