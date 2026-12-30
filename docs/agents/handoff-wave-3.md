@@ -1,0 +1,109 @@
+# Wave 3 handoff, 2026-12-30
+
+The owner moved all remaining migration work from Claude Code to the Codex tab: **Sol at
+medium effort implements, a fresh Astra at medium effort reviews**. Read
+[the rules](blood-rules.md) and [the plan](../blood-migration.md) first.
+
+## State
+
+| Branch         | Worktree              | State                                                                                                          |
+| -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `blood/wave-2` | the main checkout     | Integrated base. C5, D1, D2 and Koguchi are merged. All checks passed at `982c06ab57`; only docs changed since |
+| `blood/d3`     | `../inkpipe-blood-d3` | Copyparty. `d997fd77b9` or later. Not merged                                                                   |
+| `blood/d4`     | `../inkpipe-blood-d4` | Komga. `a68e29afed` or later, with the approved seam `e43fea033c` merged in. Not merged                        |
+
+Merge D3 first, then D4. Expect conflicts in `main.blood`, `workspace.blood`, `package.blood`
+files and the docs tables. `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main`.
+
+## D3, what is left
+
+Reviews: Opus approved the seam `7e3eadaf49`, `12e459cd7d` and `e43fea033c`, and approved
+`98c86642b8` with minor findings. Those were fixed in `d70e444882` and `d997fd77b9`. GPT-6.2 Sol
+then read `d997fd77b9` without being able to run it, and asked for changes. **None of items 1 to 7
+is started.** Paths are in `blood/features/delivery/`.
+
+At `d997fd77b9`: frozen check, lint and all builds pass, and two uncached suites gave 212/212; a third
+was stopped, not failed. The Bun checks and the smoke steps last passed at `8948f04862`. Run the
+complete list on the final head. The D3 review column of the plan needs the reviews above.
+
+1. After a delete, a listing with an unusable entry (`{"dirs":[{}],"files":[],"perms":["read"]}`)
+   counts as "gone". Treat it as "could not be checked".
+2. `delivery_message` for `MayBeStored` must say, in every branch, to look before trying again. The
+   5xx branch does not. The file may be outside the requested folder.
+3. A size mismatch is `Failed`, but something was stored: make it `MayBeStored`, with wording that
+   also fits when more bytes were stored than sent.
+4. A local path that `http_upload` refuses, such as a relative one, is reported as "check the
+   Copyparty address and password". Name the file problem instead.
+5. The `discard_folder` comment and README promise that other people's additions stay. The real
+   guarantee: visible content stays; at most one file that the listing did not show, or that
+   arrived after it, can be lost.
+6. The rescan after mkdir answers 403 for every account without admin rights. Do not log that case.
+7. README: replace "never tried on a real Copyparty" with the results below.
+
+Accepted, do not change: explicit deletion checks the name and deletes in two requests; a failed
+listing after an explicit delete still reports success and logs; passwords under 12 characters are
+not redacted from folder names; the sweep relies on the private data directory.
+
+Nobody has yet undone the fixes for N2, N3, N5 and `lim=1` to see their tests fail. The final
+reviewer should.
+
+### Tried on a real Copyparty 1.20.29 (macOS, loopback, made-up files)
+
+The owner approved one download for this test. The program is deleted afterwards; ask again before
+downloading it another time. A Blood probe called the public delivery API at `d997fd77b9`, and
+every answer matched the files on disk.
+
+- mkdir gives 201, or 405 for an existing folder. The rescan gives 403 without admin rights.
+- A taken file name is stored as `<name>-<time>-<random>.<ext>`. A folder with the file's name gets
+  `put-<time>-<random>.bin` inside it. `rotf` files under a dated folder. `Elsewhere` and `renamed`
+  were right each time. A 20 MB upload was identical.
+- A PUT into a missing folder creates it. A cut PUT leaves a partial file under its real name.
+- `lim=1`: an empty folder goes; one hidden file goes with its folder; of two, one goes and the
+  folder stays; empty subfolders go too. `lim=0` does not limit. `lim=-1` removes nothing.
+- With `--uqe`, a folder named `.uqe/<base64 of ls&delete>/x` deleted the whole upload folder. Only
+  the exact spelling `/.uqe/` works, not `%2euqe` or `.UQE`. Inkpipe now refuses it.
+- No password in Copyparty's or Inkpipe's log.
+- Not tried: names that are not UTF-8 (APFS refuses them), `--up-site`, Linux, Windows.
+
+## D4, what is left
+
+Opus reviewed `8c188d77ed`: revise. The major finding was that one stuck cover blanked the healthy
+ones. The implementer addressed every finding in `10e8db92d0` and set the lanes to covers 3 running +
+3 waiting and pages 1 + 1 in `a68e29afed`. **That head has no review yet.**
+
+The implementer's results at `a68e29afed`: five consecutive uncached suites of 225/225, frozen check,
+lint, all builds, `bun run test`, typecheck and the smoke steps pass. Each of the ten behaviours that
+the reviewer found untested, and the parts of `cover_health.blood`, were undone and a test failed. Only
+"an answer ends the quiet period" is caught by the unit test alone. In Chrome, 60 covers with 5
+deliberately missing: no healthy cover refused, fast (0.6 s) or at 1.5 s each (31.2 s).
+
+1. Measure the two missing cases in a browser: a silent Komga, and one stuck cover among healthy ones
+   at 0, 0.5 and 1 s, also after a reload with and without cache. One stuck cover must cost one cover.
+   The scripts are in `/private/tmp/claude-501/s/120845865046/scratchpad/d4/` while that directory
+   lasts: `python3 fake.py`, then `python3 -u cdp.py run6.py`. The mode file takes `stuck:<delay>`.
+2. Put the results above in the D4 row of the plan, which still shows the older ones.
+3. Get the new head reviewed, then merge it after D3.
+
+Checked in headless Chrome at `8c188d77ed`: it matches the prototype, no sideways scroll from 320 to
+1440 px with 90-character names, lowest contrast 6.3:1, other pages answered in 6 ms during slow
+covers, the key is in no page or log.
+
+## After D3 and D4
+
+- D5, D6, D7, then Wave 4, in the plan's order. **D5** must identify the shown result list on the
+  server, because `downloadUrl` carries the Prowlarr key. The HTTP client has no download-to-file
+  call yet. D5 and D6 run as jobs, not as long requests: 47 of 48 handlers and all 14 lane places
+  are spoken for. Never retry a `MayBeStored` upload by itself. The picker gets no list when
+  `Listing.readable` is false. Producers must be joined before `close_lock`.
+- Ask the owner about: anything visible that the prototype does not show, browser push (E3 is
+  blocked), and every Wave 5 row. Linux and hosted CI have never run, because nothing is pushed.
+
+## Owner's standing constraints
+
+Commits stay local: no push, deploy or retirement of the Bun app. Synthetic data only, never
+`~/.inkpipe`. No Docker, no handwritten JavaScript or TypeScript, no standalone rar or unrar. Reuse
+`blood/dist/bin/kcc-rust` by absolute path and keep it (sha256 `7b53146f…`). Disk space is limited.
+The design is approved as it is. No one approves their own work.
+
+The demo at `http://127.0.0.1:4190` (fake Prowlarr on 3031) belongs to the owner's session. Leave it
+running and use other ports.

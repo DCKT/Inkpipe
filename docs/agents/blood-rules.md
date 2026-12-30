@@ -1,0 +1,88 @@
+# Rules for Blood implementers and reviewers
+
+Read first, in your worktree: AGENTS.md, CONTEXT.md, docs/blood-migration.md, blood/README.md,
+blood/features/convert/README.md, blood/web/shell/README.md, blood/app/server/README.md,
+blood/platform/http/README.md, blood/fixtures/legacy/README.md and compatibility.md. The legacy
+TypeScript under packages/ is the behaviour reference, including its tests.
+
+Toolchain: export PATH="$HOME/.blood/bin:$PATH" (blood 0.0.25). `blood guide TOPIC` teaches the
+language, `blood show SYMBOL` inspects code. Read-only upstream source at the pinned commit,
+with pkg/http and tests: /private/tmp/inkpipe-wave1-reference (temporary, may be gone). Converter binary, by absolute path:
+/Users/thomasdeconinck/Projects/perso/inkpipe/blood/dist/bin/kcc-rust. Never compile KCC.
+
+Boundaries
+
+- Work only in your own worktree. The main checkout and the other agent's worktree are read-only.
+- All new app code and tests are Blood. No handwritten JavaScript or TypeScript, not even in strings.
+  Unmodified htmx releases with the checksums in blood/web/host/README.md are allowed as operator
+  assets, and every page must still work without them.
+- No changes under packages/, repos/, blood/vendor/kcc or ../kcc.
+- No Docker, standalone rar/unrar or bypassing macOS protections. Never open ~/.inkpipe. Synthetic
+  data, loopback fake providers and a disposable INKPIPE_DATA_DIR only:
+  scratch=$(cd "$(mktemp -d)" && pwd -P); export INKPIPE_DATA_DIR="$scratch/data". Use PORT=0.
+- About 15 GB of disk is free. Do not prune shared caches or delete anything you did not create.
+  Remove your own temporary directories. Kill only processes you started, by PID.
+- Commit locally on your branch, using the attribution line your own session gives. Never push,
+  merge into blood/wave-2, deploy, or call your work approved.
+
+Lessons from the C5 review (each was a real finding)
+
+- Runtime traps kill the whole server: no unchecked arithmetic, slicing or indexing on untrusted input,
+  including replies from providers.
+- Handler threads are limited. Anything long-lived needs its own sub-limit, deadlines and cleanup, and
+  must not hold a lock during network or socket I/O. Shutdown must stay prompt.
+- Every failure gets a visible HTTP response, in API and page form. HEAD has no body.
+- Enforce loopback Host and same-origin on every state-changing or sensitive route, as settings and
+  convert do. Escape everything from users or providers. Never log or display credentials.
+- Tests must not depend on timing: wait for observable conditions. Use real loopback sockets where
+  behaviour depends on them, and injectable limits or clocks instead of long sleeps.
+- Record only results you observed. Never write that a model reviewed something it did not review.
+
+Style: match the surrounding code. Flat modules, simple design, few comments.
+
+Checks before handing off
+
+- From blood/: `blood pkg fetch`, `blood --frozen check`, build inkpipe.kcc_test_child.main to
+  dist/kcc-test-child, the full uncached suite (INKPIPE_KCC_TEST_BINARY=<abs path>
+  BLOOD_NO_VERDICT_CACHE=1 blood --frozen test), `blood --frozen lint`, the server, watcher, HTTP proof
+  and Wasm builds. For Wasm: BLOOD_CC=~/Library/Android/sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang
+  and BLOOD_WASM_LD=$(rustc --print sysroot)/lib/rustlib/<host>/bin/gcc-ld/wasm-ld.
+- From the worktree root: `bun install --frozen-lockfile`, `bun run test`, `bun run typecheck`.
+- Final evidence needs at least 5 consecutive clean full Blood suite runs. Another agent shares this Mac, so
+  hold the lock around each full run: until mkdir /private/tmp/inkpipe-suite.lock
+  2>/dev/null; do sleep 2; done, and always rmdir it afterwards (use a trap). During development run
+  only the affected packages.
+- Keep commands quick: run independent checks in parallel without overloading the machine, avoid
+  filesystem-wide searches, and keep ad hoc scripts to about a minute. Never skip or weaken a check for speed.
+
+Docs: add your row to a "Wave 3 progress" table in docs/blood-migration.md with review "pending", update the
+relevant READMEs and the rows you cover in compatibility.md. Keep edits to shared docs small, since the
+other branch edits them too.
+
+Final report: base and head SHA, files, design summary with limits, acceptance cases with test names, exact
+commands and results including failures, gaps and risks, and steps for a browser check. Be candid.
+
+## Added after D1, D2 and Koguchi (each point was a real review finding)
+
+Design: every new page follows docs/design/README.md, blood/web/shell/README.md and the prototype pages. The owner
+approved that look. The stylesheet lives in blood/web/shell/assets/; run `blood run inkpipe.embed.main` from blood/
+after changing it. assets_data.blood is generated: on a merge conflict, regenerate it, never hand-merge.
+
+- No inline styles or scripts. Content-Security-Policy names exact paths; widen it only for what you serve.
+- A page must work without scripts, and at 320 to 1920 px without sideways scrolling, also with 90-character unbroken
+  names. Mobile emulation hides overflow, so measure without it. Test day and night, forced colours and keyboard focus.
+- Links from other sites get an inert page that contacts no provider and shows no private data.
+  Descriptors and slots
+- Close every std.sys.Poll, socket, pipe and child on every path. Count /dev/fd around many requests in a test.
+- A client that leaves must cancel its provider work and free its slot promptly. Shutdown must not wait for providers.
+- Bound provider replies in bytes AND in item count before parsing: 16 MiB of `{}` cost 4.6 GB before that rule.
+  Secrets
+- Provider credentials reach curl through stdin only: never in arguments, environment, logs, errors or pages, and redact
+  them from every provider-supplied field that you display.
+  Locks
+- Nothing waits on a network, a child or a long SQLite busy timeout while holding the application lock.
+  Text
+- Outside text can never forge a marker, an id or an attribute. Test with <!--inkpipe:jobs--> in every field.
+  CI
+- The smoke script in .github/workflows/blood.yml greps page text. Run its steps locally before handing off.
+  Tests that assert only CSS rule text prove little: verify those behaviours in headless Chrome and say so.

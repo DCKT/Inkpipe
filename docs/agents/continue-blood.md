@@ -8,7 +8,8 @@ docs/blood-migration.md (current handoff, Wave 2 and Rust converter contract),
 blood/README.md and blood/fixtures/legacy/compatibility.md. Inspect git status,
 git worktree list and the history of blood/wave-2. Preserve uncommitted work.
 C5, D1, D2 and the Koguchi redesign are approved and merged, and Wave 3 is open.
-D3 and D4 are next. New pages follow docs/design/README.md and
+D3 and D4 are built but not merged: read docs/agents/handoff-wave-3.md for
+what is left, and docs/agents/blood-rules.md. New pages follow docs/design/README.md and
 blood/web/shell/README.md. Check for existing blood/d* branches before
 creating a worktree, and use the latest integrated state as your base.
 
