@@ -11,6 +11,7 @@ pub enum ApiError {
     ConfigSaveError { message: str },
     SettingsImportError { message: str },
     InternalServerError { message: str },
+    AnnasArchiveHttpError { message: str },
     ProwlarrNotConfigured { message: str },
     ProwlarrHttpError { message: str },
     KomgaNotConfigured { message: str },

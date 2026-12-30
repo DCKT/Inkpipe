@@ -1,0 +1,109 @@
+namespace inkpipe.web.shell
+
+pub enum ArchiveSearchState {
+    Idle,
+    Linked,
+    Failed { message: str },
+    Results { items: Vec<inkpipe.domain.AnnasArchiveResult>, token: Option<str> = .None, all: bool = false, error: str = "" },
+}
+
+pub fn archive_search_page(status: u16, query: str, move state: ArchiveSearchState) -> http.Response {
+    let content = match move state {
+        .Idle => "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">検索</span><p class=\"lede\">Search for a book or comic to get started.</p></div>",
+        .Linked => "<p class=\"say\">You followed a link from another site, so nothing has been searched yet. Press Search to run it.</p>",
+        .Failed { message } => """
+        <div class="shout rev" role="alert"><p>${html_escape(message)}</p></div>
+        <p class="actions"><a class="button" href="/search?source=annas&amp;q=${encoded(query)}">Try again</a></p>
+        """,
+        .Results { items, token, all, error } => if items.len() == 0 {
+            let empty = "No results for \"${html_escape(query)}\"."
+            "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>${empty}</h2><p class=\"vh\" role=\"status\">${empty}</p></div>"
+        } else { archive_table(items.view_of(), token, all, error) },
+    }
+    page_response(status, document(.Search, "Search", "${search_form(query, true)}${content}"))
+}
+
+priv fn archive_table(items: [inkpipe.domain.AnnasArchiveResult], token: Option<str>, all: bool, error: str) -> str {
+    let rows = ""
+    for i in 0..items.len {
+        let item = items[i]
+        let title = html_escape(item.title)
+        let author = html_escape(item.author ?? "")
+        let format = html_escape(item.extension ?? "—")
+        let size = html_escape(item.size ?? "—")
+        let language = html_escape(item.language ?? "—")
+        let picker = if token is .Some(_) {
+            "<td role=\"cell\" class=\"pickcell\"><label><input type=\"checkbox\" class=\"pick\" name=\"select\" value=\"${i}\" aria-label=\"Select ${title}\"></label></td>"
+        } else { "" }
+        rows.push("""
+        <tr role="row">${picker}
+          <td role="cell" class="release-title">${title}<span class="hint">${author}</span></td>
+          <td role="cell" data-label="Format">${format}</td>
+          <td role="cell" class="right" data-label="Size">${size}</td>
+          <td role="cell" data-label="Language">${language}</td>
+        </tr>
+        """)
+    }
+    let count = if items.len == 1 { "1 result" } else { "${items.len} results" }
+    let pick_column = if token is .Some(_) { "<th scope=\"col\" role=\"columnheader\">Select</th>" } else { "" }
+    let table = """
+    <p class="vh" role="status">${count}</p>
+    <table class="releases archive-releases" role="table">
+      <caption>${count}</caption>
+      <thead role="rowgroup"><tr role="row">${pick_column}
+        <th scope="col" role="columnheader">Title</th>
+        <th scope="col" role="columnheader">Format</th>
+        <th scope="col" role="columnheader" class="right">Size</th>
+        <th scope="col" role="columnheader">Language</th>
+      </tr></thead>
+      <tbody role="rowgroup">${rows}</tbody>
+    </table>
+    """
+    let alert = if error == "" { "" } else { "<p class=\"say\" role=\"alert\">${html_escape(error)}</p>" }
+    let .Some(snapshot) = token else { return "${alert}${table}" }
+    let pick_all = if all { "<label class=\"check\"><input class=\"archive-all\" type=\"checkbox\" name=\"all\" value=\"1\">Select all ${items.len}</label>" } else { "" }
+    """
+    ${alert}
+    <form class="picks" method="post" action="/annas-archive/selection">
+      <input type="hidden" name="selection" value="${html_escape(snapshot)}">
+      ${pick_all}
+      ${table}
+      <div class="tray rev">
+        <p class="picked" data-all="${items.len}">selected</p>
+        <div class="actions"><button class="button plain" type="reset">Clear</button><button class="button" type="submit">Download…</button></div>
+      </div>
+    </form>
+    """
+}
+
+pub struct ArchiveReview {
+    pub selection: str,
+    pub count: u64,
+    pub picker: Option<FolderPicker> = .None,
+    pub error: str = "",
+}
+
+pub fn archive_review_page(status: u16, query: str, review: ArchiveReview) -> http.Response {
+    let picker = match review.picker {
+        .Some(value) => "<div class=\"fields\">${folder_picker("archive", value)}</div>",
+        .None => "",
+    }
+    let error = if review.error == "" { "" } else { "<p class=\"say\" role=\"alert\">${html_escape(review.error)}</p>" }
+    let choice = if review.count == 1 { "1 item selected" } else { "${review.count} items selected" }
+    let body = """
+    <section class="archive-sheet" aria-labelledby="archive-title">
+      <h2 id="archive-title">Download the selection</h2>
+      <p class="hint">${choice}</p>
+      ${error}
+      <form method="post" action="/annas-archive/download">
+        <input type="hidden" name="selection" value="${html_escape(review.selection)}">
+        ${picker}
+        <div class="actions">
+          <button class="button" type="submit">Start download</button>
+          <a class="button line" href="/search?source=annas&amp;q=${encoded(query)}">Cancel</a>
+        </div>
+      </form>
+    </section>
+    """
+    page_response(status, document(.Search, "Search", body))
+}

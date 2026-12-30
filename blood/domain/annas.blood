@@ -1,0 +1,14 @@
+namespace inkpipe.domain
+
+/// The fields returned by anonymous archive search and accepted by the direct download API.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AnnasArchiveResult {
+    pub md5: str,
+    pub title: str,
+    pub author: Option<str> = .None,
+    pub extension: Option<str> = .None,
+    pub size: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub cover_url: Option<str> = .None,
+}

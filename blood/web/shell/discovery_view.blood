@@ -103,16 +103,19 @@ priv fn encoded(value: str) -> str {
     out
 }
 
-priv fn search_form(query: str) -> str {
+fn search_form(query: str, annas: bool = false) -> str {
+    let prowlarr_selected = if annas { "" } else { " selected" }
+    let annas_selected = if annas { " selected" } else { "" }
     """
     <form class="bar" method="get" action="/search" role="search">
       <div class="grow">
         <label for="q">Book or comic</label>
         <input type="search" id="q" name="q" value="${html_escape(query)}" placeholder="Search for a book or comic..." required autofocus>
       </div>
+      <div><label for="src">Source</label><select id="src" name="source"><option value="prowlarr"${prowlarr_selected}>Prowlarr</option><option value="annas"${annas_selected}>Anna’s Archive</option></select></div>
       <button class="button" type="submit">Search</button>
     </form>
-    <p class="hint">Indexers can take up to 30 seconds. Your browser shows the page as loading until they answer.</p>
+    ${if annas { "" } else { "<p class=\"hint\">Indexers can take up to 30 seconds. Your browser shows the page as loading until they answer.</p>" }}
     """
 }
 

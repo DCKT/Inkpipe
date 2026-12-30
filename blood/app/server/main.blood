@@ -59,11 +59,15 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     defer inkpipe.download.Intake.release(move intake)
     let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
     let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
+    let archive_intake = inkpipe.annas.Intake.new()
+    defer inkpipe.annas.Intake.close(move archive_intake)
+    let archive_snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
         inkpipe.download.App(provider, move downloads),
+        inkpipe.annas.App(inkpipe.annas.Provider {}, archive_intake, move archive_snapshots),
         inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
         inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
@@ -73,6 +77,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         inkpipe.discovery.Concurrent,
         inkpipe.download.Concurrent,
         inkpipe.delivery.Concurrent,
+        inkpipe.annas.Concurrent,
         inkpipe.komga.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
@@ -85,9 +90,16 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         let _ = inkpipe.delivery.sweep_job_dirs(data)
         let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
         provide { SignalStop(signals) } {
+            defer inkpipe.jobs.Jobs.finish_shutdown()
             let holder = std.sync.Shared.new_mutex(intake.share())
             defer close_intake(move holder)
-            serve_downloads(listener, config, holder, provider)?
+            scope {
+                let stop_archive = std.tasks.scope_token()
+                let archive = fork { inkpipe.annas.work(archive_intake, data, inkpipe.annas.WorkerOptions {}) }
+                defer std.tasks.Task.join_ok(move archive)
+                defer stop_archive.cancel()
+                serve_downloads(listener, config, holder, provider)?
+            }
         }
     }
 }
@@ -106,7 +118,6 @@ priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, hol
     let intake = holder.with_mutex { state => state.share() }
     defer inkpipe.download.Intake.release(move intake)
     defer intake.cleanup(provider)
-    defer inkpipe.jobs.Jobs.finish_shutdown()
     scope {
         let cancel = std.tasks.scope_token()
         let worker = fork {

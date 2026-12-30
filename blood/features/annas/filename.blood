@@ -1,0 +1,55 @@
+namespace inkpipe.annas
+
+pub fn valid_md5(md5: str) -> bool {
+    if md5.len() != 32 { return false }
+    for i in 0..md5.len() {
+        let c = md5.byte(i)
+        if !(std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+fn known_extension(text: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(text)
+    for extension in ["pdf", "epub", "mobi", "azw3", "djvu", "cbr", "cbz", "fb2", "txt", "doc", "docx", "rtf"] {
+        if lower == extension { return .Some(move lower) }
+    }
+    .None
+}
+
+/// The resolved URL may carry a token. Only a recognized extension can leave this function.
+pub fn extension_from_url(url: str) -> Option<str> {
+    let scheme = url.find("://") ?? return .None
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return .None }
+    let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
+    let path_start = url.find_from("/", scheme + 3) ?? return .None
+    if path_start >= end { return .None }
+    let path = url[path_start..end]
+    let dot = path.rfind(".") ?? return .None
+    known_extension(path[dot + 1..path.len()].clone())
+}
+
+/// A single path segment with room for its extension, even on byte-limited filesystems.
+pub fn archive_filename(title: str, extension: Option<str>, url: str) -> str {
+    let name = ""
+    for scalar in title.trim().chars() {
+        if name.len() >= 230 { break }
+        if scalar < 32 || (scalar >= 127 && scalar <= 159) || scalar == '/' || scalar == '\\'
+            || scalar == '?' || scalar == '%' || scalar == '*' || scalar == ':' || scalar == '|'
+            || scalar == '"' || scalar == '<' || scalar == '>' {
+            name.push_ascii('_')
+        } else {
+            name.push_scalar(scalar)
+        }
+    }
+    let start = 0u64
+    let end = name.len()
+    while start < end && (name.byte(start) == '.' || name.byte(start) == ' ') { start += 1 }
+    while end > start && (name.byte(end - 1) == '.' || name.byte(end - 1) == ' ') { end -= 1 }
+    let stem = if start == end { "download" } else { name[start..end].clone() }
+    let format: Option<str> = match extension {
+        .Some(text) => known_extension(text.trim()),
+        .None => .None,
+    }
+    "${stem}.${format ?? extension_from_url(url) ?? "bin"}"
+}

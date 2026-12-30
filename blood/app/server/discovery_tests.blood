@@ -4,8 +4,8 @@ priv fn mark(path: str) needs { std.sys.Fs } {
     try { std.sys.write_text(path, "")? } catch { std.sys.IoError { .. } => assert false }
 }
 
-priv fn await_mark(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    let until = std.sys.Clock.now() + 15_000_000_000
+priv fn await_mark(path: str, timeout_ns: u64 = 15_000_000_000) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + timeout_ns
     while !std.sys.Fs.exists(path)? {
         if std.sys.Clock.now() > until { fail std.sys.io(.TimedOut, path) }
         std.sys.Clock.sleep(std.time.millis(5))
