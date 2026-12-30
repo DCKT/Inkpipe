@@ -148,8 +148,13 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   and `99ea4afbf1` on D5. D6 Sol's candidate
   `d03b950803f44bfb8bcdd95b33a8eccc7281257c` completed both downloads
   under transient contention and recovered all four interrupted rows on
-  restart after a 0.333 s shutdown under a held writer. A fresh Astra
-  review and full checks are running. D5 Sol verified Enter on Search
+  restart after a 0.333 s shutdown under a held writer. Five uncached
+  suites passed 266/266. A fresh `gpt-6.3-astra` at medium effort approved
+  `d03b950803f44bfb8bcdd95b33a8eccc7281257c` with an independent 266/266
+  suite, both transfers completing after transient SQLite contention and
+  all 64 jobs recovered after a 0.425 s shutdown under a blocked writer.
+  Persistent contention through both bounded writes can still leave an
+  active row until startup recovery. D5 Sol verified Enter on Search
   and Latest submitted the selected row to the download endpoint. D5's
   full checks are running before the next review.
 
