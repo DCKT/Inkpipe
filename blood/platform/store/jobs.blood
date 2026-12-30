@@ -31,6 +31,15 @@ pub fn create_job(mut db: inkpipe.db.Connection, title: str, started_at: i64) ->
     job
 }
 
+pub fn create_jobs(mut db: inkpipe.db.Connection, titles: [str], started_at: i64) -> Vec<inkpipe.domain.JobId>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    db.transaction(.Immediate) { tx =>
+        let ids = Vec<inkpipe.domain.JobId>.new()
+        for title in titles { ids.push(create_job(mut tx, title, started_at)?.id) }
+        ids
+    }?
+}
+
 pub fn get_job(mut db: inkpipe.db.Connection, id: inkpipe.domain.JobId) -> Option<Job>
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
     job_row(mut db, "SELECT $JOB_COLUMNS FROM jobs WHERE id = ?1", [.Integer(id.value)])?

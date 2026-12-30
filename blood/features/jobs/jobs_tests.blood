@@ -862,6 +862,7 @@ test "a panel update replaces only the contents, and only when something changed
 priv layer LateJobs(calls: std.sync.Atomic<u64>, revision: std.sync.Atomic<u64>): Jobs {
     fn claim() -> Ownership { .Owned }
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure } { fail JobFailure.Unavailable }
+    fn create_many(_titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure } { fail JobFailure.Unavailable }
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } { false }
     fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {
         let jobs: Vec<inkpipe.store.Job> = []
