@@ -155,13 +155,21 @@ pub layer StoredJobs(database: str, lock: i32, changes: Changes): Jobs needs { s
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
         require(claim_jobs(database, lock, changes))?
         let stored = bounded(change)
-        let job = try {
-            let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
-            defer inkpipe.db.Connection.close(move db)
-            inkpipe.store.update_job(mut db, id, stored.clone())?
-        } catch {
-            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
-            _ => fail JobFailure.Unavailable,
+        let deadline = std.sys.Clock.now() + 5_000_000_000
+        let job = loop {
+            try {
+                let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+                defer inkpipe.db.Connection.close(move db)
+                break inkpipe.store.update_job(mut db, id, stored)?
+            } catch {
+                inkpipe.db.SqliteFailure { code } => {
+                    let failure = sqlite_failure(code)
+                    if !(failure is .Busy) || std.tasks.scope_cancelled() || std.sys.Clock.now() >= deadline {
+                        fail failure
+                    }
+                },
+                _ => fail JobFailure.Unavailable,
+            }
         }
         if job is .None { return false }
         bump(changes.revision)
