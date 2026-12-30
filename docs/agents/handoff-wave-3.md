@@ -196,6 +196,13 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
 - E1 started in `../inkpipe-blood-e1` from
   `d428d70812fb6df1ac2a655381bc4625c29588da` with `gpt-6.2-sol` at medium
   effort. E2 and E4 follow the approved E1 merge.
+- E1 Sol committed `d72bd274ca58eda2c530018a9ad70f3a5cd27767`. Five
+  uncached suites passed 284/284, and Chrome passed 53 checks. A fresh
+  `gpt-6.3-astra` at medium effort requested changes after reproducing
+  credential retention in alert GUIDs and download links following
+  Prowlarr settings rotation, as well as a malformed magnet taking
+  precedence over a valid torrent link. Sol is following up. The owner
+  decision on private provenance storage is pending.
 
 ## D3 resolution
 
