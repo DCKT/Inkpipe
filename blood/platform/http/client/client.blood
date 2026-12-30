@@ -182,12 +182,8 @@ priv fn upload_config(upload: HttpUpload) -> std.bytes.Bytes fails { HttpError }
     if upload.method is .Get || target[0..query].ends_with("/") || target.contains("#") {
         fail HttpError.InvalidRequest
     }
-    // Absolute, so it is never `-` or `.`, which curl takes to mean its own input.
-    let path = upload.path
-    if !path.starts_with("/") || path.ends_with("/") || path.len() > MAX_PATH || !visible(path) {
-        fail HttpError.InvalidRequest
-    }
-    text(mut config, "upload-file", path)
+    if !upload_path_supported(upload.path) { fail HttpError.InvalidRequest }
+    text(mut config, "upload-file", upload.path)
     if upload.method is .Post { text(mut config, "request", "POST") }
     config
 }
@@ -343,6 +339,12 @@ pub fn http_send(request: HttpRequest, options: HttpOptions = HttpOptions {}) ->
     let cmd = curl_command(options.timeout_ms, options.max_body, options.ca_file)
     cmd.args.push("--silent")
     run(move cmd, config.view_of(), options.timeout_ms, options.max_body, .Null, { _percent => () })?
+}
+
+/// Whether curl can use this local file path. It must be absolute so it does not
+/// stand for standard input or depend on the working directory.
+pub fn upload_path_supported(path: str) -> bool {
+    path.starts_with("/") && !path.ends_with("/") && path.len() <= MAX_PATH && visible(path)
 }
 
 /// Stream one file to a server. `progress` receives rising percentages of the file sent, as

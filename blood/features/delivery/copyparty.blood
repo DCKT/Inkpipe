@@ -377,22 +377,38 @@ pub fn create_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, lim
         let doubt = if succeeded(reply.status) { ". It may still have taken effect" } else { "" }
         fail failed("Copyparty mkdir failed: HTTP ${reply.status}${reason(reply.status)}${doubt}")
     }
-    // The legacy rescan. It needs an admin password, so a refusal changes nothing.
+    // The legacy rescan needs an admin password. A 403 is expected without it.
     url.push("?scan")
     try {
         let scan = send("rescan", inkpipe.fetch.HttpRequest { url: move url, headers: headers(config) }, limits, 1_048_576)?
-        if !succeeded(scan.status) { note("Copyparty rescan was refused: HTTP ${scan.status}${reason(scan.status)}") }
+        if scan.status != 403 && !succeeded(scan.status) {
+            note("Copyparty rescan was refused: HTTP ${scan.status}${reason(scan.status)}")
+        }
     } catch { error => note(delivery_message(error)) }
     .Created { created: CreatedFolder { config: config.clone(), folder: Folder { segments: folder.parts() } } }
 }
 
-/// Whether the listing has a folder of exactly these bytes.
-priv fn holds(listed: Contents, name: [u8]) -> bool {
+/// Look for a directory by its exact bytes. An unusable directory entry can
+/// hide the target. File entries do not identify directories.
+priv fn folder_presence(body: [u8], name: [u8]) -> Option<bool> {
+    let .Some(listed) = contents(body) else { return .None }
+    let complete = true
     for i in 0..listed.folders.len() {
-        if entry_name(listed.folders[i]) is .Some(entry) &&
-            inkpipe.web.shell.folder_bytes(entry).view_of() == name { return true }
+        let .Some(entry) = entry_name(listed.folders[i]) else {
+            complete = false
+            continue
+        }
+        let bytes = inkpipe.web.shell.folder_bytes(entry)
+        let part = bytes.view_of()
+        if part == name { return .Some(true) }
+        // A directory entry names a single child, possibly with non-UTF-8 bytes.
+        if part == b"." || part == b".." ||
+            std.bytes.find(part, 0, part.len, b"/") < part.len ||
+            std.bytes.find(part, 0, part.len, b"\x00") < part.len {
+            complete = false
+        }
     }
-    false
+    if complete { .Some(false) } else { .None }
 }
 
 priv fn delete_request(config: inkpipe.domain.CopypartyConfig, folder: Folder, query: str,
@@ -414,15 +430,17 @@ pub fn delete_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, lim
         NotFound => fail DeliveryError.BadName { message: "Folder name is empty after sanitization" },
     }
     let parent = Folder { segments: move parts }
-    let .Some(before) = contents(listing_body(config, parent, true, limits)?.view_of()) else {
+    let before = listing_body(config, parent, true, limits)?
+    let .Some(present) = folder_presence(before.view_of(), leaf.view_of()) else {
         fail failed("Copyparty delete failed: the folder could not be listed in full, so nothing was deleted")
     }
-    if !holds(before, leaf.view_of()) { fail failed("Copyparty delete failed: there is no folder called ${folder.name()}") }
+    if !present { fail failed("Copyparty delete failed: there is no folder called ${folder.name()}") }
     delete_request(config, folder, "?delete", limits)?
     // Copyparty answers 200 even when it was not allowed to delete some of the files.
     let remains = try {
-        match contents(listing_body(config, parent, true, limits)?.view_of()) {
-            .Some(after) => holds(after, leaf.view_of()),
+        let after = listing_body(config, parent, true, limits)?
+        match folder_presence(after.view_of(), leaf.view_of()) {
+            .Some(present) => present,
             .None => { note("a deletion could not be checked: the folder could not be listed in full"); false },
         }
     } catch {
@@ -432,11 +450,10 @@ pub fn delete_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, lim
 }
 
 /// Remove a folder this process made, after a failed delivery, but only on a complete listing
-/// that shows nothing in it: whatever someone else has put there since stays. It is removed
-/// where it was made, whatever the settings say now.
+/// that shows nothing in it. The request goes to the same place where it was made.
 ///
-/// The listing leaves some files out and one can arrive after it, so Copyparty is asked to
-/// delete one file at most (`lim=1`), which leaves a folder that still holds something.
+/// Visible contents prevent removal. Copyparty is asked to delete one file at most
+/// (`lim=1`), so one unseen file or one that arrived after the listing can be lost.
 pub fn discard_folder(move created: CreatedFolder, limits: CopypartyLimits = CopypartyLimits {}) -> Discarded
     needs { std.sys.Process, std.sys.Clock } {
     let CreatedFolder { config, folder } = move created
@@ -450,10 +467,11 @@ pub fn discard_folder(move created: CreatedFolder, limits: CopypartyLimits = Cop
         if listed.files > 0 || listed.folders.len() > 0 { return .Kept { reason: "it is not empty" } }
         delete_request(config, folder, "?delete&lim=1", limits)?
         let parent = Folder { segments: move parts }
-        let .Some(after) = contents(listing_body(config, parent, true, limits)?.view_of()) else {
+        let after = listing_body(config, parent, true, limits)?
+        let .Some(present) = folder_presence(after.view_of(), leaf.view_of()) else {
             return .Kept { reason: "whether it was removed could not be checked" }
         }
-        if holds(after, leaf.view_of()) { return .Kept { reason: "it is still there, as it was not empty after all" } }
+        if present { return .Kept { reason: "it is still there, as it was not empty after all" } }
         .Removed
     } catch { error => .Kept { reason: delivery_message(error) } }
 }
@@ -516,6 +534,9 @@ pub fn upload_file(config: inkpipe.domain.CopypartyConfig, folder: Folder, path:
     let url = folder_url(config, folder)?
     url.push(encoded(std.bytes.of_str(name).view_of()))
     url.push("?j")
+    if !inkpipe.fetch.upload_path_supported(path) {
+        fail failed("Copyparty upload failed: the local file path cannot be used")
+    }
     let found = try { std.sys.Fs.lstat(path)? } catch {
         std.sys.IoError { .. } => fail failed("Copyparty upload failed: the file to upload is missing"),
     }
@@ -540,10 +561,10 @@ pub fn upload_file(config: inkpipe.domain.CopypartyConfig, folder: Folder, path:
         fail failed(message)
     }
     let .Some((address, bytes)) = confirmation(reply.body.view_of()) else {
-        fail DeliveryError.MayBeStored { message: "Copyparty did not confirm the upload. Check the folder before trying again" }
+        fail DeliveryError.MayBeStored { message: "Copyparty did not confirm the upload" }
     }
     if bytes != size {
-        fail failed("Copyparty upload failed: it stored ${bytes} of ${size} bytes")
+        fail DeliveryError.MayBeStored { message: "Copyparty reported a different size in bytes (${bytes} stored, ${size} expected)" }
     }
     let parent = path_parts(path_of(address ?? ""))
     let last = parent.pop() catch {

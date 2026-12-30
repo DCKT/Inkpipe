@@ -68,8 +68,7 @@ priv fn failure(error: DeliveryError) -> http.Response {
     match error {
         .NotConfigured => answer(503, Failure.CopypartyNotConfigured { message: NOT_CONFIGURED }),
         .BadName { message } => answer(502, Failure.CopypartyFolderError { message: message.clone() }),
-        .Failed { message } => answer(502, Failure.CopypartyHttpError { message: message.clone() }),
-        .MayBeStored { message } => answer(502, Failure.CopypartyHttpError { message: message.clone() }),
+        _ => answer(502, Failure.CopypartyHttpError { message: delivery_message(error) }),
     }
 }
 

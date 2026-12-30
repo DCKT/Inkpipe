@@ -1,6 +1,7 @@
 namespace inkpipe.delivery
 
 priv const PASSWORD: str = "fixture \"pw\" & #"
+priv const LOOK_BEFORE_RETRY: str = ". Look for the file on Copyparty before trying again. It may be outside the requested folder"
 
 priv fn config(port: u16) -> inkpipe.domain.CopypartyConfig {
     inkpipe.domain.CopypartyConfig { url: "http://127.0.0.1:${port}", upload_path: "/books", password: PASSWORD.clone() }
@@ -324,6 +325,10 @@ test "a deletion that leaves the folder, or cannot be checked, is not reported a
         for (after, wanted) in [
             (listing("{\"href\":\"new/\"}"), "it is still there, as it was not empty after all"),
             (reply("200 OK", "{}"), "whether it was removed could not be checked"),
+            (listing("{}", "", "\"read\""), "whether it was removed could not be checked"),
+            (listing("{\"href\": 1}"), "whether it was removed could not be checked"),
+            (listing("{\"href\": \"a%2Fb/\"}"), "whether it was removed could not be checked"),
+            (listing("", "{}"), ""),
             (reply("500 Internal Server Error", ""), "Copyparty list failed: HTTP 500: Internal Server Error"),
         ] {
             let (listener, port) = listen()?
@@ -418,20 +423,44 @@ test "an upload succeeds only when every byte is confirmed, under the name Copyp
             assert book.path == "/books/My Shelf/A [1] #2?.epub"
             let .Ok(.InFolder { file: other }) = second else { assert false; return }
             assert other.renamed && other.name == "A.epub-1700000000.5-ip.epub"
-            assert short is .Err("Copyparty upload failed: it stored 4 of 10 bytes")
-            assert unconfirmed is .Err("Copyparty did not confirm the upload. Check the folder before trying again")
+            if short is .Err(message) { assert message == "Copyparty reported a different size in bytes (4 stored, 10 expected)${LOOK_BEFORE_RETRY}" } else { assert false }
+            if unconfirmed is .Err(message) { assert message == "Copyparty did not confirm the upload${LOOK_BEFORE_RETRY}" } else { assert false }
             assert refused is .Err("Copyparty upload failed: HTTP 403: Forbidden. Check the password and write access")
-            assert broken is .Err("Copyparty upload failed: HTTP 500: Internal Server Error")
-            assert dropped is .Err("Copyparty upload failed: the connection failed (curl 52). Copyparty may have stored all or part of the file")
+            if broken is .Err(message) { assert message == "Copyparty upload failed: HTTP 500: Internal Server Error${LOOK_BEFORE_RETRY}" } else { assert false }
+            if dropped is .Err(message) { assert message == "Copyparty upload failed: the connection failed (curl 52). Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
         }
         // Nothing accepts any more.
-        assert stored(port, path, "A.epub", CopypartyLimits { upload_timeout_ms: 300 })
-            is .Err("Copyparty upload failed: timed out. Copyparty may have stored all or part of the file")
+        if stored(port, path, "A.epub", CopypartyLimits { upload_timeout_ms: 300 }) is .Err(message) { assert message == "Copyparty upload failed: timed out. Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
         assert stored(port, "${home}/absent", "A.epub") is .Err("Copyparty upload failed: the file to upload is missing")
         assert stored(port, home, "A.epub") is .Err("Copyparty upload failed: the file to upload is not a regular file")
         std.sys.Fs.symlink(path, "${home}/link")?
         assert stored(port, "${home}/link", "A.epub") is .Err("Copyparty upload failed: the file to upload is not a regular file")
         assert stored(port, path, "../A.epub") is .Err("The file name cannot contain a slash")
+    }
+}
+
+test "invalid local upload paths get a file error" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        let unsupported = "${path}\n"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        std.sys.Fs.write(unsupported, std.bytes.of_str("x"))?
+        // The target exists even when addressed using a relative path from the test runner.
+        let rootward = std.text.repeat("../", std.sys.Fs.resolve(".")?.split("/").len())
+        let relative = "${rootward}${path[1..path.len()]}"
+        assert std.sys.Fs.lstat(relative)?.kind is .File
+        for rejected in [relative, unsupported] {
+            assert stored(1, rejected, "a") is .Err("Copyparty upload failed: the local file path cannot be used")
+        }
+        let invalid = config(1)
+        invalid.password = "invalid\nheader"
+        let message = try {
+            let _ = upload_file(invalid, Folder.root(), path, "a", CopypartyLimits {}, { _p => () })?
+            ""
+        } catch { error => fault(error) }
+        assert message == "Copyparty upload failed: check the Copyparty address and password in Settings"
     }
 }
 
@@ -458,7 +487,7 @@ test "a cancelled upload stops curl and is not a success" {
                     _ => { let _ = dbg("the connection was reset") },
                 }
             } catch { _ => { cancel.cancel(); assert false } }
-            assert std.tasks.Task.join_ok(move work) is .Err("Copyparty upload failed: the request was cancelled. Copyparty may have stored all or part of the file")
+            if std.tasks.Task.join_ok(move work) is .Err(message) { assert message == "Copyparty upload failed: the request was cancelled. Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
         }
     }
 }
@@ -828,7 +857,7 @@ test "a file that shrinks while it is sent still warns of an incomplete file" {
             shorten_while_reading(listener, path)
             let outcome = std.tasks.Task.join_ok(move work)
             let .Err(message) = outcome else { assert false; return }
-            assert message.ends_with("Copyparty may have stored all or part of the file")
+            assert message.ends_with("Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}")
         }
     }
 }
@@ -862,7 +891,7 @@ test "one directory that cannot be removed does not stop the sweep" {
 test "an upload that may have sent something says so, however curl failed" {
     let kept = ". Copyparty may have stored all or part of the file"
     // A file that stops being readable part way is curl's read error too.
-    assert delivery_message(upload_fault(.Unreadable)) == "Copyparty upload failed: the file could not be read${kept}"
+    assert delivery_message(upload_fault(.Unreadable)) == "Copyparty upload failed: the file could not be read${kept}${LOOK_BEFORE_RETRY}"
     for error in [inkpipe.fetch.HttpError.Cancelled, inkpipe.fetch.HttpError.Timeout, inkpipe.fetch.HttpError.Unreadable] {
         assert upload_fault(error) is .MayBeStored { .. }
     }
@@ -904,21 +933,27 @@ test "failures no caller is told of are logged without the password" {
             let server = fork {
                 serve(listener, [
                     reply("201 Created", ""), reply("403 Forbidden", PASSWORD),
+                    reply("201 Created", ""), reply("503 Service Unavailable", PASSWORD),
                     listing("{\"href\":\"a/\"}"), reply("200 OK", "deleted"), reply("500 Internal Server Error", PASSWORD),
+                    listing("{\"href\":\"b/\"}"), reply("200 OK", "deleted"), listing("{}", "", "\"read\""),
                 ])
             }
             provide { Recorded(log) } {
                 let made_one = created("a", port)
+                let made_two = created("b", port)
                 let gone = deleted("a", port)
+                let unchecked = deleted("b", port)
                 let swept = sweep_job_dirs(data)
-                assert made_one is .Ok(true) && gone == "" && swept == 0
+                assert made_one is .Ok(true) && made_two is .Ok(true) && gone == "" && unchecked == "" && swept == 0
                 run_tool("/bin/chmod", ["700", "${data}/jobs-tmp"])
                 assert sweep_job_dirs(data) == 0
             }
             std.tasks.Task.join_ok(move server)
         }
         let lines = std.sys.Fs.read_text(log)?
-        assert lines.contains("delivery: Copyparty rescan was refused: HTTP 403: Forbidden")
+        assert !lines.contains("HTTP 403")
+        assert lines.contains("delivery: Copyparty rescan was refused: HTTP 503")
+        assert lines.contains("delivery: a deletion could not be checked: the folder could not be listed in full")
         assert lines.contains("delivery: a deletion could not be checked: Copyparty list failed: HTTP 500")
         assert lines.contains("delivery: job storage was not swept: ${data}/jobs-tmp")
         assert lines.contains("delivery: could not remove ${data}/jobs-tmp/job-4")
@@ -1015,7 +1050,7 @@ priv fn verdict(port: u16, path: str) -> str needs { std.sys.Process, std.sys.Cl
             .Elsewhere { file } => "elsewhere ${file.path}",
         }
     } catch {
-        DeliveryError.MayBeStored { .. } => "may be stored",
+        DeliveryError.MayBeStored { message } => "may be stored: ${fault(DeliveryError.MayBeStored { message: message.clone() })}",
         DeliveryError.Failed { .. } => "failed",
         DeliveryError.NotConfigured => "unconfigured",
         DeliveryError.BadName { .. } => "bad name",
@@ -1040,14 +1075,20 @@ test "an upload says where a stored file is, and when it may be stored" {
                     reply("502 Bad Gateway", ""),
                     "",
                     reply("403 Forbidden", ""),
+                    confirmed("books/sub/f.epub", 0),
+                    confirmed("books/sub/2026-12/f.epub", 2),
                 ])
             }
             let seen = Vec<str>.new()
-            for _ in 0..7u64 { seen.push(verdict(port, path)) }
+            for _ in 0..9u64 { seen.push(verdict(port, path)) }
             std.tasks.Task.join_ok(move server)
             assert seen[0] == "in /books/sub/f.epub" && seen[1] == "elsewhere /books/sub/2026-12/f.epub"
-            assert seen[2] == "elsewhere " && seen[3] == "may be stored" && seen[4] == "may be stored"
-            assert seen[5] == "may be stored" && seen[6] == "failed"
+            assert seen[2] == "elsewhere " && seen[6] == "failed"
+            for i in [3u64, 4u64, 5u64, 7u64, 8u64] {
+                assert seen[i].starts_with("may be stored: ") && seen[i].ends_with(LOOK_BEFORE_RETRY)
+            }
+            assert seen[7].contains("(0 stored, 1 expected)")
+            assert seen[8].contains("(2 stored, 1 expected)")
         }
     }
 }

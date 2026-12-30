@@ -54,10 +54,11 @@ match.
 - the upload folder itself cannot be named;
 - the parent is listed first and only a listed folder is deleted, because the same
   request would delete a file;
-- a listing decides a deletion only when it has `dirs` and `files` once each, as
-  arrays, and `perms` with `read`;
+- a listing can prove a folder is absent only when it has readable directory
+  names, `dirs` and `files` once each as arrays, and `perms` with `read`;
 - the parent is listed again, because Copyparty answers 200 even when it could not
-  delete everything. If that look fails, the server log says so.
+  delete everything. If the second listing cannot be checked, the API reports
+  success and records the verification failure in the server log.
 
 Copyparty's own delete already needs read access.
 
@@ -87,6 +88,8 @@ disabled, treats Inkpipe as anonymous.
 folder answers `405` and is `Existed`. **That answer is the authority on whether a
 folder is new.** D5 must call it for every folder it means to create and treat
 `Existed` as existing, whatever the picker or a request's `newFolder` claimed.
+The optional rescan needs administrator access. The expected 403 for other
+accounts is silent. Other rescan failures are logged.
 
 `Created` carries a `CreatedFolder`, the only thing `discard_folder` takes, so a
 job cannot delete a folder it did not make. It is linear: it cannot be copied, and
@@ -96,19 +99,15 @@ settings change cannot point the deletion elsewhere. `discard_folder` deletes
 only on a complete listing with no entry at all, counted before anything is left
 out. Anything else keeps the folder.
 
-It sends `?delete&lim=1` and then looks at the parent. From reading `handle_rm`
-and `_handle_rm` in Copyparty's source, **not tried on a real Copyparty**: `lim`
-counts files over the whole tree, hidden ones included, so `lim=1` deletes one at
-most; the empty folders inside and then the folder itself are removed; one that
-still holds something stays, with a `200`. An empty folder is removed. `lim=0`, or
-none, means no limit. A server that ignores `lim` deletes everything.
+It sends `?delete&lim=1` and then checks the parent. Contents shown in the
+listing prevent cleanup. Copyparty may delete at most one file that was hidden
+from the listing or arrived after it. A folder that still holds another file
+stays. An unusable parent listing means removal could not be checked. These
+limits depend on the upstream honoring `lim`.
 
-Races that remain: Copyparty checks and then creates, so two clients making the
-same name at the same moment can both be told they made it. What Copyparty leaves
-out of a listing cannot be seen: names starting with a dot without the `dot`
-permission, which include another client's unfinished upload, and broken links.
-With `lim=1`, such a file, or one put there between the look and the deletion, can
-cost that one file, not the rest.
+Copyparty can tell two concurrent clients they both created the same folder
+because it checks and creates in separate steps. Files absent from the listing
+can include unfinished uploads without the `dot` permission and broken links.
 
 ## Upload
 
@@ -125,11 +124,37 @@ none (`path` is then empty): the `rotf` and `rotn` volume flags file by date,
 file's name takes the upload inside itself. It is delivered: never send it again.
 Show the user the path.
 
-`MayBeStored` means the file, or part of it, may be on Copyparty: the connection
-failed after it opened, the reply was a `5xx`, or a success came without a usable
-size. Do not retry it automatically. It is not removed: its name there is unknown
-and the requested name may belong to another file. `Failed` means a refusal,
-nothing sent, or a confirmed size that is wrong.
+`MayBeStored` means some or all of the file may be on Copyparty. This includes
+a lost connection after it opened, a `5xx` response, a success without a usable
+size and a reported size that differs from the local size. Look for the file on
+Copyparty before trying again, including outside the requested folder. Jobs must
+never retry it automatically or attempt to remove the possible upload, since the
+requested name may belong to another file. `Failed` means a refusal or a failure
+before anything was sent. The local upload path must be an absolute regular file
+path supported by the HTTP client.
+
+## Real Copyparty
+
+At `d997fd77b9`, a Blood probe used the public delivery API against Copyparty
+1.20.29 over loopback on macOS with synthetic files. The reported outcomes
+matched the files on disk.
+
+- mkdir returned 201 for a new folder and 405 for an existing folder. The rescan
+  returned 403 without administrator access.
+- Copyparty renamed a conflicting file to `<name>-<time>-<random>.<ext>`. A folder
+  with the file's name received `put-<time>-<random>.bin` inside it. A `rotf` volume
+  filed by date. The reported location and rename flag matched each case. A 20 MB
+  upload arrived byte for byte.
+- PUT created a missing folder. An interrupted PUT left a partial file under
+  its actual name.
+- `lim=1` removed an empty folder, a folder with empty subfolders and one with a
+  single hidden file. Of two hidden files, it removed one and kept the folder.
+  `lim=0` was unlimited and `lim=-1` removed nothing.
+- Inkpipe refused Copyparty's reserved `.uqe` path segment. Neither program
+  logged the password.
+
+The probe did not exercise non-UTF-8 names because APFS rejected them. It also
+did not cover `--up-site`, Linux or Windows.
 
 ## Job directories
 

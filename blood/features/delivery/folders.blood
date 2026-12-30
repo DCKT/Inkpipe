@@ -11,7 +11,7 @@ pub enum DeliveryError {
     BadName { message: str },
     Failed { message: str },
     /// An upload failed in a way that may have left the file stored. Do not repeat it
-    /// without looking at the folder.
+    /// without looking on Copyparty, including outside the requested folder.
     MayBeStored { message: str },
 }
 
@@ -22,7 +22,7 @@ pub fn delivery_message(error: DeliveryError) -> str {
         .NotConfigured => NOT_CONFIGURED.clone(),
         .BadName { message } => message.clone(),
         .Failed { message } => message.clone(),
-        .MayBeStored { message } => message.clone(),
+        .MayBeStored { message } => "${message}. Look for the file on Copyparty before trying again. It may be outside the requested folder",
     }
 }
 
