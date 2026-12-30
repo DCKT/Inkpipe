@@ -116,6 +116,19 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `4521665845`. Subsequent loopback and Blood probes reproduced partial
   job registration and queued-job loss on shutdown. D6 will adopt the
   same atomic Jobs registration transaction as D5 and get a new review.
+- D5 Sol committed the four review fixes at
+  `19af3598a6599cd5e460e74983965e9a709f8339`. Recovered logs show five
+  259/259 runs, 36 Chrome checks, local builds, smoke, Bun tests and
+  typecheck. The logs predate the commit and lack a tree hash. Sol checked
+  that file timestamps preceded the runs and that the staged and committed
+  trees matched. A fresh `gpt-6.3-astra` at medium effort reproduced a
+  remaining leak through the JSON search, save and download routes.
+- D6 Sol committed atomic registration at
+  `8708a76ceb75ace69f69e7941fd0e7c7bc93d68f`. Five uncached suites passed
+  264/264. A fresh `gpt-6.3-astra` at medium effort requested changes after
+  reproducing shutdown delays and unfinished jobs under SQLite writer
+  contention. The independent suite passed 264/264 and the rollback and
+  retry probes passed. Both rows need new reviews before merging.
 
 ## D3 resolution
 
