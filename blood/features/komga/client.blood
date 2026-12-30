@@ -80,7 +80,7 @@ priv fn exchange(
     let payload: Option<inkpipe.fetch.HttpBody> = .None
     if body is .Some(text) {
         method = .Post
-        payload = .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.of_str(text) })
+        payload = .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
     }
     try {
         inkpipe.fetch.http_send(
@@ -125,7 +125,7 @@ priv fn listing_page_body(
     timeout_ms: u64,
     limits: ProviderLimits,
 ) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
-    let reply = exchange(config, what, path, .Some(query), timeout_ms, limits.max_body)?
+    let reply = exchange(config, what, path, .Some(query.clone()), timeout_ms, limits.max_body)?
     success(what, reply)?
     if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
     let inkpipe.fetch.HttpReply { body, .. } = move reply

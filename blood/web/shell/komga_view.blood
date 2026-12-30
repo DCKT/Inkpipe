@@ -208,7 +208,7 @@ pub fn added_date(value: str) -> str {
     let utc = std.time.format_rfc3339(stamp)
     if utc.len() < 10 { return clipped(value, 40) }
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    let month = try { std.text.parse_u64(utc[5..7])? } catch { _ => 0 }
+    let month = std.text.parse_u64(utc[5..7]) ?? 0
     if month < 1 || month > 12 { return utc[0..10].clone() }
     let day = utc[8..10].clone()
     if day.starts_with("0") { day = day[1..2].clone() }

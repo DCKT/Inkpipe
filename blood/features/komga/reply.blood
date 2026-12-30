@@ -4,7 +4,6 @@ namespace inkpipe.komga
 // few fields Inkpipe shows.
 
 /// What one request and one listing may cost.
-@derive(Copy)
 pub struct ProviderLimits {
     /// One request.
     pub timeout_ms: u64 = 30_000,

@@ -55,12 +55,14 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
-        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), ShellBrowser, Site(root.clone(), false),
+        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}),
+        inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
         // Routes that wait on the network, outside the application lock. One line per feature;
         // each claims its own and passes the rest down.
         inkpipe.convert.NoUnlocked,
         inkpipe.discovery.Concurrent,
+        inkpipe.komga.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)

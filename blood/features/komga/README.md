@@ -46,8 +46,8 @@ below. Books seen twice are kept once.
 | Cover                          | 8 s, 5 MiB                           |
 | Series drawn on a page         | 60                                   |
 | Books drawn on a page          | 100                                  |
-| Pages and listings at once     | 3 running, 1 waiting up to 5 s       |
-| Covers and thumbnails at once  | 4 running, 2 waiting up to 10 s      |
+| Pages and listings at once     | 1 running, none waiting              |
+| Covers and thumbnails at once  | 1 running, 6 waiting up to 10 s      |
 
 A listing also stops when Komga's page count grows, a page brings nothing new,
 or fewer items arrive than announced. The API then sends
@@ -59,6 +59,12 @@ six connections one timeout after another. Those covers stay blank until the
 page is loaded again. A browser shares its connections between tabs, so while
 covers wait, another tab of the same browser can be delayed by up to one cover
 timeout.
+
+Komga's lanes hold eight of the fourteen unlocked handlers. The waiting line for
+covers is as long as a browser has connections because a lane counts a waiting
+request against it until that request takes up its place, up to 5 ms after the
+place is free. If a lane counted free places too, three running and three
+waiting covers would lose none, and pages could wait.
 
 ## Ids and secrets
 

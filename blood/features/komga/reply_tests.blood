@@ -2,7 +2,7 @@ namespace inkpipe.komga
 
 priv const SERIES_PAGE: str = r#"{"content":[{"id":"series-fixture","name":"Synthetic Sequence","booksCount":1,"metadata":{"status":"ONGOING","title":"Synthetic Sequence","extra":[1]},"url":"/books"}],"totalPages":2,"totalElements":2,"number":0}"#
 
-priv fn bytes(text: str) -> std.bytes.Bytes { std.bytes.of_str(text) }
+priv fn bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
 
 priv fn ids(values: [str]) -> Vec<str> {
     let out = Vec<str>.new()
@@ -50,7 +50,7 @@ test "malformed replies are refused, never guessed" {
 
 test "odd counts and numbers become zero instead of trapping" {
     let body = "{\"content\":[{\"id\":\"a\",\"booksCount\":-4,\"number\":\"9\",\"media\":{\"pagesCount\":1e308}}],\"totalPages\":1e400,\"totalElements\":-1}"
-    let .Some(series) = parse_series(bytes(body).view_of(), "") else { return }
+    let .Some(series) = parse_series(bytes(body).view_of(), "") else { assert false; return }
     assert series.items[0].books_count == 0 && series.total_items == 0
     let .Some(books) = parse_books(bytes(body).view_of(), "") else { assert false; return }
     assert books.items[0].media.pages_count == 0
@@ -121,7 +121,7 @@ test "an id stays one path segment" {
     assert path_segment("0ABC-def_1.~") == .Some("0ABC-def_1.~")
     assert path_segment("a?b#c d%2e") == .Some("a%3Fb%23c%20d%252e")
     assert path_segment("é") == .Some("%C3%A9")
-    for id in ["", ".", "..", "a/b", "../x", "a\\b", "a\nb", std.text.repeat("x", 256).as_str()] {
+    for id in ["", ".", "..", "a/b", "../x", "a\\b", "a\nb", std.text.repeat("x", 256)] {
         assert path_segment(id) is .None
     }
 }
@@ -130,7 +130,10 @@ test "only JPEG, PNG and WebP count as covers" {
     assert image_type(b"\xff\xd8\xff\xd9") == .Some("image/jpeg")
     assert image_type(b"\x89PNG\r\n\x1a\nrest") == .Some("image/png")
     assert image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == .Some("image/webp")
-    for body in [b"".as_slice(), b"\xff\xd8", b"GIF89a", b"<svg xmlns=", b"<!doctype html>", b"RIFF\x00\x00\x00\x00WAVE"] {
-        assert image_type(body) is .None
-    }
+    assert image_type(b"\xff") is .None
+    assert image_type(b"\xff\xd8") is .None
+    assert image_type(b"GIF89a") is .None
+    assert image_type(b"<svg xmlns=") is .None
+    assert image_type(b"<!doctype html>") is .None
+    assert image_type(b"RIFF\x00\x00\x00\x00WAVE") is .None
 }

@@ -1,12 +1,12 @@
 namespace inkpipe.komga
 
-priv const API_LIBRARIES: u32 = 300
-priv const API_SERIES: u32 = 301
-priv const API_THUMBNAIL: u32 = 302
-priv const API_BOOKS: u32 = 303
-priv const PAGE_LIBRARY: u32 = 304
-priv const PAGE_SERIES: u32 = 305
-priv const COVER: u32 = 306
+priv const API_LIBRARIES: u32 = 500
+priv const API_SERIES: u32 = 501
+priv const API_THUMBNAIL: u32 = 502
+priv const API_BOOKS: u32 = 503
+priv const PAGE_LIBRARY: u32 = 504
+priv const PAGE_SERIES: u32 = 505
+priv const COVER: u32 = 506
 
 /// Where the legacy app sent a visitor who had no Komga saved.
 priv const SETUP: str = "/settings?komgaNotConfigured=true"
@@ -16,22 +16,24 @@ pub const BOOKS_PER_PAGE: u64 = 100
 
 priv const BUSY: str = "Too many library requests are running. Try again shortly."
 
-/// These routes wait on Komga, so they must not hold the application lock. Covers have
-/// their own share: a browser asks for one per book, on six connections at once.
+/// These routes wait on Komga, so they must not hold the application lock. Komga's share
+/// of the unlocked handlers is eight, running and waiting together. Covers have seven: a
+/// browser asks on six connections at once and a lane refuses a newcomer while a freed
+/// place is not yet taken up, so fewer than six waiting places loses covers.
 pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
     fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
         if path == "/komga/cover" || path == "/api/komga/thumbnail" {
-            return .Some(inkpipe.convert.Lane { name: "komga-covers", running: 4, waiting: 2, wait_ms: 10_000 })
+            return .Some(inkpipe.convert.Lane { name: "komga-covers", running: 1, waiting: 6, wait_ms: 10_000 })
         }
         if waits_on_komga(path) {
-            return .Some(inkpipe.convert.Lane { name: "komga", running: 3, waiting: 1, wait_ms: 5_000 })
+            return .Some(inkpipe.convert.Lane { name: "komga", running: 1, waiting: 0 })
         }
         inkpipe.convert.Unlocked.lane(method, path)
     }
 
     fn busy(req: http.Request) -> http.Response {
         let path = std.bytes.to_str(req.path()) ?? ""
-        if path == "/komga/cover" { return secured(http.Response.text(503, BUSY).with_header("Retry-After", "5")) }
+        if path == "/komga/cover" { return secured(http.Response.text(503, BUSY.clone()).with_header("Retry-After", "5")) }
         if path == "/komga" || path == "/komga/series" {
             let retry = if path == "/komga" { "/komga" } else { linked_target(req) }
             return secured(inkpipe.web.shell.library_page(503, .Failed { message: BUSY, retry }, ""))
@@ -107,7 +109,7 @@ priv fn bad_request(message: str) -> http.Response {
 
 /// The first `key`, or `None` when it is absent. `bad` is set for a badly encoded address.
 priv fn parameter(req: http.Request, key: str, mut bad: bool) -> Option<str> {
-    let .Some(query) = std.bytes.to_str(req.query()) else { bad = true; return .None }
+    let query = try { std.bytes.to_str(req.query())? } catch { std.Malformed { .. } => { bad = true; return .None } }
     try { .Some(std.url.query_param(query, key)?) } catch {
         NotFound => .None,
         std.Malformed { .. } => { bad = true; .None },
@@ -186,7 +188,7 @@ priv fn api(limits: ProviderLimits, req: http.Request) -> http.Response
         match route {
             API_LIBRARIES => secured(http.Response.json(200, list_libraries(config, limits)?)),
             API_SERIES => {
-                let library = if id == "" { Option<str>.None } else { .Some(id.clone()) }
+                let library = if id == "" { Option<str>.None } else { Option<str>.Some(id.clone()) }
                 let listing = list_series(config, library, limits)?
                 listed(http.Response.json(200, listing.items), listing.cut)
             },
@@ -265,7 +267,7 @@ priv fn view_of(req: http.Request, mut bad: bool) -> View {
 
 /// A page number from 1.
 priv fn number(text: Option<str>) -> u64 {
-    let value = try { std.text.parse_u64(text ?? "1")? } catch { _ => 1 }
+    let value = std.text.parse_u64(text ?? "1") ?? 1
     std.num.min<u64>(std.num.max<u64>(value, 1), 1_000_000)
 }
 
@@ -283,7 +285,7 @@ priv fn address(path: str, series: Option<str>, view: View, page: u64) -> str {
     if view.filter != "" { parts.push("filter=${encoded(view.filter)}") }
     if page > 1 { parts.push("page=${page}") }
     if parts.len() == 0 { return path.clone() }
-    "${path}?${std.text.join(parts.view_of(), "&")}"
+    "${path}?${std.text.join(parts, "&")}"
 }
 
 /// Where the button of a followed link goes: the same view, rebuilt from what parses.
@@ -363,7 +365,7 @@ priv fn shelf_page(limits: ProviderLimits, req: http.Request) -> http.Response
         .Some(id) => id.clone(),
         .None => config.default_library_id.clone(),
     }
-    let library = if selected == "" { Option<str>.None } else { .Some(selected.clone()) }
+    let library = if selected == "" { Option<str>.None } else { Option<str>.Some(selected.clone()) }
     let listing = try { list_series(config, library, limits)? } catch {
         error => return match error {
             .NotConfigured => setup(),

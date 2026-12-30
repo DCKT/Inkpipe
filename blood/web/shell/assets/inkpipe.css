@@ -33,6 +33,7 @@
 [data-stock="latest"]   { --p0: #ff9db5; --i0: #3d0418; }
 [data-stock="convert"]  { --p0: #ff7a4d; --i0: #2b0700; }
 [data-stock="settings"] { --p0: #cfd2ce; --i0: #161816; }
+[data-stock="library"]  { --p0: #8fdcab; --i0: #04291a; }
 @media (prefers-color-scheme: dark) {
   :root { --lift: #000; --spine: #000; }
   [data-stock]            { --p0: #121312; --i0: #eceeea; }
@@ -40,6 +41,7 @@
   [data-stock="latest"]   { --p0: #2e0512; --i0: #ffabc0; }
   [data-stock="convert"]  { --p0: #2a0a02; --i0: #ff936c; }
   [data-stock="settings"] { --p0: #1b1d1b; --i0: #d3d5d2; }
+  [data-stock="library"]  { --p0: #052117; --i0: #97e3b3; }
 }
 /* A finished book: the colour drains out and the page becomes an e-ink screen. */
 [data-stock="convert"]:has([data-state="done"]) { --p0: #e6e8e4; --i0: #17181a; }
@@ -507,6 +509,7 @@ summary { cursor: pointer; }
 .tabs a { display: inline-flex; align-items: center; justify-content: center; min-width: 3rem; min-height: 2.75rem; padding: 0 1rem; margin: 0 -2px -2px 0; border: var(--rule) solid var(--ink); font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
 .tabs a:hover { background: var(--field); }
 .tabs [aria-current], .tabs [aria-current]:hover { background: var(--ink); color: var(--paper); }
+.bar > p.end { flex: 0 1 auto; }
 .covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(8.75rem, 42%), 1fr)); gap: 1.75rem 1rem; margin-top: 1.25rem; }
 .cover { min-width: 0; }
 .cover a, .cover > div { display: block; text-decoration: none; }
@@ -514,6 +517,8 @@ summary { cursor: pointer; }
 .cover .art { display: block; position: relative; aspect-ratio: 90 / 130; border: var(--rule) solid var(--ink); background: var(--field); transition: transform var(--quick), box-shadow var(--quick); }
 .cover .blank { position: absolute; inset: 0; background: linear-gradient(90deg, transparent 12%, var(--ink) 12% calc(12% + 2px), transparent calc(12% + 2px)), radial-gradient(circle, var(--ink) 1px, transparent 1.5px) 0 0 / 7px 7px; opacity: .35; }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* A browser draws this only on a picture that failed: it hides the broken-image icon. */
+.cover img::after { content: ""; position: absolute; inset: 0; --dot: color-mix(in srgb, var(--ink) 35%, var(--field)); background: linear-gradient(90deg, transparent 12%, var(--dot) 12% calc(12% + 2px), transparent calc(12% + 2px)), radial-gradient(circle, var(--dot) 1px, transparent 1.5px) 0 0 / 7px 7px var(--field); }
 .cover a:hover .art { transform: translate(-4px, -4px); box-shadow: 6px 6px 0 var(--ink); }
 .cover .name { margin-top: .5rem; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cover .meta { font-size: .9375rem; color: var(--soft); overflow-wrap: anywhere; }
@@ -530,7 +535,7 @@ summary { cursor: pointer; }
 .books { margin-top: 2rem; }
 .books td.num strong { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .cover .art, .spine { transition: none; } }
-@media (forced-colors: active) { .cover .blank { display: none; } .tabs [aria-current] { border: 2px solid ButtonText; text-decoration: underline; } }
+@media (forced-colors: active) { .cover .blank { display: none; } .cover img::after { background: Canvas; } .tabs [aria-current] { border: 2px solid ButtonText; text-decoration: underline; } }
 /* The overview's library strip runs under the other panels. */
 @media (min-width: 64rem) { .k-library { grid-column: 1 / -1; } }
 .list { width: 100%; border-collapse: collapse; }
