@@ -283,6 +283,12 @@ both SQLite probes and native CI smoke passed. All 1,132 Bun tests and
 typecheck passed with installed dependencies. Linux and hosted CI remain
 unverified.
 
+### Wave 4 progress
+
+| Assignment | Evidence | Review |
+| --- | --- | --- |
+| E1 | [Watches](../blood/features/watches/README.md) restores native forms and the legacy JSON API, with an atomic match service for manual and scheduled callers. Loopback acceptance covers the interval floor, draft editing, overlapping manual triggers, both link kinds, acknowledgement, cross-site access and obsolete watch or configuration during a run. | Pending. |
+
 ### Wave 0 baseline
 
 | Assignment | Evidence                                                                                                                        | Review                                                                                                           |

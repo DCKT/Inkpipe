@@ -1,0 +1,134 @@
+namespace inkpipe.watches
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WatchJson {
+    id: inkpipe.domain.WatchId,
+    name: str,
+    enabled: bool,
+    query: str,
+    interval_seconds: f64,
+    filter_groups: Vec<inkpipe.domain.FilterGroup>,
+    subfolder: Option<str>,
+    created_at: str,
+    updated_at: str,
+    @std.Json(omit_empty: true)
+    unread_count: Option<i64> = .None,
+}
+
+@derive(std.Json)
+priv struct WatchList { watches: Vec<WatchJson> }
+@derive(std.Json, Copy)
+priv struct Unread { count: i64 }
+@derive(std.Json, Copy)
+priv struct Success { success: bool = true }
+@derive(std.Json, Copy)
+priv struct Triggered { matches: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CreateWatch {
+    name: str,
+    query: str,
+    interval_seconds: f64,
+    filter_groups: Vec<inkpipe.domain.FilterGroup>,
+    subfolder: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct UpdateWatch {
+    name: std.FieldPatch<str> = .Unchanged,
+    enabled: std.FieldPatch<bool> = .Unchanged,
+    query: std.FieldPatch<str> = .Unchanged,
+    interval_seconds: std.FieldPatch<f64> = .Unchanged,
+    filter_groups: std.FieldPatch<Vec<inkpipe.domain.FilterGroup>> = .Unchanged,
+    subfolder: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AlertJson {
+    id: inkpipe.domain.AlertId,
+    watch_id: inkpipe.domain.WatchId,
+    guid: str,
+    title: str,
+    magnet_url: Option<str>,
+    download_url: Option<str>,
+    size: f64,
+    seeders: f64,
+    indexer: str,
+    matched_at: i64,
+    acknowledged: bool,
+}
+
+@derive(std.Json)
+priv struct AlertList { alerts: Vec<AlertJson> }
+
+@derive(Copy)
+priv enum BadRequest { ContentType, Shape, Interval }
+
+priv fn watch_json(watch: inkpipe.store.Watch, unread: Option<i64> = .None) -> WatchJson {
+    WatchJson {
+        id: watch.id, name: watch.fields.name.clone(), enabled: watch.fields.enabled, query: watch.fields.query.clone(),
+        interval_seconds: watch.fields.interval_seconds, filter_groups: watch.fields.filter_groups.clone(),
+        subfolder: watch.fields.subfolder.clone(), created_at: watch.created_at.clone(), updated_at: watch.updated_at.clone(),
+        unread_count: unread,
+    }
+}
+
+priv fn alert_json(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig) -> AlertJson {
+    AlertJson {
+        id: alert.id, watch_id: alert.fields.watch_id,
+        guid: inkpipe.discovery.public_provider_text(alert.fields.guid, config.api_key),
+        title: inkpipe.discovery.public_provider_text(alert.fields.title, config.api_key),
+        magnet_url: inkpipe.discovery.public_provider_link(alert.fields.magnet_url ?? "", config),
+        download_url: inkpipe.discovery.public_provider_link(alert.fields.download_url ?? "", config),
+        size: alert.fields.size, seeders: alert.fields.seeders,
+        indexer: inkpipe.discovery.public_provider_text(alert.fields.indexer, config.api_key),
+        matched_at: alert.fields.matched_at, acknowledged: alert.fields.acknowledged,
+    }
+}
+
+priv fn media_is(req: http.Request, expected: str) -> bool {
+    let media = req.header("Content-Type") ?? ""
+    let end = std.text.find_byte_in(media, 0, media.len(), ';')
+    media[0..end].trim_view().eq_ignore_ascii_case(expected)
+}
+
+priv fn json_input<T: std.Json>(req: http.Request) -> T fails { BadRequest } {
+    if !media_is(req, "application/json") { fail BadRequest.ContentType }
+    try { std.json.decode<T>(std.bytes.to_str(req.body_bytes())?)? } catch { _ => fail BadRequest.Shape }
+}
+
+priv fn optional_patch<T: std.Clone>(patch: std.FieldPatch<T>) -> Option<T> fails { BadRequest } {
+    match patch {
+        .Set(value) => .Some(value.clone()),
+        .Unchanged => .None,
+        .Clear => fail BadRequest.Shape,
+    }
+}
+
+priv fn patch_input(req: http.Request) -> inkpipe.store.WatchUpdate fails { BadRequest } {
+    let edit = json_input<UpdateWatch>(req)?
+    let interval = optional_patch(edit.interval_seconds)?
+    if interval is .Some(value) && (!std.f64.is_finite(value) || value < MIN_INTERVAL) { fail BadRequest.Interval }
+    inkpipe.store.WatchUpdate {
+        name: optional_patch(edit.name)?, enabled: optional_patch(edit.enabled)?, query: optional_patch(edit.query)?,
+        interval_seconds: interval, filter_groups: optional_patch(edit.filter_groups)?,
+        subfolder: match edit.subfolder {
+            .Unchanged => .None,
+            .Clear => .Some(.None),
+            .Set(value) => .Some(.Some(value.clone())),
+        },
+    }
+}
+
+priv fn create_input(req: http.Request) -> inkpipe.store.WatchFields fails { BadRequest } {
+    let create = json_input<CreateWatch>(req)?
+    if !std.f64.is_finite(create.interval_seconds) || create.interval_seconds < MIN_INTERVAL { fail BadRequest.Interval }
+    inkpipe.store.WatchFields {
+        name: create.name.clone(), enabled: true, query: create.query.clone(), interval_seconds: create.interval_seconds,
+        filter_groups: create.filter_groups.clone(), subfolder: create.subfolder.clone(),
+    }
+}

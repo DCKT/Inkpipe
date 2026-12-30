@@ -79,3 +79,7 @@ file and the cause, with exit code 1. The native settings responses disable cach
 loopback host and same-origin browser requests. Browser forms edit one section
 at a time. Leave a credential field blank to keep its stored value. Startup
 disables wildcard CORS.
+
+The native [Watches routes](../../features/watches/README.md) use the existing
+SQLite schema. Manual trigger requests run in a two-place provider lane, and
+local shell pages show the current unread count.

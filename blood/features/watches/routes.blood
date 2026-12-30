@@ -1,0 +1,339 @@
+namespace inkpipe.watches
+
+priv const API_LIST: u32 = 700
+priv const API_COUNT: u32 = 701
+priv const API_CREATE: u32 = 702
+priv const API_GET: u32 = 703
+priv const API_UPDATE: u32 = 704
+priv const API_DELETE: u32 = 705
+priv const API_ALERTS: u32 = 706
+priv const API_ACK: u32 = 707
+priv const API_ACK_ALL: u32 = 708
+priv const API_TRIGGER: u32 = 709
+priv const PAGE_LIST: u32 = 710
+priv const PAGE_NEW: u32 = 711
+priv const PAGE_CREATE: u32 = 712
+priv const PAGE_DETAIL: u32 = 713
+priv const PAGE_EDIT: u32 = 714
+priv const PAGE_PAUSE: u32 = 715
+priv const PAGE_RESUME: u32 = 716
+priv const PAGE_DELETE: u32 = 717
+priv const PAGE_ACK: u32 = 718
+priv const PAGE_ACK_ALL: u32 = 719
+priv const PAGE_TRIGGER: u32 = 720
+priv const SHORT_BUSY_MS: i32 = 50
+priv const TRIGGER_BUSY: str = "Too many watches are running. Try again shortly."
+
+pub layer App(path: str, limits: inkpipe.discovery.ProviderLimits): http.App
+    needs { http.App, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/watches", API_LIST)?
+        b.add(.Get, "/api/watches/unread-count", API_COUNT)?
+        b.add(.Post, "/api/watches", API_CREATE)?
+        b.add(.Get, "/api/watches/{id}", API_GET)?
+        b.add(.Put, "/api/watches/{id}", API_UPDATE)?
+        b.add(.Delete, "/api/watches/{id}", API_DELETE)?
+        b.add(.Get, "/api/watches/{id}/alerts", API_ALERTS)?
+        b.add(.Post, "/api/watches/{id}/alerts/{alertId}/acknowledge", API_ACK)?
+        b.add(.Post, "/api/watches/{id}/alerts/acknowledge-all", API_ACK_ALL)?
+        b.add(.Post, "/api/watches/{id}/trigger", API_TRIGGER)?
+        b.add(.Get, "/watches", PAGE_LIST)?
+        b.add(.Get, "/watches/new", PAGE_NEW)?
+        b.add(.Post, "/watches/new", PAGE_CREATE)?
+        b.add(.Get, "/watches/{id}", PAGE_DETAIL)?
+        b.add(.Post, "/watches/{id}", PAGE_EDIT)?
+        b.add(.Post, "/watches/{id}/pause", PAGE_PAUSE)?
+        b.add(.Post, "/watches/{id}/resume", PAGE_RESUME)?
+        b.add(.Post, "/watches/{id}/delete", PAGE_DELETE)?
+        b.add(.Post, "/watches/{id}/alerts/{alertId}/acknowledge", PAGE_ACK)?
+        b.add(.Post, "/watches/{id}/alerts/acknowledge-all", PAGE_ACK_ALL)?
+        b.add(.Post, "/watches/{id}/trigger", PAGE_TRIGGER)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < API_LIST || route > PAGE_TRIGGER { return http.App.handle(mut req) }
+        let browser = route >= PAGE_LIST
+        if !allowed(req, browser) { return outside(req, browser) }
+        if (route == PAGE_TRIGGER || route == API_TRIGGER) && !trigger_path(std.bytes.to_str(req.path()) ?? "") {
+            return inkpipe.settings.no_store(http.Response.status(404))
+        }
+        let reply = if browser { browser_route(path, limits, req) } else { api_route(path, limits, req) }
+        inkpipe.settings.no_store(move reply)
+    }
+}
+
+priv fn allowed(req: http.Request, browser: bool) -> bool {
+    inkpipe.settings.local_request(req) && (!browser || !(req.method() is .Post)
+        || req.header("Origin") is .Some || req.header("Sec-Fetch-Site") == .Some("same-origin"))
+}
+
+priv fn outside(req: http.Request, browser: bool) -> http.Response {
+    let read = req.method() is .Get || req.method() is .Head
+    if browser && read && inkpipe.settings.linked_navigation(req) {
+        return inkpipe.web.shell.watches_page(200, "Watches", """
+        <p class="lede">You followed a link from another site.</p>
+        <p class="lede"><a class="button" href="/watches">Open Watches</a></p>
+        """)
+    }
+    inkpipe.settings.no_store(http.Response.status(403))
+}
+
+priv fn trigger_path(path: str) -> bool {
+    let prefix = if path.starts_with("/api/") { "/api/watches/" } else { "/watches/" }
+    let suffix = "/trigger"
+    if !path.starts_with(prefix) || !path.ends_with(suffix) || path.len() <= prefix.len() + suffix.len() { return false }
+    !path[prefix.len()..path.len() - suffix.len()].contains("/")
+}
+
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if method is .Post && trigger_path(path) { return .Some(inkpipe.convert.Lane { name: "watches", running: 2 }) }
+        inkpipe.convert.Unlocked.lane(method, path)
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        let path = std.bytes.to_str(req.path()) ?? ""
+        if !(req.method() is .Post) || !trigger_path(path) { return inkpipe.convert.Unlocked.busy(req) }
+        let browser = !path.starts_with("/api/")
+        if !allowed(req, browser) { return outside(req, browser) }
+        if browser { return browser_problem(503, TRIGGER_BUSY) }
+        api_problem(503, inkpipe.domain.ApiError.WatchStoreError { message: TRIGGER_BUSY })
+    }
+}
+
+pub layer Badge(path: str): inkpipe.convert.Live needs { inkpipe.convert.Live, inkpipe.db.Native, std.Unsafe } {
+    fn claims(target: str) -> bool { inkpipe.convert.Live.claims(target) }
+
+    fn serve(mut socket: http.Socket, move req: http.Request, pending: [u8]) -> u16 fails { std.sys.IoError } {
+        inkpipe.convert.Live.serve(mut socket, move req, pending)?
+    }
+
+    fn decorate(req: http.Request, move response: http.Response) -> http.Response {
+        let page = inkpipe.convert.Live.decorate(req, move response)
+        if !inkpipe.web.shell.wants_watch_count(page) { return move page }
+        let count = if !inkpipe.settings.local_request(req) { 0 } else {
+            with_db(path, SHORT_BUSY_MS, { db => inkpipe.store.unread_count(mut db)? }) ?? 0
+        }
+        inkpipe.web.shell.with_watch_count(move page, count)
+    }
+}
+
+priv fn api_problem(status: u16, error: inkpipe.domain.ApiError) -> http.Response {
+    inkpipe.settings.no_store(http.Response.json(status, error))
+}
+
+priv fn browser_problem(status: u16, message: str) -> http.Response {
+    inkpipe.web.shell.watches_page(status, "Watches", "<p class=\"lede\"><a href=\"/watches\">Back to Watches</a></p>", message)
+}
+
+priv fn failure_status(failure: RunFailure) -> (u16, str) {
+    match failure {
+        .Missing => (404, "Watch or alert not found."),
+        .Changed | .Disabled => (409, "The watch or Prowlarr settings changed while the search was running. Run it again to use the current settings."),
+        .Cancelled => (503, "The watch run was cancelled."),
+        .Busy => (503, "Watch storage is busy. Try again shortly."),
+        .Storage => (500, "Could not access watch storage."),
+        .Provider(.NotConfigured) => (503, "Prowlarr is not configured. Open Settings to connect it."),
+        .Provider(.Failed { message }) => (502, message.clone()),
+    }
+}
+
+priv fn api_failure(failure: RunFailure) -> http.Response {
+    let (status, message) = failure_status(failure)
+    let error = if status == 404 { inkpipe.domain.ApiError.WatchNotFoundError { message } }
+        else { inkpipe.domain.ApiError.WatchStoreError { message } }
+    api_problem(status, error)
+}
+
+priv fn browser_failure(failure: RunFailure) -> http.Response {
+    let (status, message) = failure_status(failure)
+    browser_problem(status, message)
+}
+
+priv fn watch_id(req: http.Request) -> inkpipe.domain.WatchId fails { inkpipe.domain.ApiError } {
+    inkpipe.domain.WatchId.parse(req.param(0) ?? "")?
+}
+
+priv fn alert_id_of(req: http.Request) -> inkpipe.domain.AlertId fails { inkpipe.domain.ApiError } {
+    let id = try { std.text.parse_i64(req.param(1) ?? "")? } catch {
+        _ => fail inkpipe.domain.ApiError.RequestValidationError { message: "Invalid request params: Expected a signed 64-bit integer\n  at [\"alertId\"]" },
+    }
+    inkpipe.domain.AlertId { value: id }
+}
+
+priv fn redirect(path: str) -> http.Response {
+    http.Response.status(303).with_header("Location", path)
+}
+
+priv fn need_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId) -> inkpipe.store.Watch
+    needs { inkpipe.db.Native, std.Unsafe } fails { RunFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    inkpipe.store.get_watch(mut db, id)? ?? fail RunFailure.Missing
+}
+
+priv fn change_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, change: inkpipe.store.WatchUpdate) -> inkpipe.store.Watch
+    needs { inkpipe.db.Native, std.Unsafe } fails { RunFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    inkpipe.store.update_watch(mut db, id, change)? ?? fail RunFailure.Missing
+}
+
+priv fn api_route(path: str, limits: inkpipe.discovery.ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let route = req.route_id()
+    if route == API_TRIGGER {
+        let id = try { watch_id(req)? } catch { error => return api_problem(400, error) }
+        let count = try { run_matches(path, id, .Manual, limits)?.alerts.len() } catch {
+            RunFailure.Provider(_) => 0,
+            error => return api_failure(error),
+        }
+        return http.Response.json(200, Triggered { matches: count })
+    }
+    try {
+        with_db(path, SHORT_BUSY_MS, { db => api_storage(mut db, req)? })?
+    } catch {
+        BadRequest.ContentType => api_problem(415, inkpipe.domain.ApiError.RequestValidationError { message: "Send the watch as application/json." }),
+        BadRequest.Shape => api_problem(400, inkpipe.domain.ApiError.RequestValidationError { message: "Invalid watch data." }),
+        BadRequest.Interval => api_problem(422, inkpipe.domain.ApiError.ValidationError { message: "intervalSeconds must be at least 300" }),
+        inkpipe.domain.ApiError.RequestValidationError { message } => api_problem(400, inkpipe.domain.ApiError.RequestValidationError { message: message.clone() }),
+        RunFailure.Missing => api_failure(.Missing),
+        inkpipe.db.SqliteFailure { code } => api_failure(db_failure(code)),
+        _ => {
+            std.sys.Stdio.eprintln("Watch API storage could not be read or written.")
+            api_failure(.Storage)
+        },
+    }
+}
+
+priv fn api_storage(mut db: inkpipe.db.Connection, req: http.Request) -> http.Response
+    needs { inkpipe.db.Native, std.Unsafe }
+    fails { BadRequest, RunFailure, inkpipe.domain.ApiError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let route = req.route_id()
+    match route {
+        API_LIST => {
+            let rows = inkpipe.store.list_watches(mut db)?
+            let watches = Vec<WatchJson>.new()
+            for row in rows.view_of() { watches.push(watch_json(row.watch, .Some(row.unread_count))) }
+            return http.Response.json(200, WatchList { watches: move watches })
+        },
+        API_COUNT => return http.Response.json(200, Unread { count: inkpipe.store.unread_count(mut db)? }),
+        API_CREATE => return http.Response.json(201, watch_json(inkpipe.store.create_watch(mut db, create_input(req)?)?)),
+        _ => (),
+    }
+    let id = watch_id(req)?
+    match route {
+        API_GET => http.Response.json(200, watch_json(need_watch(mut db, id)?)),
+        API_UPDATE => http.Response.json(200, watch_json(change_watch(mut db, id, patch_input(req)?)?)),
+        API_DELETE => {
+            if !inkpipe.store.delete_watch(mut db, id)? { fail RunFailure.Missing }
+            http.Response.json(200, Success {})
+        },
+        API_ALERTS => db.transaction(.Deferred) { tx =>
+            let _ = need_watch(mut tx, id)?
+            let config = inkpipe.store.load_prowlarr(mut tx)?
+            let rows = inkpipe.store.list_alerts(mut tx, id)?
+            let alerts = Vec<AlertJson>.new()
+            for row in rows.view_of() { alerts.push(alert_json(row, config)) }
+            http.Response.json(200, AlertList { alerts: move alerts })
+        }?,
+        API_ACK => {
+            if !inkpipe.store.acknowledge_alert(mut db, id, alert_id_of(req)?)? { fail RunFailure.Missing }
+            http.Response.json(200, Success {})
+        },
+        _ => {
+            let _ = inkpipe.store.acknowledge_all_alerts(mut db, id)?
+            http.Response.json(200, Success {})
+        },
+    }
+}
+
+priv fn browser_route(path: str, limits: inkpipe.discovery.ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let route = req.route_id()
+    if route == PAGE_NEW { return create_page(200, Draft {}) }
+    if route == PAGE_TRIGGER {
+        let id = inkpipe.domain.WatchId.parse(req.param(0) ?? "") ?? return browser_problem(400, "Invalid watch address.")
+        let count = try { run_matches(path, id, .Manual, limits)?.alerts.len() } catch { failure => return browser_failure(failure) }
+        return redirect("/watches/${id.value}?matches=${count}")
+    }
+    try {
+        with_db(path, SHORT_BUSY_MS, { db => browser_storage(mut db, req)? })?
+    } catch {
+        BadRequest.ContentType => browser_problem(415, "Submit the watch using its edit form."),
+        BadRequest.Shape => browser_problem(400, "The watch form could not be read."),
+        inkpipe.domain.ApiError.RequestValidationError { .. } => browser_problem(400, "Invalid watch or alert address."),
+        RunFailure.Missing => browser_failure(.Missing),
+        inkpipe.db.SqliteFailure { code } => browser_failure(db_failure(code)),
+        _ => {
+            std.sys.Stdio.eprintln("Watch page storage could not be read or written.")
+            browser_failure(.Storage)
+        },
+    }
+}
+
+priv fn browser_storage(mut db: inkpipe.db.Connection, req: http.Request) -> http.Response
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock }
+    fails { BadRequest, RunFailure, inkpipe.domain.ApiError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let route = req.route_id()
+    if route == PAGE_LIST {
+        let rows = inkpipe.store.list_watches(mut db)?
+        return watch_list(rows.view_of())
+    }
+    if route == PAGE_CREATE {
+        let draft = parse_form(req)?
+        if draft.editing { return create_page(200, draft) }
+        let fields = try { watch_fields(draft)? } catch { FormFailure { message } => return create_page(422, draft, message) }
+        let inserted = inkpipe.store.create_watch(mut db, fields)?
+        return redirect("/watches/${inserted.id.value}")
+    }
+    let id = watch_id(req)?
+    let path = "/watches/${id.value}"
+    match route {
+        PAGE_DETAIL => detail(mut db, id, 200, .None, run_notice(req))?,
+        PAGE_EDIT => {
+            let draft = parse_form(req)?
+            if draft.editing { return detail(mut db, id, 200, .Some(draft), "")? }
+            let fields = try { watch_fields(draft)? } catch { FormFailure { message } => return detail(mut db, id, 422, .Some(draft), message)? }
+            let _ = change_watch(mut db, id, inkpipe.store.WatchUpdate {
+                name: .Some(fields.name.clone()), query: .Some(fields.query.clone()), interval_seconds: .Some(fields.interval_seconds),
+                filter_groups: .Some(fields.filter_groups.clone()), subfolder: .Some(fields.subfolder.clone()),
+            })?
+            redirect(path)
+        },
+        PAGE_PAUSE | PAGE_RESUME => {
+            let _ = change_watch(mut db, id, inkpipe.store.WatchUpdate { enabled: .Some(route == PAGE_RESUME) })?
+            redirect("/watches")
+        },
+        PAGE_DELETE => {
+            if !inkpipe.store.delete_watch(mut db, id)? { fail RunFailure.Missing }
+            redirect("/watches")
+        },
+        PAGE_ACK => {
+            if !inkpipe.store.acknowledge_alert(mut db, id, alert_id_of(req)?)? { fail RunFailure.Missing }
+            redirect(path)
+        },
+        _ => {
+            let _ = need_watch(mut db, id)?
+            let _ = inkpipe.store.acknowledge_all_alerts(mut db, id)?
+            redirect(path)
+        },
+    }
+}
+
+priv fn run_notice(req: http.Request) -> str {
+    let query = std.bytes.to_str(req.query()) ?? ""
+    let raw = std.url.query_param(query, "matches") ?? ""
+    let count = std.text.parse_i64(raw) ?? return ""
+    if count < 0 { return "" }
+    if count == 0 { "No new matches." }
+    else if count == 1 { "1 new match." }
+    else { "${count} new matches." }
+}
+
+priv fn detail(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, status: u16, draft: Option<Draft>, message: str) -> http.Response
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock }
+    fails { RunFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let (watch, rows, config) = db.transaction(.Deferred) { tx =>
+        (need_watch(mut tx, id)?, inkpipe.store.list_alerts(mut tx, id)?, inkpipe.store.load_prowlarr(mut tx)?)
+    }?
+    detail_page(status, watch, rows.view_of(), config, std.sys.Clock.wall().ns / 1_000_000, draft, message)
+}

@@ -290,3 +290,8 @@ test "pages drop repeated identities and redact the key, and selections follow l
     let malformed = try { let _ = selected(shown.view_of(), "select=%zz")?; false } catch { std.Malformed { .. } => true }
     assert malformed
 }
+
+test "watch labels preserve ordinary percent signs and hide encoded credentials" {
+    assert public_provider_text("100% Digital", "fixture-prowlarr") == "100% Digital"
+    assert public_provider_text("100% %66ixture-prowlarr", "fixture-prowlarr") == "…"
+}
