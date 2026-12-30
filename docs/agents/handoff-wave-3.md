@@ -191,7 +191,11 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `gpt-6.3-astra` at medium effort approved that exact SHA after 7/7 focused
   tests and independent loopback checks. D7 merged as
   `b2b3caaeb5aa90415e3d1859747519087af03863`. Five 278/278 suites and the
-  full local build, SQLite probes, CI smoke and Bun gates passed. E1 is next.
+  full local build, SQLite probes, CI smoke and Bun gates passed. The D7
+  worktree was removed and its branch retained.
+- E1 started in `../inkpipe-blood-e1` from
+  `d428d70812fb6df1ac2a655381bc4625c29588da` with `gpt-6.2-sol` at medium
+  effort. E2 and E4 follow the approved E1 merge.
 
 ## D3 resolution
 
