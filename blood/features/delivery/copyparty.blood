@@ -158,7 +158,7 @@ priv fn transport_fault(error: inkpipe.fetch.HttpError) -> str {
         .Transport { code } => "the connection failed (curl ${code})",
         .InvalidResponse => "the reply was not HTTP",
         .Unavailable => "curl could not be run",
-        .Unreadable => "the file could not be read",
+        .Unreadable | .Unwritable => "the file could not be read",
     }
 }
 

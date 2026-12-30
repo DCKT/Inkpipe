@@ -1,0 +1,108 @@
+namespace inkpipe.fetch
+
+/// The destination is an absolute, absent path in a directory owned by the caller.
+pub struct HttpDownload {
+    pub url: str,
+    pub headers: Vec<HttpHeader>,
+    pub path: str,
+}
+
+pub struct DownloadOptions {
+    pub timeout_ms: u64 = 3_600_000,
+    pub stall_ms: u64 = 120_000,
+    pub max_bytes: u64 = 1_073_741_824,
+    pub ca_file: Option<str> = .None,
+}
+
+pub struct DownloadReply {
+    pub status: u16,
+    /// Number of bytes saved. Non-success responses leave no file and report zero.
+    pub size: u64,
+}
+
+priv fn remove_download(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+priv fn download_body(mut child: std.sys.IoChild, config: [u8], file: std.os.Fd, options: DownloadOptions,
+    progress: (u64) -> ()) -> DownloadReply needs { std.sys.Process, std.sys.Clock, std.sys.Fs }
+    fails { HttpError } {
+    try { child.write_all(config)? } catch {
+        std.sys.IoError { .. } => if std.tasks.scope_cancelled() { fail HttpError.Cancelled },
+    }
+    child.close_stdin()
+    let deadline = std.sys.Clock.now() + (options.timeout_ms + 1000) * 1_000_000
+    let chunk = std.bytes.Bytes.new()
+    let seen = std.bytes.Bytes.new()
+    let last = 0u64
+    let size = 0u64
+    loop {
+        if std.tasks.scope_cancelled() { fail HttpError.Cancelled }
+        if std.sys.Clock.now() >= deadline { fail HttpError.Timeout }
+        let count = try { child.read_stdout_within(mut chunk, POLL_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { report(mut child, mut seen, mut last, progress); continue },
+            std.sys.IoError { .. } => fail broken_pipe(),
+        }
+        report(mut child, mut seen, mut last, progress)
+        if count == 0 { break }
+        // Curl appends a three-byte status to its stdout, so keep that much in reserve.
+        if chunk.len() <= 3 { continue }
+        let write = chunk.len() - 3
+        if write > options.max_bytes - size { fail HttpError.BodyTooLarge }
+        try { std.sys.Fs.write_all(file, chunk.view_range(0, write))? } catch {
+            std.sys.IoError { .. } => fail HttpError.Unwritable,
+        }
+        size += write
+        let tail = std.bytes.Bytes.new()
+        tail.push_bytes(chunk.view_range(write, chunk.len()))
+        chunk = move tail
+    }
+    let status = if chunk.len() == 3 { http_status(chunk.view_of()) } else { 0 }
+    DownloadReply { status, size }
+}
+
+/// Stream to a new 0600 file, enforcing the disk limit even without a Content-Length.
+/// Redirections are returned without following them. `progress` gets rising whole percent
+/// when the server supplies a transfer size. Failures remove any file this call created.
+pub fn http_download(download: HttpDownload, options: DownloadOptions, progress: (u64) -> ()) -> DownloadReply
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { HttpError } {
+    if options.timeout_ms < 1 || options.timeout_ms > MAX_UPLOAD_TIMEOUT_MS || options.max_bytes == 0 ||
+        options.max_bytes > 1_099_511_627_776 || options.stall_ms < 1000 || options.stall_ms > MAX_STALL_MS ||
+        !upload_path_supported(download.path) {
+        fail HttpError.InvalidRequest
+    }
+    let config = curl_config(download.url, download.headers.view_of(), .None)?
+    let file = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(download.path), .CreateNew, 0o600)? } catch {
+        std.sys.IoError { .. } => fail HttpError.Unwritable,
+    }
+    errdefer remove_download(download.path)
+    defer std.sys.Fs.close_quiet(move file)
+    let cmd = curl_command(options.timeout_ms, options.max_bytes, options.ca_file)
+    for arg in ["--progress-bar", "--connect-timeout", CONNECT_SECONDS, "--speed-limit", "1", "--speed-time",
+        "${options.stall_ms / 1000}", "--config", "-"] {
+        cmd.args.push(arg.clone())
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+        })?
+    } catch { std.sys.IoError { .. } => fail HttpError.Unavailable }
+    let response = try { download_body(mut child, config.view_of(), file, options, progress)? } catch {
+        error => { child.abort(); fail error },
+    }
+    let exit = try { child.close_exit()? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail HttpError.Timeout,
+        _ => fail broken_pipe(),
+    }
+    if std.tasks.scope_cancelled() { fail HttpError.Cancelled }
+    match exit {
+        .Code { code } => exit_error(code)?,
+        _ => fail HttpError.InvalidResponse,
+    }
+    if response.status < 100 || response.status > 599 { fail HttpError.InvalidResponse }
+    if response.status < 200 || response.status >= 300 {
+        remove_download(download.path)
+        return DownloadReply { status: response.status, size: 0 }
+    }
+    response
+}

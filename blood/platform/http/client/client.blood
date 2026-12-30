@@ -89,6 +89,8 @@ pub enum HttpError {
     Unavailable,
     /// The file to upload could not be read.
     Unreadable,
+    /// The local destination could not be created or written.
+    Unwritable,
 }
 
 priv fn visible(value: str) -> bool {
@@ -291,6 +293,15 @@ priv fn curl_command(timeout_ms: u64, max_body: u64, ca_file: Option<str>) -> st
     cmd
 }
 
+priv fn http_status(bytes: [u8]) -> u16 {
+    let status = 0u16
+    for byte in bytes {
+        if byte < 48 || byte > 57 { return 0 }
+        status = status * 10 + (byte - 48).to_u16()
+    }
+    status
+}
+
 /// Run curl over `config`. The child is killed and reaped on every failure and on cancellation.
 priv fn run(move cmd: std.sys.Command, config: [u8], timeout_ms: u64, max_body: u64, move stderr: std.sys.Stream,
     progress: (u64) -> ()) -> HttpReply needs { std.sys.Process, std.sys.Clock } fails { HttpError } {
@@ -315,13 +326,7 @@ priv fn run(move cmd: std.sys.Command, config: [u8], timeout_ms: u64, max_body: 
         .Code { code } => code,
         _ => fail HttpError.InvalidResponse,
     }
-    let status: u16 = 0
-    if body.len() >= 3 {
-        for byte in body.view_range(body.len() - 3, body.len()) {
-            if byte < 48 || byte > 57 { fail HttpError.InvalidResponse }
-            status = status * 10 + (byte - 48).to_u16()
-        }
-    }
+    let status = if body.len() >= 3 { http_status(body.view_range(body.len() - 3, body.len())) } else { 0 }
     // A server may refuse a request and close before all of it is sent. Its status still says why.
     if !((code == 55 || code == 56) && status >= 400) { exit_error(code)? }
     if status < 100 || status > 599 { fail HttpError.InvalidResponse }

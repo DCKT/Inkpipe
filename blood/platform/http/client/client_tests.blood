@@ -489,3 +489,53 @@ test "an upload of a directory, a FIFO or a link is refused before curl runs" {
         }
     }
 }
+
+priv fn download_fixture(url: str, path: str, max_bytes: u64) -> Result<DownloadReply, HttpError>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    try { http_download(HttpDownload { url: url.clone(), headers: [], path: path.clone() },
+        DownloadOptions { max_bytes, timeout_ms: 5000 }, { _ => () })? }
+}
+
+test "downloads stream to exclusive private files and remove partial or refused responses" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-stream-download")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/file"
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/file"
+        scope {
+            let server = fork { answer_once(listener, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\narchive200")? }
+            let transfer = download_fixture(url, path, 10)
+            let _ = std.tasks.Task.join(move server)?
+            let reply = transfer?
+            assert reply.status == 200 && reply.size == 10
+            assert std.sys.Fs.read(path)?.view_of() == b"archive200"
+            assert std.sys.Fs.lstat(path)?.mode % 512 == 0o600
+            assert download_fixture(url, path, 50) is .Err(.Unwritable)
+            assert std.sys.Fs.read(path)?.view_of() == b"archive200"
+        }
+        std.sys.Fs.remove(path)?
+        for (response, oversized) in [
+            ("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\narchive200", true),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\na", false),
+        ] {
+            scope {
+                let server = fork { answer_once(listener, response)? }
+                let failed = download_fixture(url, path, 9)
+                let _ = std.tasks.Task.join(move server)?
+                assert failed.is_err()
+                if oversized { assert failed is .Err(.BodyTooLarge) }
+                assert !std.sys.Fs.exists(path)?
+            }
+        }
+        scope {
+            let server = fork { answer_once(listener, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc")? }
+            let transfer = download_fixture(url, path, 9)
+            let _ = std.tasks.Task.join(move server)?
+            let reply = transfer?
+            assert reply.status == 302 && reply.size == 0
+            assert !std.sys.Fs.exists(path)?
+        }
+    }
+}
