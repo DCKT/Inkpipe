@@ -17,16 +17,16 @@ pub const BOOKS_PER_PAGE: u64 = 100
 priv const BUSY: str = "Too many library requests are running. Try again shortly."
 
 /// These routes wait on Komga, so they must not hold the application lock. Komga's share
-/// of the unlocked handlers is eight, running and waiting together. Covers have seven: a
-/// browser asks on six connections at once and a lane refuses a newcomer while a freed
-/// place is not yet taken up, so fewer than six waiting places loses covers.
+/// of the unlocked handlers is eight, running and waiting together: three covers running
+/// and three waiting, so a browser's six connections all have a place, and one page
+/// running with one waiting.
 pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
     fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
         if path == "/komga/cover" || path == "/api/komga/thumbnail" {
-            return .Some(inkpipe.convert.Lane { name: "komga-covers", running: 1, waiting: 6, wait_ms: 10_000 })
+            return .Some(inkpipe.convert.Lane { name: "komga-covers", running: 3, waiting: 3, wait_ms: 10_000 })
         }
         if waits_on_komga(path) {
-            return .Some(inkpipe.convert.Lane { name: "komga", running: 1, waiting: 0 })
+            return .Some(inkpipe.convert.Lane { name: "komga", running: 1, waiting: 1, wait_ms: 5_000 })
         }
         inkpipe.convert.Unlocked.lane(method, path)
     }

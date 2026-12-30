@@ -546,20 +546,20 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 for i in 0..60u64 {
                     try { covers.push_linear(dial(port, cover_request(port, i))?) } catch { std.sys.IoError { .. } => assert false }
                 }
-                settle("${data}/held-1")
+                settle("${data}/held-3")
                 assert get(port, "/settings").starts_with("HTTP/1.1 200 ")
                 assert get(port, "/jobs").contains("queued book")
                 assert get(port, "/").starts_with("HTTP/1.1 200 ")
                 assert get(port, "/search?q=x").contains("Found meanwhile")
-                // A second cover only waits: the provider never sees more than one at once.
-                assert !exists("${data}/held-2")
+                // A fourth cover only waits: the provider never sees more than three at once.
+                assert !exists("${data}/held-4")
                 close_dialed(move covers)
                 // The slots come back: a cover is answered as soon as Komga answers again.
                 answer_as(data, "fixture")
                 assert get(port, "/komga/cover?series=after").starts_with("HTTP/1.1 200 ")
-                // The fake keeps the one it held until it stops, two descriptors each. The
+                // The fake keeps the three it held until it stops, two descriptors each. The
                 // server keeps none, and the fake then checks that each was hung up.
-                assert settled(before + 2) <= before + 2
+                assert settled(before + 6) <= before + 6
             }
         }
     }
@@ -789,12 +789,59 @@ test "a busy library page offers the same place again" {
                 } catch { std.sys.IoError { .. } => assert false }
                 defer close_dialed(move holding)
                 settle("${data}/held-1")
+                // And the one waiting place. Whichever request comes to it last is refused,
+                // at once or when its wait ends, so no timing decides the answers below.
+                try {
+                    holding.push_linear(dial(port, "GET /komga?library= HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?)
+                } catch { std.sys.IoError { .. } => assert false }
                 let shelf = get(port, "/komga?library=&filter=a&page=2")
                 assert shelf.starts_with("HTTP/1.1 503 ")
                 assert shelf.contains("href=\"/komga?library=&amp;filter=a&amp;page=2\">Try again</a>")
                 let series = get(port, "/komga/series?series=series-fixture&library=&page=2&bp=3")
                 assert series.starts_with("HTTP/1.1 503 ")
                 assert series.contains("href=\"/komga/series?series=series-fixture&amp;library=&amp;page=2&amp;bp=3\">Try again</a>")
+            }
+        }
+    }
+}
+
+// The browser drops the page it was waiting for and asks for the next one before the
+// server has seen it go.
+test "leaving a slow library page for another does not meet the busy page" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-leave")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let patient = quick()
+        patient.timeout_ms = 30_000
+        patient.deadline_ms = 60_000
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(patient, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                save_komga(port, komga_port, "")
+                let fake = fork { komga_fake(komga, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer stop_fake(komga_port)
+                for round in 1..9u64 {
+                    answer_as(data, "stall")
+                    let holding = Vec.new_linear<std.os.Fd>()
+                    try {
+                        holding.push_linear(dial(port, "GET /komga?library= HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?)
+                    } catch { std.sys.IoError { .. } => assert false }
+                    settle("${data}/held-${round}")
+                    answer_as(data, "fixture")
+                    close_dialed(move holding)
+                    assert get(port, "/komga?library=").starts_with("HTTP/1.1 200 ")
+                }
             }
         }
     }

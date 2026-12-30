@@ -47,8 +47,8 @@ below. Books seen twice are kept once.
 | Cover                          | 8 s, 5 MiB                           |
 | Series drawn on a page         | 60                                   |
 | Books drawn on a page          | 100                                  |
-| Pages and listings at once     | 1 running, none waiting              |
-| Covers and thumbnails at once  | 1 running, 6 waiting up to 10 s      |
+| Pages and listings at once     | 1 running, 1 waiting up to 5 s       |
+| Covers and thumbnails at once  | 3 running, 3 waiting up to 10 s      |
 
 A listing is marked partial when Komga's page count grows (it is then read on to
 the new end), a page brings nothing new, fewer items arrive than announced, a
@@ -59,16 +59,13 @@ A thumbnail that runs its whole 8 s is not asked for again for 5 minutes (256
 such covers are remembered). Three different ones in a row, with no answer in
 between, refuse all covers for 10 s without asking; any answer ends that. So one
 bad cover costs one cover and a silent Komga does not hold the lane for one
-timeout after another. With one cover running at a time, healthy covers queued
-behind a silent one can still be refused once their 10 s wait is up. A browser
-shares its connections between tabs, so while covers wait, another tab of the
-same browser can be delayed by up to one cover timeout.
+timeout after another. A browser shares its connections between tabs, so while
+covers wait, another tab of the same browser can be delayed by up to one cover
+timeout.
 
-Komga's lanes hold eight of the fourteen unlocked handlers. The waiting line for
-covers is as long as a browser has connections because a lane counts a waiting
-request against it until that request takes up its place, up to 5 ms after the
-place is free. If a lane counted free places too, three running and three
-waiting covers would lose none, and pages could wait.
+Komga's lanes hold eight of the fourteen unlocked handlers. Waiting requests are
+not served in order. A second browser's covers, or a third page asked for at
+once, can be refused.
 
 ## Ids and secrets
 
