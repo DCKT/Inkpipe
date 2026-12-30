@@ -156,7 +156,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   Persistent contention through both bounded writes can still leave an
   active row until startup recovery. D5 Sol verified Enter on Search
   and Latest submitted the selected row to the download endpoint. D5's
-  full checks are running before the next review.
+  verified Sol-authored diff was committed, without edits by the integrator,
+  as `3c3d6df984618adfedb7f492e5bca4471e36a119`. The branch smoke first used a
+  missing converter under the sibling checkout, then passed with the existing
+  main-checkout converter. A fresh `gpt-6.3-astra` at medium effort approved
+  that SHA after independent 261/261, browser, API and shutdown results.
+  D5 merged as `4c3ff378054bc5fc714fe5e9476dd1be6b3b97cc`. All five
+  post-merge runs passed 261/261, and builds, SQLite probes, CI smoke, Bun
+  tests (1,132) and typecheck passed. D6 integration is next.
 
 ## D3 resolution
 
