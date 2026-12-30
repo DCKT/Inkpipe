@@ -23,8 +23,8 @@ failed job. Filenames and converter errors are escaped.
 ## Folder picker
 
 [folder_picker.blood](folder_picker.blood) offers the Copyparty folders, the upload
-folder or a new name; see [delivery](../../features/delivery/README.md). No page
-shows it yet.
+folder or a new name. The [archive selection](../../features/annas/README.md)
+uses the picker when Copyparty is configured.
 
 ## Server integration
 

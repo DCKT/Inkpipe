@@ -1,0 +1,178 @@
+namespace inkpipe.annas
+
+pub const SEARCH_FAILED: str = "Anna’s Archive search failed"
+pub const LINK_FAILED: str = "Anna’s Archive download link failed"
+pub const KEY_MISSING: str = "Anna’s Archive API key is not configured"
+pub const CANCELLED: str = "Anna’s Archive request was cancelled"
+
+priv const MIRROR_COUNT: u64 = 3
+priv const MAX_SEARCH_REPLY: u64 = 2 * 1024 * 1024
+priv const MAX_LINK_REPLY: u64 = 16 * 1024
+
+pub struct Provider {
+    pub mirrors: [str; 3] = ["https://annas-archive.gl", "https://annas-archive.pk", "https://annas-archive.gd"],
+    pub timeout_ms: u64 = 8_000,
+}
+
+@derive(Copy)
+pub enum ArchiveError {
+    NotConfigured,
+    Cancelled,
+    InvalidKey,
+    NoMembership,
+    Http { status: u16 },
+    Transport { cause: inkpipe.fetch.HttpError },
+    InvalidReply,
+}
+
+pub fn archive_error(error: ArchiveError, context: str) -> str {
+    match error {
+        .NotConfigured => KEY_MISSING.clone(),
+        .Cancelled => CANCELLED.clone(),
+        .InvalidKey => "Invalid Anna’s Archive API key",
+        .NoMembership => "Anna’s Archive account has no active membership",
+        .Http { status } => "${context}: HTTP ${status}",
+        .Transport { cause } => match cause {
+            .Timeout => "${context}: the request timed out",
+            .BodyTooLarge => "${context}: the reply was too large",
+            .UntrustedCertificate => "${context}: the certificate is not trusted",
+            .InvalidRequest => "${context}: check the address in Settings",
+            _ => "${context}: could not contact a mirror",
+        },
+        .InvalidReply => "${context}: the mirror sent an unreadable reply",
+    }
+}
+
+priv fn http_url(address: str) -> Option<std.url.Url> {
+    let url = try { std.url.parse(address)? } catch { _ => return .None }
+    if !(url.scheme == "http" || url.scheme == "https") || url.host == "" || url.userinfo != "" { return .None }
+    .Some(move url)
+}
+
+priv fn origin(address: str) -> Option<str> {
+    let .Some(url) = http_url(address.trim()) else { return .None }
+    let port = if url.port is .Some(value) { ":${value}" } else { "" }
+    .Some("${url.scheme}://${url.host}${port}")
+}
+
+/// The saved origin first, then the remaining distinct origins, at most three in all.
+priv fn candidates(configured: str, provider: Provider) -> Vec<str> {
+    let urls = Vec<str>.new()
+    if origin(configured) is .Some(url) { urls.push(move url) }
+    for i in 0..MIRROR_COUNT {
+        if urls.len() == MIRROR_COUNT { break }
+        if origin(provider.mirrors[i]) is .Some(url) {
+            let seen = false
+            for prior in urls.view_of() { if prior == url { seen = true; break } }
+            if !seen { urls.push(move url) }
+        }
+    }
+    urls
+}
+
+priv fn request(url: str, provider: Provider, max_body: u64) -> inkpipe.fetch.HttpReply
+    needs { std.sys.Process, std.sys.Clock } fails { ArchiveError } {
+    if std.tasks.scope_cancelled() { fail ArchiveError.Cancelled }
+    let headers = Vec<inkpipe.fetch.HttpHeader>.new()
+    headers.push(inkpipe.fetch.HttpHeader { name: "User-Agent", value: "Mozilla/5.0 (compatible; Inkpipe)" })
+    try {
+        inkpipe.fetch.http_send(
+            inkpipe.fetch.HttpRequest { url: url.clone(), headers: move headers },
+            inkpipe.fetch.HttpOptions { timeout_ms: provider.timeout_ms, max_body },
+        )?
+    } catch {
+        inkpipe.fetch.HttpError.Cancelled => fail ArchiveError.Cancelled,
+        cause => fail ArchiveError.Transport { cause },
+    }
+}
+
+priv fn redact(text: str, key: str) -> str {
+    if text.contains(key) { return text.replace(key, "…") }
+    let decoded = ""
+    std.enc.push_percent_decode_form_lossy(mut decoded, text)
+    if decoded.contains(key) { "…" } else { text.clone() }
+}
+
+pub fn protected_result(book: inkpipe.domain.AnnasArchiveResult, key: str) -> Option<inkpipe.domain.AnnasArchiveResult> {
+    if key == "" { return .Some(book.clone()) }
+    if book.md5.contains(key) { return .None }
+    .Some(inkpipe.domain.AnnasArchiveResult {
+        md5: book.md5.clone(),
+        title: redact(book.title, key),
+        author: book.author.clone().map({ move text => redact(text, key) }),
+        extension: book.extension.clone().map({ move text => redact(text, key) }),
+        size: book.size.clone().map({ move text => redact(text, key) }),
+        language: book.language.clone().map({ move text => redact(text, key) }),
+        cover_url: if book.cover_url is .Some(url) && redact(url, key) == url { .Some(url.clone()) } else { .None },
+    })
+}
+
+priv fn search_at(base: str, query: str, provider: Provider) -> Vec<inkpipe.domain.AnnasArchiveResult>
+    needs { std.sys.Process, std.sys.Clock } fails { ArchiveError } {
+    let address = "${base}/search?q="
+    std.url.encode_form(mut address, query)
+    let reply = request(address, provider, MAX_SEARCH_REPLY)?
+    if reply.status < 200 || reply.status >= 300 { fail ArchiveError.Http { status: reply.status } }
+    let html = std.bytes.to_str(reply.body.view_of()) ?? fail ArchiveError.InvalidReply
+    parse_search(html)
+}
+
+pub fn search(config: inkpipe.domain.AnnasArchiveConfig, query: str, provider: Provider = Provider {})
+    -> Vec<inkpipe.domain.AnnasArchiveResult> needs { std.sys.Process, std.sys.Clock } fails { ArchiveError } {
+    let last = ArchiveError.InvalidReply
+    let urls = candidates(config.base_url, provider)
+    for base in urls.view_of() {
+        let hits = try { search_at(base, query, provider)? } catch {
+            ArchiveError.Cancelled => fail ArchiveError.Cancelled,
+            error => { last = error; continue },
+        }
+        let safe = Vec<inkpipe.domain.AnnasArchiveResult>.new()
+        for book in hits.view_of() {
+            if protected_result(book, config.api_key.trim()) is .Some(item) { safe.push(move item) }
+        }
+        return safe
+    }
+    fail last
+}
+
+@derive(std.Json)
+priv struct FastLink {
+    download_url: Option<str> = .None,
+    error: Option<str> = .None,
+}
+
+priv fn link_at(base: str, key: str, md5: str, provider: Provider) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { ArchiveError } {
+    let address = "${base}/dyn/api/fast_download.json?md5=${md5}&path_index=0&domain_index=0&key="
+    std.url.encode_form(mut address, key)
+    let reply = request(address, provider, MAX_LINK_REPLY)?
+    let text = std.bytes.to_str(reply.body.view_of()) ?? fail ArchiveError.InvalidReply
+    let link = try { std.json.decode<FastLink>(text)? } catch { std.json.Bad { .. } => FastLink {} }
+    let error = std.text.ascii_lower_str(link.error ?? "")
+    if error.contains("no_membership") { fail ArchiveError.NoMembership }
+    if error.contains("invalid") { fail ArchiveError.InvalidKey }
+    if reply.status < 200 || reply.status >= 300 { fail ArchiveError.Http { status: reply.status } }
+    if error != "" { fail ArchiveError.InvalidReply }
+    let found = link.download_url ?? fail ArchiveError.InvalidReply
+    let url = http_url(found) ?? fail ArchiveError.InvalidReply
+    if base.starts_with("https://") && url.scheme != "https" { fail ArchiveError.InvalidReply }
+    url.text.clone()
+}
+
+pub fn resolve_link(config: inkpipe.domain.AnnasArchiveConfig, md5: str, provider: Provider = Provider {}) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { ArchiveError } {
+    let key = config.api_key.trim()
+    if key == "" { fail ArchiveError.NotConfigured }
+    if !valid_md5(md5) { fail ArchiveError.InvalidReply }
+    let last = ArchiveError.InvalidReply
+    let urls = candidates(config.base_url, provider)
+    for base in urls.view_of() {
+        try { return link_at(base, key, md5, provider)? } catch {
+            ArchiveError.Cancelled => fail ArchiveError.Cancelled,
+            ArchiveError.NoMembership => fail ArchiveError.NoMembership,
+            ArchiveError.InvalidKey => fail ArchiveError.InvalidKey,
+            error => last = error,
+        }
+    }
+    fail last
+}

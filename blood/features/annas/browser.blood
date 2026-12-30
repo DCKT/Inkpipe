@@ -1,0 +1,164 @@
+namespace inkpipe.annas
+
+pub enum PageSnapshot {
+    Results { query: str, items: Vec<inkpipe.domain.AnnasArchiveResult> },
+    Review { draft: Review },
+}
+
+pub struct Review {
+    pub query: str,
+    pub items: Vec<inkpipe.domain.AnnasArchiveResult>,
+    pub picker: Option<inkpipe.web.shell.FolderPicker>,
+    pub delivery: inkpipe.domain.CopypartyConfig,
+}
+
+priv const FORM_TYPE: str = "application/x-www-form-urlencoded"
+priv const STALE: str = "The archive selection expired. Search again to choose these books."
+priv const RETRY_LIST: str = "Could not keep this selection. Search again to choose these books."
+
+priv struct Form {
+    token: str = "",
+    all: bool = false,
+    selected: Set<u64>,
+    folder: str = "",
+    typed: str = "",
+}
+
+priv fn parse_form(req: http.Request) -> Option<Form> {
+    let content_type = req.header("Content-Type") ?? ""
+    let at = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
+    if !content_type[0..at].trim().eq_ignore_ascii_case(FORM_TYPE) { return .None }
+    let text = std.bytes.to_str(req.body_bytes()) ?? return .None
+    let form = Form { selected: Set<u64>.new() }
+    let offset = 0u64
+    while offset < text.len() {
+        let field = try { std.url.next_param(text, mut offset)? } catch {
+            NotFound => break,
+            std.Malformed { .. } => return .None,
+        }
+        match field.key {
+            "selection" => form.token = field.value.clone(),
+            "all" => form.all = field.value == "1",
+            "select" => {
+                let selected = try { std.text.parse_u64(field.value)? } catch { _ => return .None }
+                let _ = form.selected.insert(selected)
+            },
+            "folder" => form.folder = field.value.clone(),
+            "new-folder" => form.typed = field.value.clone(),
+            _ => (),
+        }
+    }
+    if form.token.len() != 36 || form.folder.len() > 2048 || form.typed.len() > 512 { return .None }
+    .Some(move form)
+}
+
+priv fn selected_items(form: Form, items: [inkpipe.domain.AnnasArchiveResult]) -> Option<Vec<inkpipe.domain.AnnasArchiveResult>> {
+    if form.all && items.len > MAX_BATCH { return .None }
+    for index in form.selected.items_view() {
+        if index >= items.len { return .None }
+    }
+    let result = Vec<inkpipe.domain.AnnasArchiveResult>.new()
+    let seen = Set<str>.new()
+    for i in 0..items.len {
+        if !(form.all || form.selected.contains(i)) { continue }
+        let item = items[i]
+        if seen.insert(item.md5.clone()) { result.push(item.clone()) }
+    }
+    if result.len() < 1 || result.len() > MAX_BATCH { return .None }
+    .Some(move result)
+}
+
+priv fn picker_for(config: inkpipe.domain.CopypartyConfig) -> Option<inkpipe.web.shell.FolderPicker>
+    needs { std.sys.Process, std.sys.Clock } {
+    if config.url.trim() == "" { return .None }
+    let listing = try { inkpipe.delivery.list_folder(config, inkpipe.delivery.Folder.root())? } catch {
+        error => return .Some(inkpipe.web.shell.FolderPicker {
+            folders: .None, problem: .Some(.ListFailed { message: inkpipe.delivery.delivery_message(error) }),
+        }),
+    }
+    if !listing.readable {
+        return .Some(inkpipe.web.shell.FolderPicker {
+            folders: .None, problem: .Some(.ListFailed { message: "Copyparty did not grant read access" }),
+        })
+    }
+    let options = Vec<str>.new()
+    for folder in listing.folders.view_of() {
+        if options.len() == 250 { break }
+        options.push(folder.clone())
+    }
+    .Some(inkpipe.web.shell.FolderPicker { folders: .Some(move options) })
+}
+
+priv fn fail_page(status: u16, message: str, query: str = "") -> http.Response {
+    inkpipe.settings.no_store(inkpipe.web.shell.archive_search_page(status, query, .Failed { message: message.clone() }))
+}
+
+priv fn draw_review(status: u16, token: str, draft: Review, error: str = "", folder: str = "", typed: str = "") -> http.Response {
+    let picker = draft.picker.clone()
+    if picker is .Some(value) {
+        picker = .Some(inkpipe.web.shell.FolderPicker {
+            folders: value.folders.clone(), selected: folder.clone(), typed: typed.clone(), problem: value.problem.clone(),
+        })
+    }
+    inkpipe.settings.no_store(inkpipe.web.shell.archive_review_page(status, draft.query, inkpipe.web.shell.ArchiveReview {
+        selection: token.clone(), count: draft.items.len(), picker: move picker, error: error.clone(),
+    }))
+}
+
+fn choose(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let form = parse_form(req) ?? return fail_page(400, "The archive selection could not be read.")
+    let .Some(.Results { query, items }) = inkpipe.discovery.Snapshots.read(snapshots, form.token) else { return fail_page(409, STALE) }
+    let .Some(chosen) = selected_items(form, items.view_of()) else {
+        return inkpipe.settings.no_store(inkpipe.web.shell.archive_search_page(422, query, .Results {
+            token: .Some(form.token.clone()), all: items.len() <= MAX_BATCH, items: move items,
+            error: "Choose between 1 and ${MAX_BATCH} books.",
+        }))
+    }
+    let config = try { inkpipe.settings.Settings.load()? } catch {
+        error => return fail_page(inkpipe.settings.storage_status(error), "Could not load settings", query),
+    }
+    let draft = Review {
+        query: query.clone(), items: move chosen, delivery: config.copyparty.clone(), picker: picker_for(config.copyparty),
+    }
+    let token = inkpipe.discovery.Snapshots.remember(snapshots, .Review { draft: draft.clone() }) ?? return fail_page(503, RETRY_LIST, query)
+    draw_review(200, token, draft)
+}
+
+fn submit(req: http.Request, snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>, queue: std.sync.Channel<Batch>) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock } {
+    let form = parse_form(req) ?? return fail_page(400, "The archive selection could not be read.")
+    let .Some(.Review { draft }) = inkpipe.discovery.Snapshots.read(snapshots, form.token) else { return fail_page(409, STALE) }
+    let config = try { inkpipe.settings.Settings.load()? } catch {
+        error => return draw_review(inkpipe.settings.storage_status(error), form.token, draft, "Could not load settings", form.folder, form.typed),
+    }
+    if config.copyparty.url != draft.delivery.url || config.copyparty.upload_path != draft.delivery.upload_path
+        || config.copyparty.password != draft.delivery.password {
+        return fail_page(409, "The Copyparty settings changed. Choose the books again.", draft.query)
+    }
+    let .Some(items) = batch_items(draft.items.view_of(), config.annas_archive.api_key.trim()) else {
+        return draw_review(422, form.token, draft, "The selected archive results could not be used.", form.folder, form.typed)
+    }
+    let destination: Option<inkpipe.delivery.Destination> = if draft.picker is .Some(picker) {
+        let folders: Option<[str]> = match picker.folders {
+            .Some(values) => .Some(values.view_of()),
+            .None => .None,
+        }
+        let choice = inkpipe.web.shell.chosen_folder(folders, form.folder, form.typed)
+        if choice is .Some(value) && value.source is .Listed && value.is_new != .Some(false) {
+            return draw_review(422, form.token, draft, "Choose a listed folder or type a folder name.", "", form.typed)
+        }
+        try { .Some(inkpipe.delivery.Destination.chosen(choice)?) } catch {
+            error => return draw_review(422, form.token, draft, inkpipe.delivery.delivery_message(error), form.folder, form.typed),
+        }
+    } else { .None }
+    if !(inkpipe.jobs.Jobs.claim() is .Owned) {
+        return draw_review(503, form.token, draft, "This server could not take ownership of download jobs.", form.folder, form.typed)
+    }
+    if !enqueue(queue, Batch {
+        archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(), items: move items, destination: move destination,
+    }) {
+        return draw_review(503, form.token, draft, QUEUE_FULL, form.folder, form.typed)
+    }
+    inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs"))
+}

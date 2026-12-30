@@ -1,0 +1,281 @@
+namespace inkpipe.annas
+
+priv const MAX_HITS: u64 = 250
+priv const MAX_TEXT: u64 = 2048
+priv const MAX_ATTRIBUTE: u64 = 4096
+
+priv struct Tag {
+    name: str,
+    closing: bool,
+    classes: str = "",
+    href: str = "",
+    src: str = "",
+}
+
+priv fn whitespace(byte: u8) -> bool {
+    byte == ' ' || byte == 9 || byte == 10 || byte == 12 || byte == 13
+}
+
+priv fn name_char(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' || byte == ':'
+}
+
+priv fn hex_digit(byte: u8) -> u32 {
+    if std.text.is_ascii_digit(byte) { return (byte - '0').to_u32() }
+    if byte >= 'A' && byte <= 'F' { return (byte - 'A').to_u32() + 10 }
+    if byte >= 'a' && byte <= 'f' { return (byte - 'a').to_u32() + 10 }
+    16
+}
+
+priv fn reference(name: str) -> Option<u32> {
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x") || name.starts_with("#X")
+        let base = if hex { 16u32 } else { 10u32 }
+        let start = if hex { 2u64 } else { 1u64 }
+        if start >= name.len() { return .None }
+        let scalar = 0u32
+        for i in start..name.len() {
+            let digit = hex_digit(name.byte(i))
+            if digit >= base { return .None }
+            scalar = scalar * base + digit
+            if scalar > 0x10ffff { return .Some(0xfffd) }
+        }
+        return .Some(if scalar == 0 || (scalar >= 0xd800 && scalar <= 0xdfff) { 0xfffd } else { scalar })
+    }
+    match name {
+        "amp" | "AMP" => .Some(38),
+        "lt" | "LT" => .Some(60),
+        "gt" | "GT" => .Some(62),
+        "quot" | "QUOT" => .Some(34),
+        "apos" => .Some(39),
+        "nbsp" => .Some(32),
+        "middot" => .Some(183),
+        "ndash" => .Some(8211),
+        "mdash" => .Some(8212),
+        "lsquo" => .Some(8216),
+        "rsquo" => .Some(8217),
+        "ldquo" => .Some(8220),
+        "rdquo" => .Some(8221),
+        "hellip" => .Some(8230),
+        _ => .None,
+    }
+}
+
+priv fn expand(text: str) -> str {
+    let out = ""
+    let start = 0u64
+    let at = 0u64
+    while at < text.len() {
+        if text.byte(at) == '&' {
+            let end = std.text.find_byte_in(text, at + 1, std.num.min(at + 17, text.len()), ';')
+            if end < std.num.min(at + 17, text.len()) && reference(text[at + 1..end]) is .Some(scalar) {
+                out.push(text[start..at])
+                out.push_scalar(scalar)
+                at = end + 1
+                start = at
+                continue
+            }
+        }
+        at += 1
+    }
+    out.push(text[start..text.len()])
+    out
+}
+
+priv fn tag_of(html: str, mut at: u64) -> Option<Tag> {
+    at += 1
+    let closing = at < html.len() && html.byte(at) == '/'
+    if closing { at += 1 }
+    let name = at
+    while at < html.len() && name_char(html.byte(at)) { at += 1 }
+    if name == at || at - name > 32 { return .None }
+    let tag = Tag { name: std.text.ascii_lower_str(html[name..at].clone()), closing }
+    while at < html.len() {
+        let byte = html.byte(at)
+        if byte == '>' { at += 1; return .Some(move tag) }
+        if byte == '<' { return .None }
+        if !name_char(byte) { at += 1; continue }
+        let start = at
+        while at < html.len() && name_char(html.byte(at)) { at += 1 }
+        let end = at
+        while at < html.len() && whitespace(html.byte(at)) { at += 1 }
+        if at == html.len() || html.byte(at) != '=' { continue }
+        at += 1
+        while at < html.len() && whitespace(html.byte(at)) { at += 1 }
+        if at == html.len() { return .None }
+        let quote = html.byte(at)
+        let quoted = quote == 34 || quote == 39
+        if quoted { at += 1 }
+        let value = at
+        while at < html.len() {
+            let next = html.byte(at)
+            if (quoted && next == quote) || (!quoted && (whitespace(next) || next == '>' || next == '<')) { break }
+            at += 1
+        }
+        if at - value <= MAX_ATTRIBUTE && end - start <= 5 && !closing {
+            match std.text.ascii_lower_str(html[start..end].clone()) {
+                "class" => if tag.classes == "" { tag.classes = expand(html[value..at]) },
+                "href" => if tag.href == "" { tag.href = expand(html[value..at]) },
+                "src" => if tag.src == "" { tag.src = expand(html[value..at]) },
+                _ => (),
+            }
+        }
+        if quoted && at < html.len() { at += 1 }
+    }
+    .None
+}
+
+priv fn has_classes(classes: str, required: [str]) -> bool {
+    let tokens = std.text.split_whitespace(classes)
+    for wanted in required {
+        let found = false
+        for token in tokens.view_of() { if token == wanted { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
+priv struct Row {
+    depth: u64,
+    md5: str = "",
+    title: str = "",
+    author: str = "",
+    metadata: str = "",
+    cover: str = "",
+    captured_title: bool = false,
+    captured_metadata: bool = false,
+    metadata_depth: u64 = 0,
+    anchor: bool = false,
+    anchor_title: bool = false,
+    anchor_author: bool = false,
+    anchor_text: str = "",
+}
+
+priv fn add_text(mut text: str, part: str) {
+    if part.len() <= MAX_TEXT - text.len() { text.push(part) }
+}
+
+priv fn cap_text(mut row: Row, part: str) {
+    if !row.anchor && row.metadata_depth == 0 { return }
+    if part.len() > MAX_TEXT { return }
+    let text = expand(part)
+    if row.anchor { add_text(mut row.anchor_text, text) }
+    if row.metadata_depth > 0 { add_text(mut row.metadata, text) }
+}
+
+priv fn cap_tag(mut row: Row, tag: Tag, depth: u64) {
+    if tag.name == "a" {
+        if row.anchor {
+            if row.anchor_title { row.title = row.anchor_text.trim() }
+            if row.anchor_author && row.author == "" { row.author = row.anchor_text.trim() }
+        }
+        row.anchor = !tag.closing
+        row.anchor_text = ""
+        row.anchor_author = false
+        row.anchor_title = row.anchor && !row.captured_title && has_classes(tag.classes, ["js-vim-focus"])
+        if row.anchor_title { row.captured_title = true }
+        if row.anchor && row.md5 == "" && tag.href.starts_with("/md5/") {
+            let value = tag.href[5..tag.href.len()]
+            if valid_md5(value) { row.md5 = std.text.ascii_lower_str(value.clone()) }
+        }
+    } else if tag.name == "span" && !tag.closing && row.anchor && tag.classes.contains("mdi--user-edit") {
+        row.anchor_author = true
+    } else if tag.name == "div" {
+        if tag.closing && row.metadata_depth == depth { row.metadata_depth = 0 }
+        if !tag.closing && !row.captured_metadata && has_classes(tag.classes, ["text-gray-800", "font-semibold", "text-sm"]) {
+            row.captured_metadata = true
+            row.metadata_depth = depth
+        }
+    } else if tag.name == "img" && !tag.closing && row.cover == "" {
+        row.cover = tag.src.trim()
+    }
+}
+
+priv fn size_text(text: str) -> bool {
+    let at = 0u64
+    let digit = false
+    while at < text.len() {
+        let c = text.byte(at)
+        if std.text.is_ascii_digit(c) { digit = true }
+        else if c != '.' && !whitespace(c) { break }
+        at += 1
+    }
+    let unit = text[at..text.len()]
+    digit && (unit == "b" || unit == "kb" || unit == "mb" || unit == "gb")
+}
+
+priv fn present(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+priv fn hit(row: Row) -> Option<inkpipe.domain.AnnasArchiveResult> {
+    if row.md5 == "" || row.title == "" { return .None }
+    let found = inkpipe.domain.AnnasArchiveResult {
+        md5: row.md5.clone(), title: row.title.clone(), author: present(row.author), cover_url: present(row.cover),
+    }
+    for raw in std.text.split(row.metadata, "·").view_of() {
+        let text = raw.trim()
+        let lower = std.text.ascii_lower_str(text)
+        if known_extension(lower) is .Some(format) { found.extension = .Some(move format) }
+        else if size_text(lower) { found.size = .Some(move text) }
+        else if text.contains("[") && text.contains("]") { found.language = .Some(move text) }
+    }
+    .Some(move found)
+}
+
+priv fn skip_raw(lower: str, name: str, from: u64) -> u64 {
+    let prefix = "</${name}"
+    let start = from
+    loop {
+        let at = lower.find_from(prefix, start) ?? return lower.len()
+        let end = at + prefix.len()
+        if end == lower.len() || lower.byte(end) == '>' || whitespace(lower.byte(end)) { return at }
+        start = end
+    }
+}
+
+/// The archive's search rows have no JSON API. Scan just the tags and fields used by its HTML
+/// result layout. Comments and the contents of scripts, styles and templates are not results.
+pub fn parse_search(html: str) -> Vec<inkpipe.domain.AnnasArchiveResult> {
+    let lower = std.text.ascii_lower_str(html)
+    let preferred = Vec<inkpipe.domain.AnnasArchiveResult>.new()
+    let rest = Vec<inkpipe.domain.AnnasArchiveResult>.new()
+    let row = Row { depth: 0 }
+    let depth = 0u64
+    let at = 0u64
+    while at < html.len() && preferred.len() + rest.len() < MAX_HITS {
+        let next = html.find_from("<", at) ?? html.len()
+        if row.depth > 0 { cap_text(mut row, html[at..next]) }
+        at = next
+        if at == html.len() { break }
+        if at + 4 <= html.len() && html.byte(at + 1) == '!' && html.byte(at + 2) == '-' && html.byte(at + 3) == '-' {
+            let end = html.find_from("-->", at + 4) ?? break
+            at = end + 3
+            continue
+        }
+        let prev = at
+        let .Some(tag) = tag_of(html, mut at) else { if at == prev { at += 1 }; continue }
+        if !tag.closing && (tag.name == "script" || tag.name == "style" || tag.name == "template") {
+            at = skip_raw(lower, tag.name, at)
+            continue
+        }
+        if tag.name == "div" && !tag.closing {
+            depth += 1
+            if row.depth == 0 && has_classes(tag.classes, ["flex", "pt-3", "pb-3", "border-b"]) {
+                row = Row { depth }
+            }
+        }
+        if row.depth > 0 {
+            cap_tag(mut row, tag, depth)
+            if tag.name == "div" && tag.closing && depth == row.depth {
+                if hit(row) is .Some(book) {
+                    if book.language is .Some(language) && std.text.ascii_lower_str(language).contains("[fr]") {
+                        preferred.push(move book)
+                    } else { rest.push(move book) }
+                }
+                row = Row { depth: 0 }
+            }
+        }
+        if tag.name == "div" && tag.closing && depth > 0 { depth -= 1 }
+    }
+    for book in rest.view_of() { preferred.push(book.clone()) }
+    preferred
+}

@@ -1,0 +1,363 @@
+namespace inkpipe.server
+
+test "archive search uses the approved source selector and refuses malformed queries" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-annas-acceptance")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let queue = inkpipe.annas.new_queue()
+        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let provider = inkpipe.annas.Provider { mirrors: ["http://127.0.0.1:0", "", ""] }
+        provide { inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent, inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}) } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert archive_config(port, "http://127.0.0.1:0", "")?.starts_with("HTTP/1.1 200 ")
+                let archive = fetch(port, "/annas-archive")?
+                assert archive.starts_with("HTTP/1.1 200 ")
+                assert archive.contains("<option value=\"annas\" selected>Anna’s Archive</option>")
+                let search = fetch(port, "/search")?
+                assert search.starts_with("HTTP/1.1 200 ")
+                assert search.contains("<option value=\"annas\">Anna’s Archive</option>")
+                let malformed = fetch(port, "/api/annas-archive/search?q=%")?
+                assert malformed.starts_with("HTTP/1.1 400 ")
+                let crossed = raw_reply(port, followed(port, "/search?source=annas&q=%3Cforeign%3E", "cross-site", "navigate", "document"))
+                assert crossed.starts_with("HTTP/1.1 200 ") && crossed.contains("followed a link") && crossed.contains("&lt;foreign&gt;")
+                assert !crossed.contains("inkpipe:jobs") && !crossed.contains("<script")
+                let rebound = raw_reply(port, "HEAD /api/annas-archive/search HTTP/1.1\r\nHost: rebinding.invalid\r\n\r\n")
+                assert rebound.starts_with("HTTP/1.1 403 ") && rebound.ends_with("\r\n\r\n")
+            }
+        }
+    }
+}
+
+priv const ARCHIVE_HASH: str = "00000000000000000000000000000000"
+priv const ARCHIVE_FORM: str = "{\"items\":[{\"md5\":\"${ARCHIVE_HASH}\",\"title\":\"../Book: One?\",\"author\":null,\"extension\":null,\"size\":null,\"language\":null,\"coverUrl\":null}]}"
+priv const ARCHIVE_BYTES: str = "fixture-book1234"
+
+priv fn archive_fixture(listener: std.os.Fd, reply: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = try { http.Socket.from_fd(std.sys.Net.accept(listener)?)? } catch { _ => fail std.sys.io(.Invalid, "Could not accept archive fixture request") }
+    defer socket.close()
+    let head = provider_head(mut socket)?
+    try { socket.write_all(std.bytes.of_str(reply).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
+        _ => fail std.sys.io(.Invalid, "Could not answer archive fixture request"),
+    }
+    head
+}
+
+priv fn fixture_file(listener: std.os.Fd, data: str, partial: bool, stalled: bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let head = provider_head(mut socket)?
+        assert head.starts_with("GET /book.EPUB?cdn=fixture HTTP/")
+        assert !head.contains("fixture-annas")
+        let first = "HTTP/1.1 200 OK\r\nContent-Length: ${ARCHIVE_BYTES.len()}\r\nConnection: close\r\n\r\n${ARCHIVE_BYTES[0..8]}"
+        let deadline = std.sys.Clock.now() + 12_000_000_000
+        socket.write_all(std.bytes.of_str(first).view_of(), deadline)?
+        mark("${data}/fixture-half")
+        if stalled {
+            let rx = std.bytes.Bytes.new()
+            assert socket.read(mut rx, 32, deadline)? == 0
+            mark("${data}/fixture-hung-up")
+        } else if !partial {
+            await_mark("${data}/fixture-finish")?
+            socket.write_all(std.bytes.of_str(ARCHIVE_BYTES[8..ARCHIVE_BYTES.len()]).view_of(), deadline)?
+        }
+    } catch { _ => assert false }
+}
+
+priv fn fixture_delivery(listener: std.os.Fd, status: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let data = std.bytes.Bytes.new()
+        let deadline = std.sys.Clock.now() + 5_000_000_000
+        let body = 0u64
+        while body == 0 || data.len() < body + ARCHIVE_BYTES.len() {
+            if socket.read(mut data, 4096, deadline)? == 0 { break }
+            let marker = std.bytes.find(data.view_of(), 0, data.len(), b"\r\n\r\n")
+            if marker < data.len() { body = marker + 4 }
+        }
+        let wire = std.bytes.to_str(data.view_of()) ?? ""
+        assert wire.ends_with(ARCHIVE_BYTES)
+        let stored = "{\"status\":\"ok\",\"filesz\":${ARCHIVE_BYTES.len()},\"fileurl\":\"/books/Manga/_Book_%20One_.epub\"}"
+        let response = upstream_reply(stored, status)
+        socket.write_all(std.bytes.of_str(response).view_of(), deadline)?
+        wire
+    } catch { _ => fail std.sys.io(.Invalid, "Could not handle a fixture delivery") }
+}
+
+priv fn await_archive(stage: inkpipe.store.JobStage, min: f64, count: u64 = 1) -> inkpipe.store.Job
+    needs { inkpipe.jobs.Jobs, std.sys.Clock } fails { std.sys.IoError, inkpipe.jobs.JobFailure } {
+    let deadline = std.sys.Clock.now() + 8_000_000_000
+    loop {
+        let jobs = inkpipe.jobs.Jobs.list()?
+        if jobs.len() == count && jobs[0].stage == stage && jobs[0].progress >= min { return jobs[0].clone() }
+        if std.sys.Clock.now() > deadline { fail std.sys.io(.TimedOut, "Waiting for the observed archive job state") }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
+priv fn archive_payload(port: u16, body: str = ARCHIVE_FORM) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    send_form(port, "/api/annas-archive/download", "application/json", std.bytes.of_str(body).view_of())?
+}
+
+priv fn archive_config(port: u16, primary: str, delivery: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let document = """
+    {"annasArchive":{"baseUrl":"${primary}","apiKey":"fixture-annas&key"},
+     "prowlarr":{"url":"http://127.0.0.1:0","apiKey":"fixture-prowlarr"},
+     "alldebrid":{"apiKey":"fixture-debrid"},
+     "copyparty":{"url":"${delivery}","uploadPath":"/books","password":"fixture-password"}}
+    """
+    send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(document).view_of())?
+}
+
+priv fn serve_with_archive(listener: std.os.Fd, data: str, queue: std.sync.Channel<inkpipe.annas.Batch>, provider: inkpipe.annas.Provider)
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs,
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
+        let stop = std.tasks.scope_token()
+        let worker = fork { inkpipe.annas.work(queue, data, inkpipe.annas.WorkerOptions { provider: provider.clone() }) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer stop.cancel()
+        run_converting_server(listener, data, "/never-used-converter")
+    }
+}
+
+test "archive mirrors fail over to a direct file, report progress, deliver once and stop on membership error" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-annas-workflow")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let primary = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move primary)
+        let fallback = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move fallback)
+        let cparty = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move cparty)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let primary_port = std.sys.Net.local_port(primary)?
+        let fallback_port = std.sys.Net.local_port(fallback)?
+        let cparty_port = std.sys.Net.local_port(cparty)?
+        let port = std.sys.Net.local_port(listener)?
+        let provider = inkpipe.annas.Provider { mirrors: ["http://127.0.0.1:${primary_port}", "http://127.0.0.1:${fallback_port}", "http://127.0.0.1:${fallback_port}"], timeout_ms: 5000 }
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let queue = inkpipe.annas.new_queue()
+        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        provide {
+            inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent, inkpipe.convert.NoLive,
+        } {
+            scope {
+                let server = fork {
+                    serve_with_archive(listener, data, queue, provider)
+                    mark("${data}/fixture-server-exited")
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                assert archive_config(port, "http://127.0.0.1:${primary_port}/old/path", "http://127.0.0.1:${cparty_port}")?.starts_with("HTTP/1.1 200 ")
+                let fake = fork {
+                    try {
+                        let search = archive_fixture(primary, upstream_reply("down", "503 Unavailable"))?
+                        assert search.starts_with("GET /search?q=fiction+%26+test HTTP/") && !search.contains("fixture-annas")
+                        let html = """
+                        <div class="flex pt-3 pb-3 border-b"><a class="js-vim-focus" href="/md5/${ARCHIVE_HASH}">Fixture &amp; fixture-annas&amp;key</a><div class="text-gray-800 font-semibold text-sm">epub · 1 KB · English [en]</div></div>
+                        """
+                        let mirrored = archive_fixture(fallback, upstream_reply(html))?
+                        assert mirrored.starts_with("GET /search?q=fiction+%26+test HTTP/") && !mirrored.contains("fixture-annas")
+                        let first = archive_fixture(primary, upstream_reply("down", "503 Unavailable"))?
+                        assert first.starts_with("GET /dyn/api/fast_download.json?md5=${ARCHIVE_HASH}&path_index=0&domain_index=0&key=fixture-annas%26key HTTP/")
+                        let link = "{\"download_url\":\"http://127.0.0.1:${fallback_port}/book.EPUB?cdn=fixture\"}"
+                        let mirrored = archive_fixture(fallback, upstream_reply(link))?
+                        assert mirrored.starts_with("GET /dyn/api/fast_download.json?")
+                        fixture_file(fallback, data, false, false)
+                        let put = fixture_delivery(cparty, "200 OK")?
+                        assert put.starts_with("PUT /books/Manga/_Book_%20One_.epub?j HTTP/")
+                        let denied = archive_fixture(primary, upstream_reply("{\"error\":\"no_membership\"}", "403 Forbidden"))?
+                        assert denied.starts_with("GET /dyn/api/fast_download.json?")
+                        for action in ["cut", "redirect", "uncertain", "without-delivery", "shutdown"] {
+                            let resolved = archive_fixture(primary, upstream_reply(link))?
+                            assert resolved.starts_with("GET /dyn/api/fast_download.json?")
+                            if action == "redirect" {
+                                let redirected = archive_fixture(fallback, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${fallback_port}/never-followed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+                                assert redirected.starts_with("GET /book.EPUB?cdn=fixture HTTP/")
+                            } else {
+                                fixture_file(fallback, data, action == "cut", action == "shutdown")
+                            }
+                            if action == "uncertain" {
+                                let upload = fixture_delivery(cparty, "503 Unavailable")?
+                                assert upload.starts_with("PUT /books/_Book_%20One_.epub?j HTTP/")
+                            }
+                        }
+                    } catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move fake)
+                defer poke(primary_port)
+                defer poke(fallback_port)
+                defer poke(cparty_port)
+                let search = fetch(port, "/api/annas-archive/search?q=fiction+%26+test")?
+                assert search.starts_with("HTTP/1.1 200 ") && search.contains("Fixture & …") && search.contains("\"coverUrl\":null")
+                assert !search.contains("fixture-annas")
+                let post = ARCHIVE_FORM.replace("]}", "],\"subfolder\":\"Manga\"}")
+                let accepted = archive_payload(port, post)?
+                assert accepted.starts_with("HTTP/1.1 200 ") && accepted.ends_with("{\"started\":1}")
+                await_mark("${data}/fixture-half")?
+                let downloading = await_archive(.Downloading, 50.0)?
+                assert downloading.progress == 50.0
+                assert std.sys.Fs.exists("${data}/jobs-tmp/job-${downloading.id.value}/_Book_ One_.epub")?
+                assert fetch(port, "/settings")?.starts_with("HTTP/1.1 200 ")
+                mark("${data}/fixture-finish")
+                let completed = await_archive(.Done, 100.0)?
+                assert completed.error == .None
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                let rejected = await_archive(.Failed, 0.0, 2)?
+                assert rejected.error == .Some("Anna’s Archive account has no active membership")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                let partial = await_archive(.Failed, 0.0, 3)?
+                assert partial.error == .Some("Could not download the archive file")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                let redirected = await_archive(.Failed, 0.0, 4)?
+                assert redirected.error == .Some("Archive download failed: HTTP 302")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                let uncertain = await_archive(.Failed, 0.0, 5)?
+                assert (uncertain.error ?? "").contains("Look for the file on Copyparty before trying again")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                assert archive_config(port, "http://127.0.0.1:${primary_port}", "")?.starts_with("HTTP/1.1 200 ")
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                let direct = await_archive(.Done, 100.0, 6)?
+                assert direct.error == .None
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                std.sys.Fs.remove("${data}/fixture-half")?
+                assert archive_payload(port)?.ends_with("{\"started\":1}")
+                await_mark("${data}/fixture-half")?
+                stop_server(data)
+                await_mark("${data}/fixture-hung-up")?
+                await_mark("${data}/fixture-server-exited")?
+                let stopped = await_archive(.Failed, 0.0, 7)?
+                assert stopped.error == .Some("Interrupted by server shutdown")
+                assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+            }
+        }
+    }
+}
+
+priv fn archive_token(page: str) -> str {
+    let field = "name=\"selection\" value=\""
+    let start = (page.find(field) ?? return "") + field.len()
+    let end = page.find_from("\"", start) ?? return ""
+    page[start..end].clone()
+}
+
+priv fn archive_form(port: u16, path: str, fields: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    send_form(port, path, "application/x-www-form-urlencoded", std.bytes.of_str(fields).view_of())?
+}
+
+test "archive browser submits only the shown results and preserves typed folder provenance" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-annas-selection")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let upstream = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move upstream)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let upstream_port = std.sys.Net.local_port(upstream)?
+        let address = "http://127.0.0.1:${upstream_port}"
+        let provider = inkpipe.annas.Provider { mirrors: [address.clone(), address.clone(), address.clone()], timeout_ms: 5000 }
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let queue = inkpipe.annas.new_queue()
+        defer std.sync.Channel.close_drain(move queue) { move _ => () }
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
+        provide {
+            inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), FileStop("${data}/stop"), LocalSettings(data),
+            inkpipe.settings.Api, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}), inkpipe.annas.App(provider, queue, move snapshots),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.annas.Concurrent,
+            inkpipe.delivery.Concurrent, inkpipe.convert.NoLive,
+        } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let choose = "/annas-archive/selection"
+                let submit = "/annas-archive/download"
+                assert archive_config(port, address, address)?.starts_with("HTTP/1.1 200 ")
+                let fake = fork {
+                    try {
+                        let html = """
+                        <div class="flex pt-3 pb-3 border-b"><a class="js-vim-focus" href="/md5/${ARCHIVE_HASH}">First &lt;!--inkpipe:jobs--&gt;</a><div class="text-gray-800 font-semibold text-sm">epub · 1 KB · English [en]</div></div>
+                        <div class="flex pt-3 pb-3 border-b"><a class="js-vim-focus" href="/md5/11111111111111111111111111111111">Second &amp; fixture-annas&amp;key</a><div class="text-gray-800 font-semibold text-sm">pdf · 1 KB · English [en]</div></div>
+                        """
+                        let search = archive_fixture(upstream, upstream_reply(html))?
+                        assert search.starts_with("GET /search?q=fiction HTTP/")
+                        assert !search.contains("fixture-annas")
+                        let folders = archive_fixture(upstream, upstream_reply("{\"dirs\":[[\"Hidden/\"]],\"files\":[],\"perms\":[\"write\"]}"))?
+                        assert folders.starts_with("GET /books/?ls HTTP/")
+                    } catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move fake)
+                defer poke(upstream_port)
+                let page = fetch(port, "/search?source=annas&q=fiction")?
+                assert page.starts_with("HTTP/1.1 200 ") && page.contains("First &lt;!--inkpipe:jobs--&gt;")
+                assert page.contains("Second &amp; …") && !page.contains("fixture-annas")
+                assert !page.contains(ARCHIVE_HASH) && !page.contains("11111111111111111111111111111111")
+                let token = archive_token(page)
+                assert token.len() == 36
+                assert archive_form(port, choose, "selection=${ARCHIVE_HASH}bad!")?.starts_with("HTTP/1.1 409 ")
+                assert archive_form(port, choose, "selection=${token}&select=0&select=999")?.starts_with("HTTP/1.1 422 ")
+                assert archive_form(port, submit, "selection=${token}")?.starts_with("HTTP/1.1 409 ")
+                let review = archive_form(port, choose, "selection=${token}&select=1&select=0&select=1")?
+                assert review.starts_with("HTTP/1.1 200 ") && review.contains("2 items selected")
+                assert review.contains("Folder on Copyparty") && review.contains("Existing folders could not be listed")
+                assert !review.contains("Hidden") && !review.contains("fixture-password")
+                let draft = archive_token(review)
+                assert draft.len() == 36 && draft != token
+                let foreign = text_wire(port, "POST ${submit} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: https://foreign.invalid\r\nContent-Length: 0\r\n\r\n")?
+                assert foreign.starts_with("HTTP/1.1 403 ")
+                let invalid = archive_form(port, submit, "selection=${draft}&folder=Hidden")?
+                assert invalid.starts_with("HTTP/1.1 422 ") && invalid.contains("Choose a listed folder or type a folder name")
+                assert std.sync.Channel.try_recv(queue) is .Err(_)
+                let accepted = archive_form(port, submit, "selection=${draft}&new-folder=%252F&items=forged")?
+                assert accepted.starts_with("HTTP/1.1 303 ") && accepted.contains("/jobs")
+                let .Ok(batch) = std.sync.Channel.try_recv(queue) else { assert false; return }
+                assert batch.items.len() == 2 && batch.items[0].md5 == ARCHIVE_HASH
+                assert batch.items[1].md5 == "11111111111111111111111111111111"
+                assert batch.items[1].title == "Second & …"
+                let .Some(destination) = batch.destination else { assert false; return }
+                assert destination.create && destination.folder.name() == "%2F"
+                assert archive_config(port, address, "")?.starts_with("HTTP/1.1 200 ")
+                assert archive_form(port, submit, "selection=${draft}")?.starts_with("HTTP/1.1 409 ")
+                assert std.sync.Channel.try_recv(queue) is .Err(_)
+            }
+        }
+    }
+}

@@ -188,6 +188,11 @@ input[type="checkbox"]:checked::before { visibility: visible; }
 .releases time { white-space: nowrap; }
 .releases td .hint { display: block; margin: 0; font-size: .8125rem; white-space: nowrap; }
 .releases .release-title .hint { display: inline-block; white-space: normal; }
+.archive-releases td { overflow-wrap: anywhere; }
+.archive-releases td.right { white-space: normal; }
+.picks:has(.archive-all:checked) .picked::before { content: attr(data-all) " "; }
+.archive-sheet { max-width: 38rem; margin-block: 1.5rem; padding: 1.25rem; border: var(--rule) solid var(--ink); background: var(--field); }
+.archive-sheet .actions { margin-top: 1rem; }
 .level { display: inline-block; width: 2.75rem; height: 1.15rem; border: 1.5px solid var(--ink); vertical-align: -.25rem; margin-inline-start: .5rem; }
 .pickcell { width: 3.25rem; }
 .pickcell label { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin: 0; cursor: pointer; }

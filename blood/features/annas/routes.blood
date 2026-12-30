@@ -1,0 +1,123 @@
+namespace inkpipe.annas
+
+priv const API_SEARCH: u32 = 360
+priv const PAGE_SEARCH: u32 = 361
+priv const API_DOWNLOAD: u32 = 362
+priv const CHOOSE: u32 = 363
+priv const SUBMIT: u32 = 364
+priv const BUSY: str = "Too many searches are running. Try again shortly."
+
+priv fn query_value(req: http.Request, key: str) -> Option<str> {
+    let query = std.bytes.to_str(req.query()) ?? return .None
+    try { .Some(std.url.query_param(query, key)?) } catch {
+        NotFound => .Some(""),
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn search_text(req: http.Request) -> Option<str> {
+    let text = query_value(req, "q") ?? return .None
+    if text.len() > 2048 { .None } else { .Some(text.trim()) }
+}
+
+priv fn from_selector(req: http.Request) -> bool {
+    req.path() == b"/search" && query_value(req, "source") == .Some("annas")
+}
+
+priv fn page(status: u16, query: str, move state: inkpipe.web.shell.ArchiveSearchState) -> http.Response {
+    inkpipe.settings.no_store(inkpipe.web.shell.archive_search_page(status, query, move state))
+}
+
+priv fn json_error(status: u16, message: str) -> http.Response {
+    inkpipe.settings.no_store(http.Response.json(status, inkpipe.domain.ApiError.AnnasArchiveHttpError { message: message.clone() }))
+}
+
+/// These reads share the discovery lane's existing four places.
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if path == "/annas-archive/selection" { return inkpipe.convert.Unlocked.lane(method, "/api/copyparty/folders") }
+        if path == "/annas-archive" || path == "/api/annas-archive/search" {
+            return inkpipe.convert.Unlocked.lane(method, "/search")
+        }
+        inkpipe.convert.Unlocked.lane(method, path)
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        if req.path() == b"/api/annas-archive/search" {
+            if !inkpipe.settings.local_request(req) { return outside(req, false) }
+            return json_error(503, BUSY)
+        }
+        if req.path() == b"/annas-archive/selection" {
+            if !inkpipe.settings.local_request(req) { return outside(req, false) }
+            return page(503, "", .Failed { message: "Too many Copyparty requests are running. Try again shortly." })
+        }
+        if req.path() == b"/annas-archive" || from_selector(req) {
+            if !inkpipe.settings.local_request(req) { return outside(req, true) }
+            return page(503, search_text(req) ?? "", .Failed { message: BUSY })
+        }
+        inkpipe.convert.Unlocked.busy(req)
+    }
+}
+
+priv fn close_snapshots(move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>) {
+    inkpipe.discovery.Snapshots.close(move snapshots)
+}
+
+pub layer App(provider: Provider, queue: std.sync.Channel<Batch>, move snapshots: std.sync.Shared<std.sync.Mutex<Vec<inkpipe.discovery.Snapshot<PageSnapshot>>>>): http.App
+    needs { http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    defer close_snapshots(move snapshots)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/annas-archive/search", API_SEARCH)?
+        b.add(.Get, "/annas-archive", PAGE_SEARCH)?
+        b.add(.Post, "/api/annas-archive/download", API_DOWNLOAD)?
+        b.add(.Post, "/annas-archive/selection", CHOOSE)?
+        b.add(.Post, "/annas-archive/download", SUBMIT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route == API_DOWNLOAD { return api_download(req, queue) }
+        if route == CHOOSE || route == SUBMIT {
+            if !inkpipe.settings.local_request(req) { return outside(req, false) }
+            return if route == CHOOSE { choose(req, snapshots) } else { submit(req, snapshots, queue) }
+        }
+        let api = route == API_SEARCH
+        if !api && route != PAGE_SEARCH && !from_selector(req) { return http.App.handle(mut req) }
+        if !inkpipe.settings.local_request(req) { return outside(req, !api) }
+        let .Some(query) = search_text(req) else {
+            let message = "Invalid request query"
+            if !api { return page(400, "", .Failed { message }) }
+            return inkpipe.settings.no_store(http.Response.json(400, inkpipe.domain.ApiError.RequestValidationError { message }))
+        }
+        if !api && query == "" { return page(200, "", .Idle) }
+        let config = try { inkpipe.settings.Settings.load()?.annas_archive.clone() } catch {
+            error => {
+                let message = "Could not load settings"
+                let status = inkpipe.settings.storage_status(error)
+                if !api { return page(status, query, .Failed { message }) }
+                return inkpipe.settings.no_store(http.Response.json(status, inkpipe.domain.ApiError.ConfigLoadError { message }))
+            },
+        }
+        let items = try { search(config, query, provider)? } catch {
+            error => {
+                let message = archive_error(error, SEARCH_FAILED)
+                if api { return json_error(502, message) }
+                return page(502, query, .Failed { message })
+            },
+        }
+        if api { return inkpipe.settings.no_store(http.Response.json(200, items)) }
+        let token: Option<str> = if items.len() == 0 { .None } else {
+            inkpipe.discovery.Snapshots.remember(snapshots, .Results { query: query.clone(), items: items.clone() })
+        }
+        let all = items.len() <= MAX_BATCH
+        let error = if items.len() > 0 && token is .None { "Could not keep these search results. Search again to select books." } else { "" }
+        page(200, query, .Results { items: move items, token, all, error })
+    }
+}
+
+priv fn outside(req: http.Request, browser: bool) -> http.Response {
+    if browser && inkpipe.settings.linked_navigation(req) { return page(200, search_text(req) ?? "", .Linked) }
+    inkpipe.settings.no_store(http.Response.status(403))
+}
