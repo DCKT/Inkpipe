@@ -1,0 +1,254 @@
+namespace inkpipe.komga
+
+// The saved Komga, asked through the bounded curl client. The API key travels only on
+// curl's standard input, and no message here carries the address or a provider body.
+
+/// Everything read of a listing, and whether that was all of it.
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub cut: Option<Cut>,
+}
+
+pub struct Cover {
+    pub content_type: str,
+    pub bytes: std.bytes.Bytes,
+}
+
+pub fn configured(config: inkpipe.domain.KomgaConfig) -> bool {
+    config.url.trim() != "" && config.api_key.trim() != ""
+}
+
+priv fn failed(what: str, why: str) -> KomgaError {
+    .Failed { message: "Komga ${what} failed: ${why}" }
+}
+
+/// The saved address with a lowercase scheme and no trailing slash. `None` if anything
+/// added to it would land in a query or a fragment.
+priv fn base_address(saved: str) -> Option<str> {
+    let url = saved.trim()
+    let at = url.find("://") ?? return .None
+    let scheme = std.text.ascii_lower_str(url[0..at].clone())
+    let rest = url[at..url.len()].clone()
+    url = "${scheme}${rest}"
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if url.contains("?") || url.contains("#") { return .None }
+    .Some(move url)
+}
+
+priv fn status_text(status: u16) -> str {
+    match status {
+        301 | 302 | 303 | 307 | 308 => "Komga answered with a redirect, check its address",
+        401 | 403 => "Komga refused the API key",
+        404 => "Komga HTTP 404: Not Found",
+        429 => "Komga HTTP 429: Too Many Requests",
+        500 => "Komga HTTP 500: Internal Server Error",
+        502 => "Komga HTTP 502: Bad Gateway",
+        503 => "Komga HTTP 503: Service Unavailable",
+        504 => "Komga HTTP 504: Gateway Timeout",
+        _ => "Komga HTTP ${status}",
+    }
+}
+
+priv fn transport_text(error: inkpipe.fetch.HttpError, timeout_ms: u64) -> str {
+    match error {
+        .Timeout => "it did not answer within ${timeout_ms / 1000}s",
+        .InvalidRequest => "check the Komga address and API key in Settings",
+        .Unresolved => "the host name could not be resolved",
+        .Refused => "could not connect",
+        .UntrustedCertificate => "the certificate is not trusted",
+        .BodyTooLarge => "the reply was too large",
+        .Cancelled => "the request was cancelled",
+        .Transport { code } => "the connection failed (curl ${code})",
+        .InvalidResponse => "the reply was not HTTP",
+        _ => "curl could not be run",
+    }
+}
+
+/// One exchange. The reply can have any status.
+priv fn exchange(
+    config: inkpipe.domain.KomgaConfig,
+    what: str,
+    path: str,
+    body: Option<str>,
+    timeout_ms: u64,
+    max_body: u64,
+) -> inkpipe.fetch.HttpReply needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    let base = base_address(config.url) ?? fail failed(what, "check the Komga address in Settings")
+    let headers = Vec<inkpipe.fetch.HttpHeader>.new()
+    headers.push(inkpipe.fetch.HttpHeader { name: "X-API-Key", value: config.api_key.trim() })
+    let method = inkpipe.fetch.HttpMethod.Get
+    let payload: Option<inkpipe.fetch.HttpBody> = .None
+    if body is .Some(text) {
+        method = .Post
+        payload = .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.of_str(text) })
+    }
+    try {
+        inkpipe.fetch.http_send(
+            inkpipe.fetch.HttpRequest { method, url: "${base}${path}", headers: move headers, body: move payload },
+            inkpipe.fetch.HttpOptions { timeout_ms, max_body },
+        )?
+    } catch { error => fail failed(what, transport_text(error, timeout_ms)) }
+}
+
+priv fn success(what: str, reply: inkpipe.fetch.HttpReply) fails { KomgaError } {
+    if reply.status < 200 || reply.status > 299 { fail failed(what, status_text(reply.status)) }
+}
+
+priv fn ensure_configured(config: inkpipe.domain.KomgaConfig) fails { KomgaError } {
+    if !configured(config) { fail KomgaError.NotConfigured }
+}
+
+pub fn list_libraries(config: inkpipe.domain.KomgaConfig, limits: ProviderLimits = ProviderLimits {})
+    -> Vec<inkpipe.domain.KomgaLibrary> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    ensure_configured(config)?
+    let what = "library list"
+    let reply = exchange(config, what, "/api/v1/libraries", .None, limits.timeout_ms, limits.max_body)?
+    success(what, reply)?
+    if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
+    parse_libraries(reply.body.view_of(), config.api_key.trim(), limits.max_libraries)
+        ?? fail failed(what, "the reply was not a list of libraries")
+}
+
+/// The time left for one more request of a listing that began at `started`.
+priv fn remaining_ms(started: u64, limits: ProviderLimits) -> u64 needs { std.sys.Clock } {
+    let spent = (std.sys.Clock.now() - started) / 1_000_000
+    if spent >= limits.deadline_ms { return 0 }
+    std.num.min<u64>(limits.timeout_ms, limits.deadline_ms - spent)
+}
+
+/// One page of a listing, measured before it is parsed.
+priv fn listing_page_body(
+    config: inkpipe.domain.KomgaConfig,
+    what: str,
+    path: str,
+    query: str,
+    timeout_ms: u64,
+    limits: ProviderLimits,
+) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    let reply = exchange(config, what, path, .Some(query), timeout_ms, limits.max_body)?
+    success(what, reply)?
+    if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
+    let inkpipe.fetch.HttpReply { body, .. } = move reply
+    move body
+}
+
+@derive(std.Json)
+priv struct Is { operator: str, value: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ByLibrary { library_id: Is }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct BySeries { series_id: Is }
+
+@derive(std.Json)
+priv struct LibraryQuery { condition: ByLibrary }
+
+@derive(std.Json)
+priv struct SeriesQuery { condition: BySeries }
+
+/// All series, or one library's, in title order.
+pub fn list_series(
+    config: inkpipe.domain.KomgaConfig,
+    library_id: Option<str>,
+    limits: ProviderLimits = ProviderLimits {},
+) -> Listing<inkpipe.domain.KomgaSeries> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    ensure_configured(config)?
+    let what = "series list"
+    let query = match library_id {
+        .Some(id) => if id == "" { "{}" } else {
+            std.json.encode(LibraryQuery { condition: ByLibrary { library_id: Is { operator: "is", value: id.clone() } } })
+        },
+        .None => "{}",
+    }
+    let started = std.sys.Clock.now()
+    let paging = Paging.start()
+    let out = Vec<inkpipe.domain.KomgaSeries>.new()
+    loop {
+        let timeout = remaining_ms(started, limits)
+        if timeout == 0 {
+            if paging.next_page() == 0 { fail failed(what, "it took too long") }
+            paging.cut = .Some(.Bound)
+            break
+        }
+        let path = "/api/v1/series/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.titleSort%2Casc"
+        let body = listing_page_body(config, what, path, query, timeout, limits)?
+        let page = parse_series(body.view_of(), config.api_key.trim())
+            ?? fail failed(what, "the reply was not a page of series")
+        let ids = Vec<str>.new()
+        for i in 0..page.items.len() { ids.push(page.items[i].id.clone()) }
+        let fresh = Vec<bool>.new()
+        let more = paging.accept(ids.view_of(), page.total_pages, page.total_items, body.len(), limits, mut fresh)
+        for i in 0..page.items.len() {
+            if fresh[i] { out.push(page.items[i].clone()) }
+        }
+        if !more { break }
+    }
+    Listing { items: move out, cut: paging.cut }
+}
+
+/// Every book of a series, highest number first. The legacy app read only the first page.
+pub fn list_books(
+    config: inkpipe.domain.KomgaConfig,
+    series_id: str,
+    limits: ProviderLimits = ProviderLimits {},
+) -> Listing<inkpipe.domain.KomgaBook> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    ensure_configured(config)?
+    let what = "book list"
+    let query = std.json.encode(SeriesQuery { condition: BySeries { series_id: Is { operator: "is", value: series_id.clone() } } })
+    let started = std.sys.Clock.now()
+    let paging = Paging.start()
+    let out = Vec<inkpipe.domain.KomgaBook>.new()
+    loop {
+        let timeout = remaining_ms(started, limits)
+        if timeout == 0 {
+            if paging.next_page() == 0 { fail failed(what, "it took too long") }
+            paging.cut = .Some(.Bound)
+            break
+        }
+        let path = "/api/v1/books/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.numberSort%2Cdesc"
+        let body = listing_page_body(config, what, path, query, timeout, limits)?
+        let page = parse_books(body.view_of(), config.api_key.trim())
+            ?? fail failed(what, "the reply was not a page of books")
+        let ids = Vec<str>.new()
+        for i in 0..page.items.len() { ids.push(page.items[i].id.clone()) }
+        let fresh = Vec<bool>.new()
+        let more = paging.accept(ids.view_of(), page.total_pages, page.total_items, body.len(), limits, mut fresh)
+        for i in 0..page.items.len() {
+            if fresh[i] { out.push(page.items[i].clone()) }
+        }
+        if !more { break }
+    }
+    Listing { items: move out, cut: paging.cut }
+}
+
+/// One series, or `None` when Komga has no such id.
+pub fn find_series(config: inkpipe.domain.KomgaConfig, id: str, limits: ProviderLimits = ProviderLimits {})
+    -> Option<inkpipe.domain.KomgaSeries> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    ensure_configured(config)?
+    let what = "series"
+    let segment = path_segment(id) ?? return .None
+    let reply = exchange(config, what, "/api/v1/series/${segment}", .None, limits.timeout_ms, limits.max_body)?
+    if reply.status == 404 || reply.status == 400 { return .None }
+    success(what, reply)?
+    if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
+    let series = parse_one_series(reply.body.view_of(), config.api_key.trim())
+        ?? fail failed(what, "the reply was not a series")
+    .Some(move series)
+}
+
+/// A series' thumbnail, only if it is a JPEG, PNG or WebP. `None` when Komga has none.
+pub fn fetch_cover(config: inkpipe.domain.KomgaConfig, id: str, limits: ProviderLimits = ProviderLimits {})
+    -> Option<Cover> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    ensure_configured(config)?
+    let what = "thumbnail"
+    let segment = path_segment(id) ?? return .None
+    let reply = exchange(config, what, "/api/v1/series/${segment}/thumbnail", .None, limits.cover_timeout_ms, limits.max_cover)?
+    if reply.status == 404 { return .None }
+    success(what, reply)?
+    let content_type = image_type(reply.body.view_of()) ?? fail failed(what, "the reply was not an image")
+    let inkpipe.fetch.HttpReply { body, .. } = move reply
+    .Some(Cover { content_type: move content_type, bytes: move body })
+}

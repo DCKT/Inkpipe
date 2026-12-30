@@ -1,0 +1,32 @@
+namespace inkpipe.komga
+
+/// The library's series for matching releases against, for other features.
+pub struct SeriesCatalog {
+    pub series: Vec<inkpipe.domain.SeriesName>,
+    /// `false` when Komga has more than could be read.
+    pub complete: bool,
+}
+
+pub service Catalog {
+    /// Every series of every library, with its name and its metadata title.
+    fn series() -> SeriesCatalog fails { KomgaError, inkpipe.settings.StorageFailure }
+}
+
+pub layer SavedCatalog(limits: ProviderLimits): Catalog
+    needs { inkpipe.settings.Settings, std.sys.Process, std.sys.Clock } {
+    fn series() -> SeriesCatalog fails { KomgaError, inkpipe.settings.StorageFailure } {
+        let config = inkpipe.settings.Settings.load()?.komga.clone()
+        let listing = list_series(config, .None, limits)?
+        let out = Vec<inkpipe.domain.SeriesName>.new()
+        for i in 0..listing.items.len() {
+            let item = listing.items[i].clone()
+            out.push(inkpipe.domain.SeriesName {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                title: item.metadata.title.clone(),
+                books_count: item.books_count,
+            })
+        }
+        SeriesCatalog { series: move out, complete: listing.cut is .None }
+    }
+}

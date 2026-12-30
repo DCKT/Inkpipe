@@ -97,6 +97,7 @@ priv fn settings_status(phase: SettingsPhase) -> str {
     match phase {
         .Idle => "",
         .Saved => "<p class=\"say\" role=\"status\">Settings saved.</p>",
+        .KomgaNeeded => "<div class=\"shout rev\" role=\"alert\"><p>Komga is not configured. Add its address and API key in the <a href=\"#komga\">Komga section</a> to open your library.</p></div>",
         .Imported => "<p class=\"say\" role=\"status\">Settings imported. Review converter compatibility below.</p>",
         .Invalid(error) => {
             if error.field != "" { return "" }

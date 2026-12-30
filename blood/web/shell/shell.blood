@@ -17,11 +17,13 @@ priv fn accepts_html(accept: str) -> bool {
 
 /// The stylesheet, fonts and images come from their exact addresses when `origin` is known
 /// and from this server otherwise. `scripts` is empty for a page without any.
-priv fn content_policy(origin: str, scripts: str) -> str {
+priv fn content_policy(origin: str, scripts: str, covers: bool = false) -> str {
     let script = if scripts == "" { "" } else { "script-src ${scripts}; connect-src 'self'; " }
     let styles = sources(origin, [STYLE_URL, STILL_URL, NOSCRIPT_URL])
     let fonts = sources(origin, [DELA_URL, KANJI_URL, ARCHIVO_URL])
     let images = sources(origin, [RAMP_URL])
+    // Library covers come from one path of this server.
+    if covers && origin != "" { images.push(" ${origin}/komga/cover") }
     "default-src 'none'; ${script}style-src ${styles}; font-src ${fonts}; img-src ${images}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 }
 

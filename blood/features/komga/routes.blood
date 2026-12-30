@@ -1,0 +1,482 @@
+namespace inkpipe.komga
+
+priv const API_LIBRARIES: u32 = 300
+priv const API_SERIES: u32 = 301
+priv const API_THUMBNAIL: u32 = 302
+priv const API_BOOKS: u32 = 303
+priv const PAGE_LIBRARY: u32 = 304
+priv const PAGE_SERIES: u32 = 305
+priv const COVER: u32 = 306
+
+/// Where the legacy app sent a visitor who had no Komga saved.
+priv const SETUP: str = "/settings?komgaNotConfigured=true"
+/// Series and books drawn on one page.
+pub const SERIES_PER_PAGE: u64 = 60
+pub const BOOKS_PER_PAGE: u64 = 100
+
+priv const BUSY: str = "Too many library requests are running. Try again shortly."
+
+/// These routes wait on Komga, so they must not hold the application lock. Covers have
+/// their own share: a browser asks for one per book, on six connections at once.
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if path == "/komga/cover" || path == "/api/komga/thumbnail" {
+            return .Some(inkpipe.convert.Lane { name: "komga-covers", running: 4, waiting: 2, wait_ms: 10_000 })
+        }
+        if waits_on_komga(path) {
+            return .Some(inkpipe.convert.Lane { name: "komga", running: 3, waiting: 1, wait_ms: 5_000 })
+        }
+        inkpipe.convert.Unlocked.lane(method, path)
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        let path = std.bytes.to_str(req.path()) ?? ""
+        if path == "/komga/cover" { return secured(http.Response.text(503, BUSY).with_header("Retry-After", "5")) }
+        if path == "/komga" || path == "/komga/series" {
+            let retry = if path == "/komga" { "/komga" } else { linked_target(req) }
+            return secured(inkpipe.web.shell.library_page(503, .Failed { message: BUSY, retry }, ""))
+        }
+        if waits_on_komga(path) { return api_failure(503, .KomgaHttpError { message: BUSY }) }
+        inkpipe.convert.Unlocked.busy(req)
+    }
+}
+
+priv fn waits_on_komga(path: str) -> bool {
+    path == "/komga" || path == "/komga/series" || path.starts_with("/api/komga/")
+}
+
+/// Remembers that Komga stopped answering thumbnails, so that the covers still to come do
+/// not each hold one of the browser's connections for the whole timeout.
+pub struct CoverHealth {
+    quiet_until_ns: std.sync.Atomic<u64>,
+}
+
+pub fn CoverHealth.new() -> CoverHealth { CoverHealth { quiet_until_ns: std.sync.Atomic.new(0u64) } }
+
+/// Adds the library to the application beneath it.
+pub layer App(limits: ProviderLimits, health: CoverHealth): http.App
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/komga/libraries", API_LIBRARIES)?
+        b.add(.Post, "/api/komga/series", API_SERIES)?
+        b.add(.Get, "/api/komga/thumbnail", API_THUMBNAIL)?
+        b.add(.Post, "/api/komga/books", API_BOOKS)?
+        b.add(.Get, "/komga", PAGE_LIBRARY)?
+        b.add(.Get, "/komga/series", PAGE_SERIES)?
+        b.add(.Get, "/komga/cover", COVER)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < API_LIBRARIES || route > COVER { return http.App.handle(mut req) }
+        // Every route spends the saved key or shows what it guards.
+        if !inkpipe.settings.local_request(req) {
+            if (route == PAGE_LIBRARY || route == PAGE_SERIES) && inkpipe.settings.linked_navigation(req) {
+                return secured(inkpipe.web.shell.library_page(200, .Linked { href: linked_target(req) }, ""))
+            }
+            return secured(http.Response.status(403))
+        }
+        match route {
+            PAGE_LIBRARY => shelf_page(limits, req),
+            PAGE_SERIES => series_page(limits, req),
+            COVER => cover(limits, health, req),
+            _ => api(limits, req),
+        }
+    }
+}
+
+priv fn secured(move response: http.Response) -> http.Response {
+    inkpipe.settings.no_store(move response)
+}
+
+priv fn api_failure(status: u16, move error: inkpipe.domain.ApiError) -> http.Response {
+    secured(http.Response.json(status, error))
+}
+
+priv fn komga_failure(error: KomgaError) -> http.Response {
+    match error {
+        .NotConfigured => api_failure(503, .KomgaNotConfigured { message: NOT_CONFIGURED }),
+        .Failed { message } => api_failure(502, .KomgaHttpError { message: message.clone() }),
+    }
+}
+
+priv fn bad_request(message: str) -> http.Response {
+    api_failure(400, .RequestValidationError { message: message.clone() })
+}
+
+/// The first `key`, or `None` when it is absent. `bad` is set for a badly encoded address.
+priv fn parameter(req: http.Request, key: str, mut bad: bool) -> Option<str> {
+    let .Some(query) = std.bytes.to_str(req.query()) else { bad = true; return .None }
+    try { .Some(std.url.query_param(query, key)?) } catch {
+        NotFound => .None,
+        std.Malformed { .. } => { bad = true; .None },
+    }
+}
+
+/// The request's JSON object. `None` for anything else.
+priv fn object_body(req: http.Request) -> Option<(Vec<str>, Vec<std.json.Value>)> {
+    let content_type = req.header("Content-Type") ?? ""
+    let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
+    if !content_type[0..separator].trim().eq_ignore_ascii_case("application/json") { return .None }
+    let bytes = req.body_bytes()
+    if excess(bytes, 16) is .Some(_) { return .None }
+    let text = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return .None }
+    let document = try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => return .None }
+    let .Object { keys, values } = document else { return .None }
+    let names = Vec<str>.new()
+    for key in keys.view_of() { names.push(key.clone()) }
+    let found = Vec<std.json.Value>.new()
+    for value in values.view_of() { found.push(value.clone()) }
+    .Some((move names, move found))
+}
+
+/// The string under `key`: `Ok(None)` when absent, `Err` when it is not a string.
+priv fn text_field(keys: [str], values: [std.json.Value], key: str) -> Result<Option<str>, ()> {
+    let i = keys.len
+    while i > 0 {
+        i -= 1
+        if keys[i] == key {
+            return match values[i] {
+                .Str { value } => .Ok(.Some(value.clone())),
+                _ => .Err(()),
+            }
+        }
+    }
+    .Ok(.None)
+}
+
+@derive(std.Json)
+priv struct Thumbnail { thumbnail: str }
+
+/// A partial listing keeps the legacy bare array, so this header says it is partial.
+priv fn listed(move response: http.Response, cut: Option<Cut>) -> http.Response {
+    if cut is .None { return secured(move response) }
+    secured(response.with_header("X-Inkpipe-Truncated", "true"))
+}
+
+priv fn api(limits: ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let route = req.route_id()
+    let requested: Option<str> = .None
+    if route == API_SERIES || route == API_BOOKS {
+        let .Some(fields) = object_body(req) else { return bad_request("Expected a JSON object") }
+        let (keys, values) = move fields
+        let name = if route == API_SERIES { "libraryId" } else { "seriesId" }
+        requested = match text_field(keys.view_of(), values.view_of(), name) {
+            .Ok(found) => move found,
+            .Err(_) => return bad_request("${name} must be a string"),
+        }
+    }
+    if route == API_THUMBNAIL {
+        let bad = false
+        requested = parameter(req, "seriesId", mut bad)
+        if bad { return bad_request("Invalid request query") }
+    }
+    if (route == API_BOOKS || route == API_THUMBNAIL) && requested is .None {
+        return bad_request("seriesId is required")
+    }
+    let config = try { inkpipe.settings.Settings.load()?.komga.clone() } catch {
+        error => return api_failure(
+            inkpipe.settings.storage_status(error), .ConfigLoadError { message: "Could not load settings" },
+        ),
+    }
+    let id = requested ?? ""
+    try {
+        match route {
+            API_LIBRARIES => secured(http.Response.json(200, list_libraries(config, limits)?)),
+            API_SERIES => {
+                let library = if id == "" { Option<str>.None } else { .Some(id.clone()) }
+                let listing = list_series(config, library, limits)?
+                listed(http.Response.json(200, listing.items), listing.cut)
+            },
+            API_BOOKS => {
+                let listing = list_books(config, id, limits)?
+                listed(http.Response.json(200, listing.items), listing.cut)
+            },
+            _ => {
+                let .Some(found) = fetch_cover(config, id, limits)? else {
+                    return api_failure(502, .KomgaHttpError { message: "Komga HTTP 404: Not Found" })
+                }
+                let encoded = std.enc.base64_str(found.bytes.view_of(), .Standard)
+                secured(http.Response.json(200, Thumbnail { thumbnail: "data:image/jpeg;base64,${encoded}" }))
+            },
+        }
+    } catch {
+        error => komga_failure(error),
+    }
+}
+
+priv fn refused(status: u16, message: str) -> http.Response {
+    secured(http.Response.text(status, message.clone()))
+}
+
+/// The thumbnail as a picture, for the pages' `<img>`.
+priv fn cover(limits: ProviderLimits, health: CoverHealth, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let bad = false
+    let id = parameter(req, "series", mut bad) ?? ""
+    if bad || id == "" { return refused(400, "series is required") }
+    let config = try { inkpipe.settings.Settings.load()?.komga.clone() } catch {
+        error => return refused(inkpipe.settings.storage_status(error), "Could not load settings"),
+    }
+    if std.sys.Clock.now() < health.quiet_until_ns.load(.SeqCst) {
+        return refused(503, "Komga is not answering thumbnails").with_header("Retry-After", "5")
+    }
+    let started = std.sys.Clock.now()
+    try {
+        let .Some(found) = fetch_cover(config, id, limits)? else { return refused(404, "No cover") }
+        let Cover { content_type, bytes } = move found
+        http.Response.bytes(200, std.bytes.Bytes.into_vec(move bytes))
+            .with_header("Content-Type", content_type)
+            .with_header("Cache-Control", "private, max-age=3600")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Cross-Origin-Resource-Policy", "same-origin")
+            .with_header("Content-Security-Policy", "default-src 'none'")
+    } catch {
+        error => match error {
+            .NotConfigured => refused(503, NOT_CONFIGURED),
+            .Failed { message } => {
+                // Only a wait that ran its whole course counts, not one a leaving client cut short.
+                let now = std.sys.Clock.now()
+                if (now - started) / 1_000_000 >= limits.cover_timeout_ms {
+                    health.quiet_until_ns.store(now + limits.cover_quiet_ms * 1_000_000, .SeqCst)
+                }
+                refused(502, message)
+            },
+        },
+    }
+}
+
+/// The addressed library state, so that links keep it.
+priv struct View {
+    /// `None` for the saved default.
+    library: Option<str>,
+    filter: str,
+    page: u64,
+}
+
+priv fn view_of(req: http.Request, mut bad: bool) -> View {
+    let library = parameter(req, "library", mut bad)
+    let filter = parameter(req, "filter", mut bad) ?? ""
+    let page = number(parameter(req, "page", mut bad))
+    View { library, filter, page }
+}
+
+/// A page number from 1.
+priv fn number(text: Option<str>) -> u64 {
+    let value = try { std.text.parse_u64(text ?? "1")? } catch { _ => 1 }
+    std.num.min<u64>(std.num.max<u64>(value, 1), 1_000_000)
+}
+
+priv fn encoded(value: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, value)
+    out
+}
+
+/// `path` with the view in its query, leaving out what is at its default.
+priv fn address(path: str, series: Option<str>, view: View, page: u64) -> str {
+    let parts = Vec<str>.new()
+    if series is .Some(id) { parts.push("series=${encoded(id)}") }
+    if view.library is .Some(id) { parts.push("library=${encoded(id)}") }
+    if view.filter != "" { parts.push("filter=${encoded(view.filter)}") }
+    if page > 1 { parts.push("page=${page}") }
+    if parts.len() == 0 { return path.clone() }
+    "${path}?${std.text.join(parts.view_of(), "&")}"
+}
+
+/// Where the button of a followed link goes: the same view, rebuilt from what parses.
+priv fn linked_target(req: http.Request) -> str {
+    let bad = false
+    let view = view_of(req, mut bad)
+    if req.route_id() == PAGE_SERIES {
+        return address("/komga/series", parameter(req, "series", mut bad), view, view.page)
+    }
+    address("/komga", .None, view, view.page)
+}
+
+priv fn page(status: u16, move content: inkpipe.web.shell.LibraryPage, req: http.Request) -> http.Response {
+    // `local_request` has already checked that the host is a loopback name.
+    let origin = "http://${std.text.ascii_lower_str(req.header("Host") ?? "")}"
+    secured(inkpipe.web.shell.library_page(status, move content, origin))
+}
+
+priv fn setup() -> http.Response {
+    secured(http.Response.status(303).with_header("Location", SETUP))
+}
+
+priv fn partial_message(cut: Option<Cut>, shown: u64, what: str) -> str {
+    match cut {
+        .None => "",
+        .Some(.Bound) => "Komga has more ${what} than Inkpipe reads at once. Only the first ${shown} are here.",
+        .Some(.Inconsistent) => "Komga's page counts did not add up, so some ${what} may be missing.",
+    }
+}
+
+/// The bounds of page `wanted` of `total` items: its number, start and end.
+priv fn window(total: u64, per_page: u64, wanted: u64) -> (u64, u64, u64) {
+    let pages = std.num.max<u64>((total + per_page - 1) / per_page, 1)
+    let page = std.num.min<u64>(wanted, pages)
+    let start = (page - 1) * per_page
+    (page, start, std.num.min<u64>(start + per_page, total))
+}
+
+priv fn pager(total: u64, per_page: u64, current: u64, start: u64, end: u64, link: (u64) -> str) -> inkpipe.web.shell.Pager {
+    inkpipe.web.shell.Pager {
+        first: start + 1,
+        last: end,
+        total,
+        previous: if current > 1 { .Some(link(current - 1)) } else { .None },
+        next: if end < total { .Some(link(current + 1)) } else { .None },
+    }
+}
+
+priv fn display_title(series: inkpipe.domain.KomgaSeries) -> str {
+    if series.metadata.title == "" { series.name.clone() } else { series.metadata.title.clone() }
+}
+
+/// Added without overflow: the counts are the provider's.
+priv fn books_in(series: [inkpipe.domain.KomgaSeries]) -> i64 {
+    let total = 0i64
+    for i in 0..series.len {
+        total += std.num.min<i64>(std.num.max<i64>(series[i].books_count, 0), 1_000_000_000)
+    }
+    total
+}
+
+priv fn shelf_page(limits: ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let bad = false
+    let view = view_of(req, mut bad)
+    let here = address("/komga", .None, view, view.page)
+    if bad { return page(400, .Failed { message: "The library address is not readable.", retry: "/komga" }, req) }
+    let config = try { inkpipe.settings.Settings.load()?.komga.clone() } catch {
+        error => return page(
+            inkpipe.settings.storage_status(error),
+            .Failed { message: "Could not load settings", retry: here.clone() },
+            req,
+        ),
+    }
+    if !configured(config) { return setup() }
+    let selected = match view.library {
+        .Some(id) => id.clone(),
+        .None => config.default_library_id.clone(),
+    }
+    let library = if selected == "" { Option<str>.None } else { .Some(selected.clone()) }
+    let listing = try { list_series(config, library, limits)? } catch {
+        error => return match error {
+            .NotConfigured => setup(),
+            .Failed { message } => page(502, .Failed { message: message.clone(), retry: here.clone() }, req),
+        },
+    }
+    let tabs_error = ""
+    let libraries = try { list_libraries(config, limits)? } catch {
+        error => {
+            if error is .Failed { message } { tabs_error = message.clone() }
+            Vec<inkpipe.domain.KomgaLibrary>.new()
+        },
+    }
+    let tabs = Vec<inkpipe.web.shell.LibraryTab>.new()
+    tabs.push(inkpipe.web.shell.LibraryTab { name: "All", href: "/komga?library=", current: selected == "" })
+    for i in 0..libraries.len() {
+        tabs.push(inkpipe.web.shell.LibraryTab {
+            name: libraries[i].name.clone(),
+            href: "/komga?library=${encoded(libraries[i].id)}",
+            current: libraries[i].id == selected,
+        })
+    }
+
+    let wanted = inkpipe.domain.js_lower(view.filter.trim())
+    let matching = Vec<u64>.new()
+    for i in 0..listing.items.len() {
+        if wanted == "" || inkpipe.domain.js_lower(display_title(listing.items[i])).contains(wanted) { matching.push(i) }
+    }
+    let (current, start, end) = window(matching.len(), SERIES_PER_PAGE, view.page)
+    let cards = Vec<inkpipe.web.shell.SeriesCard>.new()
+    for at in start..end {
+        let series = listing.items[matching[at]].clone()
+        let usable = path_segment(series.id) is .Some
+        cards.push(inkpipe.web.shell.SeriesCard {
+            title: display_title(series),
+            books_count: series.books_count,
+            status: series.metadata.status.clone(),
+            href: if usable { .Some(address("/komga/series", .Some(series.id.clone()), view, current)) } else { .None },
+            cover: if usable { .Some("/komga/cover?series=${encoded(series.id)}") } else { .None },
+        })
+    }
+    let links = pager(matching.len(), SERIES_PER_PAGE, current, start, end, { n => address("/komga", .None, view, n) })
+    page(200, .Shelf(inkpipe.web.shell.LibraryShelf {
+        tabs: move tabs,
+        library: selected.clone(),
+        filter: view.filter.clone(),
+        cards: move cards,
+        pager: move links,
+        series: listing.items.len(),
+        books: books_in(listing.items.view_of()),
+        here: here.clone(),
+        tabs_error: move tabs_error,
+        partial: partial_message(listing.cut, listing.items.len(), "series"),
+    }), req)
+}
+
+priv fn series_page(limits: ProviderLimits, req: http.Request) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let bad = false
+    let view = view_of(req, mut bad)
+    let id = parameter(req, "series", mut bad) ?? ""
+    let books_page = number(parameter(req, "bp", mut bad))
+    let back = address("/komga", .None, view, view.page)
+    if bad { return page(400, .Failed { message: "The series address is not readable.", retry: "/komga" }, req) }
+    let here = address("/komga/series", .Some(id.clone()), view, view.page)
+    let config = try { inkpipe.settings.Settings.load()?.komga.clone() } catch {
+        error => return page(
+            inkpipe.settings.storage_status(error),
+            .Failed { message: "Could not load settings", retry: here.clone() },
+            req,
+        ),
+    }
+    if !configured(config) { return setup() }
+    let found = try { find_series(config, id, limits)? } catch {
+        error => return match error {
+            .NotConfigured => setup(),
+            .Failed { message } => page(502, .Failed { message: message.clone(), retry: here.clone() }, req),
+        },
+    }
+    let .Some(series) = found else { return page(404, .Missing { back: back.clone() }, req) }
+    let listing = try { list_books(config, id, limits)? } catch {
+        error => return match error {
+            .NotConfigured => setup(),
+            .Failed { message } => page(502, .Failed { message: message.clone(), retry: here.clone() }, req),
+        },
+    }
+    let (current, start, end) = window(listing.items.len(), BOOKS_PER_PAGE, books_page)
+    let books = Vec<inkpipe.web.shell.BookRow>.new()
+    for i in start..end {
+        let book = listing.items[i].clone()
+        let number = book.metadata.number.clone()
+        if number == "" && book.number is .Number { value } { number = value.text.clone() }
+        books.push(inkpipe.web.shell.BookRow {
+            number: move number,
+            title: if book.metadata.title == "" { book.name.clone() } else { book.metadata.title.clone() },
+            pages: book.media.pages_count,
+            size: book.size.clone(),
+            added: inkpipe.web.shell.added_date(book.created),
+        })
+    }
+    let links = pager(listing.items.len(), BOOKS_PER_PAGE, current, start, end, { n =>
+        if n > 1 {
+            let joint = if here.contains("?") { "&" } else { "?" }
+            "${here}${joint}bp=${n}"
+        } else { here.clone() }
+    })
+    page(200, .Series(inkpipe.web.shell.SeriesDetail {
+        title: display_title(series),
+        books_count: series.books_count,
+        status: series.metadata.status.clone(),
+        books: move books,
+        pager: move links,
+        back: back.clone(),
+        partial: partial_message(listing.cut, listing.items.len(), "books"),
+    }), req)
+}

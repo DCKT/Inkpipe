@@ -1,0 +1,258 @@
+namespace inkpipe.web.shell
+
+// The library pages. Every string here comes from Komga or from the address bar.
+
+/// Longest text from Komga shown in one place, in bytes.
+priv const SHOWN_TEXT: u64 = 300
+
+pub struct LibraryTab {
+    pub name: str,
+    pub href: str,
+    pub current: bool,
+}
+
+pub struct SeriesCard {
+    pub title: str,
+    pub books_count: i64,
+    pub status: str,
+    /// `None` when the id cannot be named in an address.
+    pub href: Option<str>,
+    pub cover: Option<str>,
+}
+
+/// Previous and next addresses of a bounded list.
+pub struct Pager {
+    pub first: u64,
+    pub last: u64,
+    pub total: u64,
+    pub previous: Option<str>,
+    pub next: Option<str>,
+}
+
+pub struct LibraryShelf {
+    pub tabs: Vec<LibraryTab>,
+    /// The library in the address, carried through the filter form.
+    pub library: str,
+    pub filter: str,
+    pub cards: Vec<SeriesCard>,
+    pub pager: Pager,
+    /// Series before filtering, and their books.
+    pub series: u64,
+    pub books: i64,
+    /// This address, for Refresh and Try again.
+    pub here: str,
+    /// Set when the library list could not be read.
+    pub tabs_error: str,
+    /// Set when not everything Komga has could be read.
+    pub partial: str,
+}
+
+pub struct BookRow {
+    pub number: str,
+    pub title: str,
+    pub pages: i64,
+    pub size: str,
+    pub added: str,
+}
+
+pub struct SeriesDetail {
+    pub title: str,
+    pub books_count: i64,
+    pub status: str,
+    pub books: Vec<BookRow>,
+    pub pager: Pager,
+    /// Where the Library link goes.
+    pub back: str,
+    pub partial: str,
+}
+
+pub enum LibraryPage {
+    Shelf(LibraryShelf),
+    Series(SeriesDetail),
+    /// Reached by a link from another site, so Komga was not asked.
+    Linked { href: str },
+    Failed { message: str, retry: str },
+    Missing { back: str },
+}
+
+/// `origin` is the validated origin the page was asked from, so the content policy can
+/// name the one path covers come from.
+pub fn library_page(status: u16, move page: LibraryPage, origin: str) -> http.Response {
+    let covers = false
+    if page is .Shelf(shelf) {
+        for i in 0..shelf.cards.len() {
+            if shelf.cards[i].cover is .Some(_) { covers = true }
+        }
+    }
+    let markup = match move page {
+        .Shelf(shelf) => document(.Library, "Library", shelf_markup(shelf)),
+        .Series(detail) => series_document(detail),
+        .Linked { href } => document(.Library, "Library", """
+            <p class="say">You followed a link from another site, so Komga has not been asked yet.</p>
+            <p class="actions"><a class="button" href="${html_escape(href)}">Open the library</a></p>
+            """),
+        .Failed { message, retry } => document(.Library, "Library", """
+            <div class="shout rev" role="alert"><p>${html_escape(message)}</p></div>
+            <p class="actions"><a class="button" href="${html_escape(retry)}">Try again</a></p>
+            """),
+        .Missing { back } => document(.Library, "Library", """
+            <div class="void"><span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
+            <h2>This series is not in the library.</h2>
+            <a class="button" href="${html_escape(back)}">Back to the library</a></div>
+            """),
+    }
+    let response = page_response(status, markup)
+    if !covers { return response }
+    response.with_header("Content-Security-Policy", content_policy(origin, "", true))
+}
+
+/// At most `max` bytes, cut between characters.
+pub fn clipped(value: str, max: u64 = SHOWN_TEXT) -> str {
+    if value.len() <= max { return value.clone() }
+    let at = max
+    while at > 0 && value.byte(at) & 0xC0 == 0x80 { at -= 1 }
+    let out = value[0..at].clone()
+    out.push("…")
+    out
+}
+
+priv fn shown(value: str) -> str { html_escape(clipped(value)) }
+
+priv fn counted(count: i64, one: str, many: str) -> str {
+    if count == 1 { "1 ${one}" } else { "${count} ${many}" }
+}
+
+/// "7 books, ended". An ongoing series says nothing more.
+priv fn series_meta(books_count: i64, status: str) -> str {
+    let books = counted(books_count, "book", "books")
+    if status == "" || status == "ONGOING" { return books }
+    "${books}, ${shown(std.text.ascii_lower_str(clipped(status, 40)))}"
+}
+
+priv fn partial_notice(message: str) -> str {
+    if message == "" { return "" }
+    "<p class=\"say\" role=\"status\">${html_escape(message)}</p>"
+}
+
+priv fn pager_markup(pager: Pager, what: str) -> str {
+    if pager.previous is .None && pager.next is .None { return "" }
+    let links = ""
+    if pager.previous is .Some(href) {
+        links.push("<a class=\"button line small\" rel=\"prev\" href=\"${html_escape(href)}\">Previous</a> ")
+    }
+    if pager.next is .Some(href) {
+        links.push("<a class=\"button line small\" rel=\"next\" href=\"${html_escape(href)}\">Next</a>")
+    }
+    """
+    <nav class="bar" aria-label="Pages"><p>Showing ${pager.first}–${pager.last} of ${pager.total} ${what}</p><div class="actions end">${links}</div></nav>
+    """
+}
+
+priv fn cover_card(card: SeriesCard) -> str {
+    let image = match card.cover {
+        // The title is beside it, so the picture has no text of its own.
+        .Some(src) => "<img src=\"${html_escape(src)}\" alt=\"\" width=\"180\" height=\"260\" loading=\"lazy\" decoding=\"async\">",
+        .None => "",
+    }
+    let title = shown(card.title)
+    let face = "<span class=\"art\"><span class=\"blank\" aria-hidden=\"true\"></span>${image}</span><span class=\"name\">${title}</span>"
+    let body = match card.href {
+        .Some(href) => "<a href=\"${html_escape(href)}\">${face}</a>",
+        .None => "<div>${face}</div>",
+    }
+    "<li class=\"cover\">${body}<p class=\"meta\">${series_meta(card.books_count, card.status)}</p></li>"
+}
+
+priv fn shelf_markup(shelf: LibraryShelf) -> str {
+    let tabs = ""
+    for i in 0..shelf.tabs.len() {
+        let current = if shelf.tabs[i].current { " aria-current=\"page\"" } else { "" }
+        tabs.push("<a href=\"${html_escape(shelf.tabs[i].href)}\"${current}>${shown(shelf.tabs[i].name)}</a>")
+    }
+    let narrowed = shelf.filter.trim() != ""
+    let total = if narrowed {
+        "<strong>${shelf.pager.total} of ${shelf.series} series</strong>"
+    } else {
+        "<strong>${shelf.series} series</strong>, ${counted(shelf.books, "book", "books")}"
+    }
+    let failed = if shelf.tabs_error == "" { "" } else {
+        "<div class=\"shout rev\" role=\"alert\"><p>${html_escape(shelf.tabs_error)}</p></div>"
+    }
+    let cards = ""
+    for i in 0..shelf.cards.len() { cards.push(cover_card(shelf.cards[i])) }
+    let listing = if shelf.series == 0 {
+        "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>Nothing on the shelf</h2><p class=\"lede\">No series found in Komga.</p></div>"
+    } else if shelf.pager.total == 0 {
+        "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>No matches</h2><p class=\"lede\">No series match your search.</p></div>"
+    } else {
+        "<ul class=\"covers\">${cards}</ul>${pager_markup(shelf.pager, "series")}"
+    }
+    let clear = if narrowed { "<a class=\"link\" href=\"/komga?library=${encoded(shelf.library)}\">Clear filter</a>" } else { "" }
+    """
+    <div class="bar"><nav class="tabs" aria-label="Libraries">${tabs}</nav><p class="end">${total}</p></div>
+    ${failed}${partial_notice(shelf.partial)}
+    <form class="bar" method="get" action="/komga" role="search">
+      <input type="hidden" name="library" value="${html_escape(shelf.library)}">
+      <div class="grow"><label for="filter">Filter series</label><input id="filter" name="filter" type="search" value="${html_escape(shelf.filter)}"></div>
+      <button class="button" type="submit">Filter</button>
+      ${clear}
+      <a class="button line" href="${html_escape(shelf.here)}">Refresh</a>
+    </form>
+    ${listing}
+    """
+}
+
+/// "29 Dec 2026", or the provider's text when it is not a date.
+pub fn added_date(value: str) -> str {
+    let .Some(stamp) = published(value) else { return clipped(value, 40) }
+    let utc = std.time.format_rfc3339(stamp)
+    if utc.len() < 10 { return clipped(value, 40) }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month = try { std.text.parse_u64(utc[5..7])? } catch { _ => 0 }
+    if month < 1 || month > 12 { return utc[0..10].clone() }
+    let day = utc[8..10].clone()
+    if day.starts_with("0") { day = day[1..2].clone() }
+    "${day} ${months[month - 1]} ${utc[0..4]}"
+}
+
+/// Spines are drawn thicker for longer books, in steps: the policy allows no inline style.
+priv fn thickness(pages: i64) -> str {
+    if pages <= 0 { "" }
+    else if pages < 80 { " p1" }
+    else if pages < 180 { " p2" }
+    else if pages < 280 { " p3" }
+    else if pages < 450 { " p4" }
+    else { " p5" }
+}
+
+priv fn series_document(detail: SeriesDetail) -> str {
+    let title = shown(detail.title)
+    let status = if detail.status == "" { "" } else { ", ${shown(std.text.ascii_lower_str(clipped(detail.status, 40)))}" }
+    let lede = "<p class=\"lede\"><a href=\"${html_escape(detail.back)}\">Library</a>, ${counted(detail.books_count, "book", "books")}${status}</p>"
+    let spines = ""
+    let rows = ""
+    for i in 0..detail.books.len() {
+        let book = detail.books[i].clone()
+        // Books come highest number first, so the first of the first page is the newest.
+        let newest = if i == 0 && detail.pager.previous is .None { " new" } else { "" }
+        let number = html_escape(clipped(book.number, 12))
+        let name = shown(book.title)
+        spines.push("<a class=\"spine${newest}${thickness(book.pages)}\" href=\"#b${i}\"><span>${name}</span><b>${number}</b></a>")
+        let pages = if book.pages > 0 { "${book.pages}" } else { "—" }
+        rows.push("<tr id=\"b${i}\"><td class=\"num\"><strong>${number}</strong></td><td class=\"main\"><span class=\"title\">${name}</span></td><td class=\"right num\" data-l=\"Pages\">${pages}</td><td class=\"right num\">${html_escape(clipped(book.size, 24))}</td><td class=\"right num\">${html_escape(book.added)}</td></tr>")
+    }
+    let body = if detail.books.len() == 0 {
+        "<div class=\"void\"><span class=\"glyph screen\" lang=\"ja\" aria-hidden=\"true\">休載</span><h2>No books found.</h2></div>"
+    } else {
+        """
+        <nav class="shelf" aria-label="Volumes">${spines}</nav>
+        <table class="list books" role="table">
+          <caption class="vh">Books, highest number first</caption>
+          <thead role="rowgroup"><tr role="row"><th scope="col">No.</th><th scope="col">Title</th><th scope="col" class="right">Pages</th><th scope="col" class="right">Size</th><th scope="col" class="right">Added</th></tr></thead>
+          <tbody role="rowgroup">${rows}</tbody>
+        </table>
+        ${pager_markup(detail.pager, "books")}
+        """
+    }
+    document(.Library, title, "${lede}${partial_notice(detail.partial)}${body}", "", "", true)
+}

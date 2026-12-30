@@ -1,0 +1,310 @@
+namespace inkpipe.komga
+
+// Komga's replies are hostile input: measured before parsing, then cut down to the
+// few fields Inkpipe shows.
+
+/// What one request and one listing may cost.
+@derive(Copy)
+pub struct ProviderLimits {
+    /// One request.
+    pub timeout_ms: u64 = 30_000,
+    /// All the requests of one listing together.
+    pub deadline_ms: u64 = 60_000,
+    pub page_size: u64 = 500,
+    pub max_pages: u64 = 40,
+    /// Series or books kept from one listing.
+    pub max_items: u64 = 20_000,
+    pub max_libraries: u64 = 500,
+    /// One listing reply.
+    pub max_body: u64 = 16_777_216,
+    /// All the replies of one listing together.
+    pub max_total_body: u64 = 67_108_864,
+    /// JSON values in one reply. Parsing costs hundreds of bytes for each.
+    pub max_values: u64 = 300_000,
+    pub max_cover: u64 = 5_242_880,
+    /// A cover holds one of the browser's few connections while it waits.
+    pub cover_timeout_ms: u64 = 8_000,
+    /// After a cover timed out, how long the next ones are refused without asking.
+    pub cover_quiet_ms: u64 = 10_000,
+}
+
+/// Messages are safe to show: they never carry the address or the API key.
+pub enum KomgaError {
+    NotConfigured,
+    Failed { message: str },
+}
+
+pub const NOT_CONFIGURED: str = "Komga is not configured"
+
+/// Why a reply is too large to parse, from one pass that allocates nothing.
+pub fn excess(body: [u8], max_values: u64) -> Option<str> {
+    let values = 0u64
+    let quoted = false
+    let escaped = false
+    for i in 0..body.len {
+        let byte = body[i]
+        if quoted {
+            if escaped { escaped = false }
+            else if byte == '\\' { escaped = true }
+            else if byte == '"' { quoted = false }
+        } else if byte == '"' {
+            quoted = true
+        } else if byte == '[' || byte == '{' || byte == ',' {
+            values += 1
+            if values > max_values { return .Some("it held more than ${max_values} values") }
+        }
+    }
+    .None
+}
+
+/// The value of `key`. The last duplicate wins, as in `JSON.parse`.
+priv fn member(value: std.json.Value, key: str) -> std.json.Value {
+    let .Object { keys, values } = value else { return .Null }
+    let i = keys.view_of().len
+    while i > 0 {
+        i -= 1
+        if keys[i] == key { return values[i].clone() }
+    }
+    .Null
+}
+
+priv fn text_of(value: std.json.Value) -> str {
+    match value {
+        .Str { value: found } => found.clone(),
+        .Number { value: found } => found.text.clone(),
+        .Bool { value: found } => "${found}",
+        _ => "",
+    }
+}
+
+/// A whole number that is not negative. Fractions are cut and anything else is zero.
+priv fn count_of(value: std.json.Value) -> i64 {
+    let .Number { value: found } = value else { return 0 }
+    try {
+        let parsed = std.num.parse_f64(found.text)?
+        if parsed > 0.0 && parsed < 9.0e15 { parsed.to_i64() } else { 0 }
+    } catch { std.Malformed { .. } => 0 }
+}
+
+priv fn zero() -> std.json.Value {
+    try { std.json.decode<std.json.Value>("0")? } catch { std.json.Bad { .. } => .Null }
+}
+
+priv fn number_value(value: std.json.Value) -> std.json.Value {
+    if value is .Number { value: found } && found.text.len() <= 32 { return value.clone() }
+    zero()
+}
+
+priv fn document(body: [u8]) -> Option<std.json.Value> {
+    let text = std.text.from_utf8_lossy(body)
+    if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
+    try { .Some(std.json.decode<std.json.Value>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The provider's text with the API key taken out.
+priv fn clean(value: std.json.Value, key: str) -> str {
+    let text = text_of(value)
+    if key != "" && text.contains(key) { return text.replace(key, "…") }
+    text
+}
+
+/// An id is the provider's string. Without one the item cannot be named again.
+priv fn id_of(item: std.json.Value, key: str) -> Option<str> {
+    let .Str { value } = member(item, "id") else { return .None }
+    if value == "" { return .None }
+    .Some(clean(.Str { value: value.clone() }, key))
+}
+
+/// `None` unless the body is an array of objects with ids, at most `max` of them.
+pub fn parse_libraries(body: [u8], key: str, max: u64) -> Option<Vec<inkpipe.domain.KomgaLibrary>> {
+    let parsed = document(body) ?? return .None
+    let .List { items } = parsed else { return .None }
+    if items.len() > max { return .None }
+    let out = Vec<inkpipe.domain.KomgaLibrary>.new()
+    for i in 0..items.len() {
+        let id = id_of(items[i], key) ?? return .None
+        out.push(inkpipe.domain.KomgaLibrary { id: move id, name: clean(member(items[i], "name"), key) })
+    }
+    .Some(move out)
+}
+
+/// One page of a listing.
+pub struct ProviderPage<T> {
+    pub items: Vec<T>,
+    pub total_pages: i64,
+    /// The provider's own count of the whole listing, zero when it gives none.
+    pub total_items: i64,
+}
+
+priv fn page_items(body: [u8]) -> Option<(std.json.Value, i64, i64)> {
+    let parsed = document(body) ?? return .None
+    let content = member(parsed, "content")
+    if !(content is .List) { return .None }
+    let pages = member(parsed, "totalPages")
+    if !(pages is .Number) { return .None }
+    .Some((content, count_of(pages), count_of(member(parsed, "totalElements"))))
+}
+
+priv fn series_of(item: std.json.Value, key: str) -> Option<inkpipe.domain.KomgaSeries> {
+    let id = id_of(item, key) ?? return .None
+    let metadata = member(item, "metadata")
+    .Some(inkpipe.domain.KomgaSeries {
+        id: move id,
+        name: clean(member(item, "name"), key),
+        books_count: count_of(member(item, "booksCount")),
+        metadata: inkpipe.domain.KomgaSeriesMetadata {
+            status: clean(member(metadata, "status"), key),
+            title: clean(member(metadata, "title"), key),
+        },
+    })
+}
+
+/// A single series, as the provider answers for one id.
+pub fn parse_one_series(body: [u8], key: str) -> Option<inkpipe.domain.KomgaSeries> {
+    series_of(document(body) ?? return .None, key)
+}
+
+pub fn parse_series(body: [u8], key: str) -> Option<ProviderPage<inkpipe.domain.KomgaSeries>> {
+    let (content, total_pages, total_items) = page_items(body) ?? return .None
+    let .List { items } = content else { return .None }
+    let out = Vec<inkpipe.domain.KomgaSeries>.new()
+    for i in 0..items.len() { out.push(series_of(items[i], key) ?? return .None) }
+    .Some(ProviderPage { items: move out, total_pages, total_items })
+}
+
+pub fn parse_books(body: [u8], key: str) -> Option<ProviderPage<inkpipe.domain.KomgaBook>> {
+    let (content, total_pages, total_items) = page_items(body) ?? return .None
+    let .List { items } = content else { return .None }
+    let out = Vec<inkpipe.domain.KomgaBook>.new()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let id = id_of(item, key) ?? return .None
+        let media = member(item, "media")
+        let metadata = member(item, "metadata")
+        out.push(inkpipe.domain.KomgaBook {
+            id: move id,
+            name: clean(member(item, "name"), key),
+            number: number_value(member(item, "number")),
+            created: clean(member(item, "created"), key),
+            size: clean(member(item, "size"), key),
+            media: inkpipe.domain.KomgaMedia {
+                pages_count: count_of(member(media, "pagesCount")),
+                media_type: clean(member(media, "mediaType"), key),
+            },
+            metadata: inkpipe.domain.KomgaBookMetadata {
+                title: clean(member(metadata, "title"), key),
+                number: clean(member(metadata, "number"), key),
+            },
+        })
+    }
+    .Some(ProviderPage { items: move out, total_pages, total_items })
+}
+
+/// Why paging ended before the whole listing was read.
+@derive(Copy)
+pub enum Cut {
+    /// The page, item, byte or time bound was reached.
+    Bound,
+    /// The provider's counts grew, repeated or did not add up.
+    Inconsistent,
+}
+
+/// Follows a listing across pages without trusting what the provider says about it.
+pub struct Paging {
+    seen: Set<str>,
+    pages: u64 = 0,
+    declared: i64 = 0,
+    total_items: i64 = 0,
+    bytes: u64 = 0,
+    pub cut: Option<Cut> = .None,
+}
+
+pub fn Paging.start() -> Paging { Paging { seen: Set<str>.new() } }
+
+/// The index of the page to ask for next.
+pub fn Paging.next_page(paging: Paging) -> u64 { paging.pages }
+
+/// Take one page's ids and report which of them are new. `true` asks for another page.
+pub fn Paging.accept(
+    mut paging: Paging,
+    ids: [str],
+    total_pages: i64,
+    total_items: i64,
+    body_len: u64,
+    limits: ProviderLimits,
+    mut fresh: Vec<bool>,
+) -> bool {
+    if paging.pages == 0 {
+        paging.declared = total_pages
+        paging.total_items = total_items
+    }
+    paging.pages += 1
+    paging.bytes += body_len
+    let added = 0u64
+    for i in 0..ids.len {
+        let new = !paging.seen.contains(ids[i])
+        if new && paging.seen.len() >= limits.max_items {
+            paging.cut = .Some(.Bound)
+            fresh.push(false)
+            continue
+        }
+        if new {
+            let _ = paging.seen.insert(ids[i].clone())
+            added += 1
+        }
+        fresh.push(new)
+    }
+    if paging.cut is .Some { return false }
+    let more = paging.pages.to_i64() < paging.declared
+    let grew = total_pages > paging.declared || total_items > paging.total_items
+    if more && (added == 0 || grew) {
+        paging.cut = .Some(.Inconsistent)
+        return false
+    }
+    if more {
+        if paging.pages >= limits.max_pages || paging.seen.len() >= limits.max_items
+            || paging.bytes >= limits.max_total_body {
+            paging.cut = .Some(.Bound)
+            return false
+        }
+        return true
+    }
+    // The last page: fewer items than announced means some were never sent.
+    if paging.seen.len().to_i64() < paging.total_items || grew { paging.cut = .Some(.Inconsistent) }
+    false
+}
+
+/// An id as one path segment of the provider's address. `None` for one that no
+/// encoding keeps inside its segment once the provider or a proxy decodes it.
+pub fn path_segment(id: str) -> Option<str> {
+    if id == "" || id == "." || id == ".." || id.len() > 255 { return .None }
+    let out = ""
+    for i in 0..id.len() {
+        let byte = id.byte(i)
+        if byte == '/' || byte == '\\' || byte < 32 || byte == 127 { return .None }
+        if std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' || byte == '.' || byte == '~' {
+            std.text.push_scalar(mut out, byte.to_u32())
+        } else {
+            out.push("%")
+            out.push(hex_digit(byte / 16))
+            out.push(hex_digit(byte % 16))
+        }
+    }
+    .Some(move out)
+}
+
+priv fn hex_digit(value: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let at = value.to_u64() % 16
+    digits[at..at + 1].clone()
+}
+
+/// The content type the bytes really are, for the three formats a cover may be.
+pub fn image_type(body: [u8]) -> Option<str> {
+    if body.len >= 3 && body[0] == 0xFF && body[1] == 0xD8 && body[2] == 0xFF { return .Some("image/jpeg") }
+    if std.bytes.starts_with(body, b"\x89PNG\r\n\x1a\n") { return .Some("image/png") }
+    if body.len >= 12 && std.bytes.starts_with(body, b"RIFF") && std.bytes.eq(body[8..12], "WEBP") {
+        return .Some("image/webp")
+    }
+    .None
+}

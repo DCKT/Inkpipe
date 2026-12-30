@@ -104,7 +104,7 @@ main:focus { outline: 0; }
 }
 .count { display: inline-grid; place-items: center; min-width: 1.5em; padding: 0 .35em; font: 900 .875em/1.5 var(--display); background: var(--ink); color: var(--paper); }
 
-.edge { position: fixed; z-index: 5; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); padding-bottom: env(safe-area-inset-bottom); background: var(--ink); view-transition-name: edge; }
+.edge { position: fixed; z-index: 5; inset: auto 0 0; display: grid; grid-template-columns: repeat(6, 1fr); padding-bottom: env(safe-area-inset-bottom); background: var(--ink); view-transition-name: edge; }
 .edge a { position: relative; display: grid; justify-items: center; align-items: center; align-content: center; gap: .2rem; min-width: 0; min-height: 3.5rem; text-decoration: none; background: var(--paper); color: var(--ink); }
 .edge b { font: 800 .75rem/1 var(--text); font-stretch: 70%; }
 .edge [lang="ja"] { white-space: nowrap; font: 900 1.35rem/1.1 var(--kanji); }
@@ -497,3 +497,56 @@ summary { cursor: pointer; }
   .jobs:popover-open .button.jobs-close { display: inline-flex; margin-inline-start: auto; }
 }
 @media print { .top, .edge, .tray, .jobs-slot { display: none; } }
+
+/* ---------- Library ---------- */
+.long .mast { flex-wrap: nowrap; padding-bottom: .8rem; }
+.long .mast h1 { font-size: clamp(1.75rem, 6.2cqi, 4rem); line-height: .95; text-wrap: balance; overflow-wrap: anywhere; min-width: 0; }
+.long .mast .ja { flex: none; font-size: clamp(1.75rem, 7cqi, 4rem); }
+.lede > a { display: inline-block; padding-block: .7rem; margin-block: -.7rem; }
+.tabs { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.tabs a { display: inline-flex; align-items: center; justify-content: center; min-width: 3rem; min-height: 2.75rem; padding: 0 1rem; margin: 0 -2px -2px 0; border: var(--rule) solid var(--ink); font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
+.tabs a:hover { background: var(--field); }
+.tabs [aria-current], .tabs [aria-current]:hover { background: var(--ink); color: var(--paper); }
+.covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(8.75rem, 42%), 1fr)); gap: 1.75rem 1rem; margin-top: 1.25rem; }
+.cover { min-width: 0; }
+.cover a, .cover > div { display: block; text-decoration: none; }
+/* A drawn blank stays under the picture, so a slow or missing cover is still a book. */
+.cover .art { display: block; position: relative; aspect-ratio: 90 / 130; border: var(--rule) solid var(--ink); background: var(--field); transition: transform var(--quick), box-shadow var(--quick); }
+.cover .blank { position: absolute; inset: 0; background: linear-gradient(90deg, transparent 12%, var(--ink) 12% calc(12% + 2px), transparent calc(12% + 2px)), radial-gradient(circle, var(--ink) 1px, transparent 1.5px) 0 0 / 7px 7px; opacity: .35; }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cover a:hover .art { transform: translate(-4px, -4px); box-shadow: 6px 6px 0 var(--ink); }
+.cover .name { margin-top: .5rem; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cover .meta { font-size: .9375rem; color: var(--soft); overflow-wrap: anywhere; }
+.shelf { display: flex; align-items: end; gap: 2px; margin-top: 1rem; border-bottom: 8px solid var(--ink); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--ink) transparent; }
+.spine { flex: 1 0 auto; max-width: 5.25rem; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: .5rem; width: calc(1.4rem + var(--pages, 200) * .0085rem); min-width: 2.75rem; height: 12.5rem; padding: .55rem 0; border: var(--rule) solid var(--ink); border-bottom: 0; background: var(--field); text-decoration: none; transition: height var(--quick); }
+.spine.p1 { --pages: 60; } .spine.p2 { --pages: 160; } .spine.p3 { --pages: 240; } .spine.p4 { --pages: 360; } .spine.p5 { --pages: 520; }
+.spine:nth-child(3n) { height: 12rem; } .spine:nth-child(4n + 1) { height: 13rem; }
+.spine span { writing-mode: vertical-rl; flex: 1; min-height: 0; max-inline-size: 100%; overflow: hidden; font-weight: 800; font-size: .9375rem; line-height: 1.15; display: -webkit-box; text-overflow: ellipsis; }
+.spine b { font: 900 1.25rem/1 var(--display); max-width: 100%; overflow: hidden; }
+.spine.new { background: var(--ink); color: var(--paper); }
+.spine:hover { height: 13.75rem; }
+.spine:focus-visible { outline-offset: -6px; }
+.spine.new:focus-visible { outline-color: var(--paper); }
+.books { margin-top: 2rem; }
+.books td.num strong { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .cover .art, .spine { transition: none; } }
+@media (forced-colors: active) { .cover .blank { display: none; } .tabs [aria-current] { border: 2px solid ButtonText; text-decoration: underline; } }
+/* The overview's library strip runs under the other panels. */
+@media (min-width: 64rem) { .k-library { grid-column: 1 / -1; } }
+.list { width: 100%; border-collapse: collapse; }
+.list th { padding: .5rem .6rem; font-size: .9375rem; font-weight: 800; text-align: start; border-bottom: var(--rule) solid var(--ink); white-space: nowrap; }
+.list td { padding: .55rem .6rem; border-bottom: 1px solid var(--ink); vertical-align: middle; white-space: nowrap; }
+.list tbody tr:hover, .list tbody tr:target { background: var(--field); }
+.list .right { text-align: end; }
+.list td.main { white-space: normal; }
+.list .title { display: block; margin: 0; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+@container page (max-width: 46rem) {
+  .list, .list tbody { display: block; }
+  .list thead { display: none; }
+  .list tbody tr { display: grid; grid-template-columns: 3.4rem auto auto 1fr; align-items: baseline; padding: .6rem .5rem .75rem 0; border-bottom: 1px solid var(--ink); }
+  .list td, .list td.right { padding: 0 1rem 0 0; border: 0; text-align: start; font-size: .9375rem; white-space: normal; min-width: 0; overflow-wrap: anywhere; }
+  .list td:first-child { grid-area: 1 / 1; font-size: 1rem; }
+  .list td.main { grid-area: 1 / 2 / 2 / -1; padding-block: 0 .35rem; }
+  .list .main + td { grid-area: 2 / 2; } .list .main + td + td { grid-area: 2 / 3; } .list .main + td + td + td { grid-area: 2 / 4; }
+  .list td[data-l]::before { content: attr(data-l) " "; }
+}

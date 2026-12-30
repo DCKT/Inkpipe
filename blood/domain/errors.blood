@@ -13,4 +13,6 @@ pub enum ApiError {
     InternalServerError { message: str },
     ProwlarrNotConfigured { message: str },
     ProwlarrHttpError { message: str },
+    KomgaNotConfigured { message: str },
+    KomgaHttpError { message: str },
 }
