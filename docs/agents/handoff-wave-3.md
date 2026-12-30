@@ -26,13 +26,45 @@ files and the docs tables. `assets_data.blood` is generated: rerun `blood run in
   points built, both SQLite CI probes and the native server smoke step passed,
   and `bun run test` and `bun run typecheck` exited successfully. This is
   baseline evidence.
+- D3 Sol completed the seven follow-ups at
+  `433ac186ed141906158a7cff505adc3704d018da`. Its focused run passed 53/53
+  after eight expected failures on the old code. Five uncached runs passed
+  213/213. Frozen check, lint, test-child, server, watcher, HTTP proof, Wasm,
+  SQLite probes, CI smoke, Bun tests (1,132) and typecheck passed. Automatic
+  approval rejected the separate `blood pkg fetch` in D3 pending owner
+  authorization for pinned dependencies. Frozen checks used the installed
+  cache. The owner has since approved fetching dependencies pinned in
+  `blood/package.lock` in migration worktrees.
+- `gpt-6.3-astra` at medium effort reviewed
+  `433ac186ed141906158a7cff505adc3704d018da` and requested changes. Invalid
+  UTF-8 could turn into the name of an ordinary file and cause a delete request, and
+  duplicate `href` keys could make verification claim absence. Sol corrected
+  both at `d73424dc261db691375fefc890396d17ef01902f`. The two regression
+  probes failed on the old code and the 29 affected delivery tests passed
+  after the fixes. Authorized package fetch verified five dependencies with
+  no lockfile change. Complete checks and a fresh review remain.
+- D4 Sol completed the requested browser matrix. All 54 healthy covers
+  appeared on each run with a single stuck cover. The fourth suite showed a
+  flaky provider hit-count assertion. Sol synchronized the test with the
+  fixture, retained the exact hit-count assertion, and completed five
+  consecutive 225/225 runs at `b56b597b4de9566d78ceb714496181c0b93706e3`.
+  Frozen check, lint, builds, smoke, and the Bun gates also passed at that
+  head.
+- `gpt-6.3-astra` at medium effort reviewed
+  `b56b597b4de9566d78ceb714496181c0b93706e3`. Astra reproduced missing
+  truncation on repeated final pages and on a listing beyond the aggregate
+  byte bound. The browser replay also produced a fourth timeout in a silent
+  burst. Sol is following up.
+- The owner approved restoring the per-result Save to AllDebrid action in
+  Search and Latest for D5, using the approved button style.
 
 ## D3, what is left
 
 Reviews: Opus approved the seam `7e3eadaf49`, `12e459cd7d` and `e43fea033c`, and approved
 `98c86642b8` with minor findings. Those were fixed in `d70e444882` and `d997fd77b9`. GPT-6.2 Sol
-then read `d997fd77b9` without being able to run it, and asked for changes. Items 1 to 7
-are assigned to Sol. Paths are in `blood/features/delivery/`.
+then read `d997fd77b9` without being able to run it, and asked for changes. Sol
+implemented items 1 to 7 in the candidate listed above. Paths are in
+`blood/features/delivery/`.
 
 At `d997fd77b9`: frozen check, lint and all builds pass, and two uncached suites gave 212/212; a third
 was stopped, not failed. The Bun checks and the smoke steps last passed at `8948f04862`. Run the
@@ -107,6 +139,10 @@ covers, the key is in no page or log.
   call yet. D5 and D6 run as jobs, not as long requests: 47 of 48 handlers and all 14 lane places
   are spoken for. Never retry a `MayBeStored` upload by itself. The picker gets no list when
   `Listing.readable` is false. Producers must be joined before `close_lock`.
+- Preserve the source of picker names when its listing is unavailable. A typed
+  literal such as `%2F` must stay typed even when the picker cannot determine
+  whether it is new. Passing that value as a listed name would target the upload
+  root.
 - Ask the owner about: anything visible that the prototype does not show, browser push (E3 is
   blocked), and every Wave 5 row. Linux and hosted CI have never run, because nothing is pushed.
 
