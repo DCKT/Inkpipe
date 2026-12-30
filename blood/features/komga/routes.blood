@@ -214,13 +214,28 @@ priv fn cover(limits: ProviderLimits, health: CoverHealth, req: http.Request) ->
     let config = try { inkpipe.settings.Settings.load()?.komga.clone() } catch {
         error => return refused(inkpipe.settings.storage_status(error), "Could not load settings"),
     }
-    if health.refuses(id, std.sys.Clock.now()) {
-        return refused(503, "Komga is not answering thumbnails").with_header("Retry-After", "5")
+    let wait_started = std.sys.Clock.now()
+    loop {
+        if std.tasks.scope_cancelled() { return refused(503, "The cover request was cancelled") }
+        let now = std.sys.Clock.now()
+        match health.admit(id, now) {
+            .Begin => break,
+            .Wait => {
+                if (now - wait_started) / 1_000_000 >= limits.cover_timeout_ms {
+                    return refused(503, BUSY.clone()).with_header("Retry-After", "5")
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+            },
+            .Refuse => return refused(503, "Komga is not answering thumbnails").with_header("Retry-After", "5"),
+        }
     }
-    let started = std.sys.Clock.now()
+    let outcome = ProbeOutcome.Aborted
+    defer {
+        if std.tasks.scope_cancelled() && outcome is .TimedOut { outcome = .Aborted }
+        health.finish(id, std.sys.Clock.now(), limits, outcome)
+    }
     try {
-        let answer = fetch_cover(config, id, limits)?
-        health.answered(id)
+        let answer = read_cover(config, id, limits, mut outcome)?
         let .Some(found) = move answer else { return refused(404, "No cover") }
         let Cover { content_type, bytes } = move found
         http.Response.bytes(200, std.bytes.Bytes.into_vec(move bytes))
@@ -232,12 +247,7 @@ priv fn cover(limits: ProviderLimits, health: CoverHealth, req: http.Request) ->
     } catch {
         error => match error {
             .NotConfigured => refused(503, NOT_CONFIGURED),
-            .Failed { message } => {
-                // Only a wait that ran its whole course counts, not one a leaving client cut short.
-                let now = std.sys.Clock.now()
-                if (now - started) / 1_000_000 >= limits.cover_timeout_ms { health.timed_out(id, now, limits) }
-                refused(502, message)
-            },
+            .Failed { message } => refused(502, message),
         },
     }
 }

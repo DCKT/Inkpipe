@@ -65,15 +65,14 @@ priv fn transport_text(error: inkpipe.fetch.HttpError, timeout_ms: u64) -> str {
 }
 
 /// One exchange. The reply can have any status.
-priv fn exchange(
+priv fn send(
     config: inkpipe.domain.KomgaConfig,
-    what: str,
     path: str,
     body: Option<str>,
     timeout_ms: u64,
     max_body: u64,
-) -> inkpipe.fetch.HttpReply needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
-    let base = base_address(config.url) ?? fail failed(what, "check the Komga address in Settings")
+) -> inkpipe.fetch.HttpReply needs { std.sys.Process, std.sys.Clock } fails { inkpipe.fetch.HttpError } {
+    let base = base_address(config.url) ?? fail inkpipe.fetch.HttpError.InvalidRequest
     let headers = Vec<inkpipe.fetch.HttpHeader>.new()
     headers.push(inkpipe.fetch.HttpHeader { name: "X-API-Key", value: config.api_key.trim() })
     let method = inkpipe.fetch.HttpMethod.Get
@@ -82,12 +81,23 @@ priv fn exchange(
         method = .Post
         payload = .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
     }
-    try {
-        inkpipe.fetch.http_send(
-            inkpipe.fetch.HttpRequest { method, url: "${base}${path}", headers: move headers, body: move payload },
-            inkpipe.fetch.HttpOptions { timeout_ms, max_body },
-        )?
-    } catch { error => fail failed(what, transport_text(error, timeout_ms)) }
+    inkpipe.fetch.http_send(
+        inkpipe.fetch.HttpRequest { method, url: "${base}${path}", headers: move headers, body: move payload },
+        inkpipe.fetch.HttpOptions { timeout_ms, max_body },
+    )?
+}
+
+priv fn exchange(
+    config: inkpipe.domain.KomgaConfig,
+    what: str,
+    path: str,
+    body: Option<str>,
+    timeout_ms: u64,
+    max_body: u64,
+) -> inkpipe.fetch.HttpReply needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    try { send(config, path, body, timeout_ms, max_body)? } catch {
+        error => fail failed(what, transport_text(error, timeout_ms)),
+    }
 }
 
 priv fn success(what: str, reply: inkpipe.fetch.HttpReply) fails { KomgaError } {
@@ -116,41 +126,43 @@ priv fn remaining_ms(started: u64, limits: ProviderLimits) -> u64 needs { std.sy
     std.num.min<u64>(limits.timeout_ms, limits.deadline_ms - spent)
 }
 
-/// One page of a listing, measured before it is parsed.
-priv fn listing_page_body(
-    config: inkpipe.domain.KomgaConfig,
-    what: str,
-    path: str,
-    query: str,
-    timeout_ms: u64,
-    limits: ProviderLimits,
-) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
-    let reply = exchange(config, what, path, .Some(query.clone()), timeout_ms, limits.max_body)?
-    success(what, reply)?
-    if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
-    let inkpipe.fetch.HttpReply { body, .. } = move reply
-    move body
-}
-
-/// The next page of a listing. `None` when the listing's time ran out after some pages.
-priv fn page_within_deadline(
+/// The next page, measured before parsing. `None` if a listing bound cuts
+/// off the rest after at least one usable page.
+priv fn next_page_body(
     config: inkpipe.domain.KomgaConfig,
     what: str,
     path: str,
     query: str,
     started: u64,
-    pages_read: u64,
+    paging: Paging,
     limits: ProviderLimits,
 ) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
     let timeout = remaining_ms(started, limits)
-    if timeout > 0 {
-        try { return .Some(listing_page_body(config, what, path, query, timeout, limits)?) } catch {
-            // Only a failure that used up the listing's last time is the listing's.
-            error => if timeout >= limits.timeout_ms || remaining_ms(started, limits) >= 100 { fail error },
-        }
+    let remaining_bytes = paging.remaining_bytes(limits)
+    let first = paging.next_page() == 0
+    if timeout == 0 {
+        if first { fail failed(what, "it took too long") }
+        return .None
     }
-    if pages_read == 0 { fail failed(what, "it took too long") }
-    .None
+    if remaining_bytes == 0 {
+        if first { fail failed(what, "the reply was too large") }
+        return .None
+    }
+    let body_limit = std.num.min<u64>(limits.max_body, remaining_bytes)
+    let reply = try { send(config, path, .Some(query.clone()), timeout, body_limit)? } catch {
+        error => {
+            if error is .BodyTooLarge && !first && remaining_bytes <= limits.max_body { return .None }
+            if timeout < limits.timeout_ms && remaining_ms(started, limits) < 100 {
+                if first { fail failed(what, "it took too long") }
+                return .None
+            }
+            fail failed(what, transport_text(error, timeout))
+        },
+    }
+    success(what, reply)?
+    if excess(reply.body.view_of(), limits.max_values) is .Some(why) { fail failed(what, why) }
+    let inkpipe.fetch.HttpReply { body, .. } = move reply
+    .Some(move body)
 }
 
 @derive(std.Json)
@@ -189,7 +201,7 @@ pub fn list_series(
     let out = Vec<inkpipe.domain.KomgaSeries>.new()
     loop {
         let path = "/api/v1/series/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.titleSort%2Casc"
-        let .Some(body) = page_within_deadline(config, what, path, query, started, paging.next_page(), limits)? else {
+        let .Some(body) = next_page_body(config, what, path, query, started, paging, limits)? else {
             paging.cut = .Some(.Bound)
             break
         }
@@ -221,7 +233,7 @@ pub fn list_books(
     let out = Vec<inkpipe.domain.KomgaBook>.new()
     loop {
         let path = "/api/v1/books/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.numberSort%2Cdesc"
-        let .Some(body) = page_within_deadline(config, what, path, query, started, paging.next_page(), limits)? else {
+        let .Some(body) = next_page_body(config, what, path, query, started, paging, limits)? else {
             paging.cut = .Some(.Bound)
             break
         }
@@ -257,10 +269,24 @@ pub fn find_series(config: inkpipe.domain.KomgaConfig, id: str, limits: Provider
 /// A series' thumbnail, only if it is a JPEG, PNG or WebP. `None` when Komga has none.
 pub fn fetch_cover(config: inkpipe.domain.KomgaConfig, id: str, limits: ProviderLimits = ProviderLimits {})
     -> Option<Cover> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    let outcome = ProbeOutcome.Aborted
+    read_cover(config, id, limits, mut outcome)?
+}
+
+/// Record whether the provider answered even if its status or image is unusable.
+pub fn read_cover(config: inkpipe.domain.KomgaConfig, id: str, limits: ProviderLimits, mut outcome: ProbeOutcome)
+    -> Option<Cover> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
     ensure_configured(config)?
     let what = "thumbnail"
     let segment = path_segment(id) ?? return .None
-    let reply = exchange(config, what, "/api/v1/series/${segment}/thumbnail", .None, limits.cover_timeout_ms, limits.max_cover)?
+    let reply = try { send(config, "/api/v1/series/${segment}/thumbnail", .None, limits.cover_timeout_ms, limits.max_cover)? } catch {
+        error => {
+            if error is .Timeout { outcome = .TimedOut }
+            if error is .BodyTooLarge { outcome = .Answered }
+            fail failed(what, transport_text(error, limits.cover_timeout_ms))
+        },
+    }
+    outcome = .Answered
     if reply.status == 404 { return .None }
     success(what, reply)?
     let content_type = image_type(reply.body.view_of()) ?? fail failed(what, "the reply was not an image")

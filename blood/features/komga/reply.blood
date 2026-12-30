@@ -243,6 +243,11 @@ pub fn Paging.start() -> Paging { Paging { seen: Set<str>.new() } }
 /// The index of the page to ask for next.
 pub fn Paging.next_page(paging: Paging) -> u64 { paging.pages }
 
+/// The bytes left for all later replies.
+pub fn Paging.remaining_bytes(paging: Paging, limits: ProviderLimits) -> u64 {
+    limits.max_total_body - paging.bytes
+}
+
 /// Take one page's ids and report which of them are new. `true` asks for another page.
 pub fn Paging.accept(
     mut paging: Paging,
@@ -253,6 +258,11 @@ pub fn Paging.accept(
     limits: ProviderLimits,
     mut fresh: Vec<bool>,
 ) -> bool {
+    if body_len > paging.remaining_bytes(limits) {
+        paging.cut = .Some(.Bound)
+        for _ in 0..ids.len { fresh.push(false) }
+        return false
+    }
     if paging.pages == 0 {
         paging.declared = total_pages
         paging.total_items = total_items
@@ -284,11 +294,11 @@ pub fn Paging.accept(
         paging.declared = std.num.max<i64>(paging.declared, total_pages)
         paging.total_items = std.num.max<i64>(paging.total_items, total_items)
     }
+    if added == 0 && (paging.pages > 1 || paging.declared > 1) {
+        paging.cut = .Some(.Inconsistent)
+        return false
+    }
     if paging.pages.to_i64() < paging.declared {
-        if added == 0 {
-            paging.cut = .Some(.Inconsistent)
-            return false
-        }
         if paging.pages >= limits.max_pages || paging.seen.len() >= limits.max_items
             || paging.bytes >= limits.max_total_body {
             paging.cut = .Some(.Bound)

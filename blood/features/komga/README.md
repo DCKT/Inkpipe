@@ -51,17 +51,27 @@ below. Books seen twice are kept once.
 | Covers and thumbnails at once  | 3 running, 3 waiting up to 10 s      |
 
 A listing is marked partial when Komga's page count grows (it is then read on to
-the new end), a page brings nothing new, fewer items arrive than announced, a
-count is not a whole number that fits the listing, or the 60 s run out after the
-first page. The API then sends `X-Inkpipe-Truncated: true` and the page says so.
+the new end), a page brings nothing new, fewer items arrive than announced, or a
+count is not a whole number that fits the listing. An empty first page that
+describes an empty listing is complete.
+
+Each page can use only the bytes left in the listing budget. A first page over
+the byte limit returns an error. If a later page exceeds the remaining budget,
+or the listing runs out of time after its first page, Inkpipe keeps the pages it
+already read. Partial API responses send `X-Inkpipe-Truncated: true`, and the
+browser page explains the limit.
 
 A thumbnail that runs its whole 8 s is not asked for again for 5 minutes (256
 such covers are remembered). Three different ones in a row, with no answer in
-between, refuse all covers for 10 s without asking; any answer ends that. So one
-bad cover costs one cover and a silent Komga does not hold the lane for one
-timeout after another. A browser shares its connections between tabs, so while
-covers wait, another tab of the same browser can be delayed by up to one cover
-timeout.
+between, refuse all covers for 10 s without asking. Once a cover times out, new
+probes wait if the pending ones could reach that threshold. A provider response
+reopens admission, and a waiting client can leave without starting a provider
+request. The wait is bounded by the cover timeout.
+
+One bad cover costs one cover. In a silent burst, the refusal follows the last
+of the initial probes to time out. Each probe has its own start time and 8 s
+provider timeout. Browsers share connections between tabs, so a tab can also wait for
+another tab's cover requests to finish.
 
 Komga's lanes hold eight of the fourteen unlocked handlers. Waiting requests are
 not served in order. A second browser's covers, or a third page asked for at

@@ -3,20 +3,28 @@ namespace inkpipe.komga
 // Which thumbnails Komga does not answer. One silent cover must cost one cover, and a
 // silent Komga must not hold the cover lane for one timeout after another.
 //
-// Plain atomics: handlers that race can only miss one silent cover, never wait for
-// each other.
+// Admission and timeout state share one atomic word so a freed probe
+// cannot race ahead of the timeout that freed it.
 
 /// Silent covers remembered at once. The oldest makes room.
 priv const STALLS_KEPT: u64 = 256
 /// Different covers timing out, with no answer between them, that stop all asking.
 priv const STALLS_TO_QUIET: u64 = 3
+/// Two bits each for pending probes and the streak, then the quiet deadline
+/// in monotonic milliseconds. An outcome is published before its probe is freed.
+priv const PROBE_RADIX: u64 = 4
+priv const QUIET_RADIX: u64 = 16
+
+@derive(Copy)
+pub enum ProbeAdmission { Begin, Wait, Refuse }
+@derive(Copy)
+pub enum ProbeOutcome { Answered, TimedOut, Aborted }
 
 pub struct CoverHealth {
+    probes: std.sync.Atomic<u64>,
     ids: Vec<std.sync.Atomic<u64>>,
     until_ns: Vec<std.sync.Atomic<u64>>,
     next: std.sync.Atomic<u64>,
-    in_a_row: std.sync.Atomic<u64>,
-    quiet_until_ns: std.sync.Atomic<u64>,
 }
 
 pub fn CoverHealth.new() -> CoverHealth {
@@ -27,11 +35,10 @@ pub fn CoverHealth.new() -> CoverHealth {
         until_ns.push(std.sync.Atomic.new(0u64))
     }
     CoverHealth {
+        probes: std.sync.Atomic.new(0u64),
         ids: move ids,
         until_ns: move until_ns,
         next: std.sync.Atomic.new(0u64),
-        in_a_row: std.sync.Atomic.new(0u64),
-        quiet_until_ns: std.sync.Atomic.new(0u64),
     }
 }
 
@@ -51,7 +58,32 @@ priv fn stalled(health: CoverHealth, id: u64, now_ns: u64) -> bool {
 
 /// Whether to refuse this cover without asking Komga.
 pub fn CoverHealth.refuses(health: CoverHealth, id: str, now_ns: u64) -> bool {
-    now_ns < health.quiet_until_ns.load(.SeqCst) || stalled(health, fingerprint(id), now_ns)
+    now_ns / 1_000_000 < health.probes.load(.SeqCst) / QUIET_RADIX || stalled(health, fingerprint(id), now_ns)
+}
+
+/// Once the possible third consecutive timeout is in flight, wait for an
+/// outcome before starting another probe. An answer makes room immediately.
+pub fn CoverHealth.admit(health: CoverHealth, id: str, now_ns: u64) -> ProbeAdmission {
+    loop {
+        let probes = health.probes.load(.SeqCst)
+        if health.refuses(id, now_ns) { return .Refuse }
+        let pending = probes % PROBE_RADIX
+        let streak = probes % QUIET_RADIX / PROBE_RADIX
+        if pending == STALLS_TO_QUIET || (pending > 0 && streak > 0 && streak + pending >= STALLS_TO_QUIET) {
+            return .Wait
+        }
+        let (_, accepted) = health.probes.compare_exchange(probes, probes + 1, .SeqCst, .SeqCst)
+        if accepted { return .Begin }
+    }
+}
+
+pub fn CoverHealth.finish(health: CoverHealth, id: str, now_ns: u64, limits: ProviderLimits, outcome: ProbeOutcome) {
+    match outcome {
+        .Answered => health.answered(id),
+        .TimedOut => health.timed_out(id, now_ns, limits),
+        .Aborted => (),
+    }
+    let _ = health.probes.fetch_sub(1, .SeqCst)
 }
 
 /// Komga let the whole timeout pass for this cover.
@@ -61,8 +93,14 @@ pub fn CoverHealth.timed_out(health: CoverHealth, id: str, now_ns: u64, limits: 
     let at = health.next.fetch_add(1, .SeqCst) % STALLS_KEPT
     health.ids[at].store(found, .SeqCst)
     health.until_ns[at].store(now_ns + limits.cover_stall_ms * 1_000_000, .SeqCst)
-    if health.in_a_row.fetch_add(1, .SeqCst) + 1 >= STALLS_TO_QUIET {
-        health.quiet_until_ns.store(now_ns + limits.cover_quiet_ms * 1_000_000, .SeqCst)
+    loop {
+        let probes = health.probes.load(.SeqCst)
+        let streak = probes % QUIET_RADIX / PROBE_RADIX
+        let next_streak = std.num.min<u64>(streak + 1, STALLS_TO_QUIET)
+        let quiet_until = if next_streak == STALLS_TO_QUIET { now_ns / 1_000_000 + limits.cover_quiet_ms } else { 0 }
+        let next = quiet_until * QUIET_RADIX + next_streak * PROBE_RADIX + probes % PROBE_RADIX
+        let (_, counted) = health.probes.compare_exchange(probes, next, .SeqCst, .SeqCst)
+        if counted { break }
     }
 }
 
@@ -72,8 +110,7 @@ pub fn CoverHealth.answered(health: CoverHealth, id: str) {
     for i in 0..health.ids.len() {
         if health.ids[i].load(.SeqCst) == found { health.until_ns[i].store(0, .SeqCst) }
     }
-    health.in_a_row.store(0, .SeqCst)
-    health.quiet_until_ns.store(0, .SeqCst)
+    let _ = health.probes.fetch_and(PROBE_RADIX - 1, .SeqCst)
 }
 
 /// How many silent covers are remembered.

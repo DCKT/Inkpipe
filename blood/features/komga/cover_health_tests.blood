@@ -43,3 +43,14 @@ test "the memory of silent covers is bounded" {
     health.answered("s599")
     assert health.remembered() == 255
 }
+
+test "a pending cover answer lets a waiting probe start" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for id in ["a", "b", "c"] { assert health.admit(id, SECOND) is .Begin }
+    health.finish("a", 9 * SECOND, limits, .TimedOut)
+    assert health.admit("d", 9 * SECOND) is .Wait
+    health.finish("b", 9 * SECOND, limits, .Answered)
+    assert health.admit("d", 9 * SECOND) is .Begin
+    assert health.admit("a", 9 * SECOND) is .Refuse
+}
