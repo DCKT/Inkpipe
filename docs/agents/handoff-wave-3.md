@@ -202,7 +202,8 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   credential retention in alert GUIDs and download links following
   Prowlarr settings rotation, as well as a malformed magnet taking
   precedence over a valid torrent link. Sol is following up. The owner
-  decision on private provenance storage is pending.
+  chose to keep the existing schema and omit protected torrent fallbacks
+  from stored alerts. Preserve legacy deduplication identities in storage.
 
 ## D3 resolution
 
