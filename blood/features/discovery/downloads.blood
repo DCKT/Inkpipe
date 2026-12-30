@@ -51,19 +51,60 @@ priv const MAX_METADATA: u64 = 512
 
 priv fn short_text(value: str) -> str { value[0..value.floor_char_boundary(std.num.min<u64>(value.len(), MAX_METADATA))].clone() }
 
+priv fn web_target(link: str) -> Option<std.url.Url> {
+    let strict = try { std.url.parse_view(link)? } catch { std.Malformed { .. } => return .None }
+    if strict.host == "" || strict.userinfo != "" || strict.fragment.is_some() { return .None }
+    let parsed = try { std.url.parse(link)? } catch { std.Malformed { .. } => return .None }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return .None }
+    .Some(parsed)
+}
+
+priv fn credential_spellings(key: str) -> Vec<str> {
+    if key == "" { return [] }
+    let bytes = std.bytes.of_str(key)
+    [std.text.ascii_lower_str(key), std.enc.hex_str(bytes.view_of()),
+        std.text.ascii_lower_str(std.enc.base64_str(bytes.view_of(), .StandardNoPad)),
+        std.text.ascii_lower_str(std.enc.base64_str(bytes.view_of(), .UrlNoPad))]
+}
+
+priv fn has_provider_credential(link: str, keys: [str]) -> bool {
+    let text = link.clone()
+    for _ in 0..8 {
+        let lower = std.text.ascii_lower_str(text)
+        for key in keys { if lower.contains(key) { return true } }
+        if lower.contains("apikey=") || lower.contains("api_key=") || lower.contains("x-api-key=") { return true }
+        if !text.contains("%") && !text.contains("+") { return false }
+        let decoded = ""
+        try { std.url.decode_component(text, mut decoded)? } catch { std.Malformed { .. } => return true }
+        if decoded == text { return false }
+        text = move decoded
+    }
+    true
+}
+
+priv fn browser_link(release: inkpipe.domain.ProwlarrResult, origin: Option<std.url.Url>, keys: [str]) -> str {
+    let magnet = release.magnet_url ?? ""
+    if magnet.len() <= MAX_LINK && magnet.starts_with("magnet:") && !has_provider_credential(magnet, keys) { return magnet.clone() }
+    let torrent = release.download_url ?? ""
+    if torrent.len() > MAX_LINK { return "" }
+    let .Some(target) = web_target(torrent) else { return "" }
+    if origin is .Some(base) && target.scheme == base.scheme && target.host == base.host && target.port == base.port { return target.text.clone() }
+    if has_provider_credential(torrent, keys) || has_provider_credential(target.text, keys) { return "" }
+    target.text.clone()
+}
+
 priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing, text: str,
     items: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.AppConfig) -> http.Response
     needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
     let seen = Set<str>.new()
     let shown = Vec<inkpipe.domain.ProwlarrResult>.new()
     let links = Vec<str>.new()
+    let origin = web_target(config.prowlarr.url.trim())
+    let keys = credential_spellings(config.prowlarr.api_key.trim())
     for release in items {
         if shown.len() == RETAINED_ROWS { break }
         if !seen.insert(release.guid.clone()) { continue }
-        let magnet = release.magnet_url ?? ""
-        let torrent = release.download_url ?? ""
-        let link = if magnet.starts_with("magnet:") { magnet } else { torrent }
-        links.push(if link.len() <= MAX_LINK { link.clone() } else { "" })
+        links.push(browser_link(release, origin, keys.view_of()))
         let row = redacted(release, config.prowlarr.api_key.trim())
         row.guid = ""
         row.title = short_text(row.title)

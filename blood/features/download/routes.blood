@@ -6,6 +6,7 @@ priv const PAGE_SAVE: u32 = 602
 priv const PAGE_DOWNLOAD: u32 = 603
 priv const MAX_REQUEST: u64 = 64 * 1024
 priv const BUSY: str = "Too many downloads are waiting. Try again shortly."
+priv const STORAGE: str = "Job storage is unavailable or owned by another server"
 
 @derive(std.Json)
 @std.Json(tag: "_tag")
@@ -60,18 +61,18 @@ priv fn close_routes(move routes: Routes) {
     inkpipe.discovery.Snapshots.close(move snapshots)
 }
 
-/// Save shares the discovery lane. Batch intake does no network I/O.
+/// Share the discovery lane so saves and SQLite registration leave other pages running.
 pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
     fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
-        if method is .Post && (path == "/api/alldebrid/save-magnet" || path == "/download/save") {
+        if method is .Post && (path == "/api/alldebrid/save-magnet" || path == "/download/save" || path == "/api/download" || path == "/download") {
             return .Some(inkpipe.convert.Lane { name: "discovery", running: 4 })
         }
         inkpipe.convert.Unlocked.lane(method, path)
     }
 
     fn busy(req: http.Request) -> http.Response {
-        if req.path() == b"/api/alldebrid/save-magnet" { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
-        if req.path() == b"/download/save" { return inkpipe.discovery.busy_results() }
+        if req.path() == b"/api/alldebrid/save-magnet" || req.path() == b"/api/download" { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
+        if req.path() == b"/download/save" || req.path() == b"/download" { return inkpipe.discovery.busy_results() }
         inkpipe.convert.Unlocked.busy(req)
     }
 }
@@ -125,7 +126,7 @@ priv fn api_save(provider: Provider, body: str) -> http.Response
     let link = source(submitted.magnet_url, submitted.download_url)
     if link == "" { return answer(422, RouteError.NoMagnetUrl { message: message(.NoLink) }) }
     let config = try { inkpipe.settings.Settings.load()? } catch { error => return config_fault(error) }
-    try { answer(200, save(provider, config.alldebrid.api_key, link)?) } catch {
+    try { answer(200, save(provider, config.alldebrid.api_key, link, { _ => () })?) } catch {
         Failure.NotConfigured => answer(503, RouteError.AllDebridNotConfigured { message: message(.NotConfigured) }),
         error => answer(502, RouteError.MagnetUploadError { message: message(error) }),
     }
@@ -136,11 +137,22 @@ priv fn secret_values(config: inkpipe.domain.AppConfig) -> Vec<str> {
         config.komga.api_key.trim().clone(), config.annas_archive.api_key.trim().clone(), config.telegram.bot_token.trim().clone()]
 }
 
-priv fn queue(intake: Intake, config: inkpipe.domain.AppConfig, destination: inkpipe.delivery.Destination, move items: Vec<Item>) -> bool {
-    if items.len() == 0 { return true }
-    intake.submit(Batch { items: move items, key: config.alldebrid.api_key.clone(), copyparty: config.copyparty.clone(),
+priv fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: inkpipe.delivery.Destination, items: [Item])
+    -> bool needs { inkpipe.jobs.Jobs } {
+    let titles = Vec<str>.new()
+    for item in items { titles.push(item.title.clone()) }
+    let ids = try { inkpipe.jobs.Jobs.create_many(titles.view_of())? } catch {
+        inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => {
+            intake.release_place()
+            return false
+        },
+    }
+    let registered = Vec<(inkpipe.domain.JobId, str)>.new()
+    for i in 0..items.len { registered.push((ids[i], items[i].link.clone())) }
+    intake.commit(Batch { items: move registered, key: config.alldebrid.api_key.clone(), copyparty: config.copyparty.clone(),
         destination: destination.clone(), converter: inkpipe.settings.converter_options(config.kcc), secrets: secret_values(config),
     })
+    true
 }
 
 priv fn title(raw: str, secrets: [str]) -> str {
@@ -166,10 +178,12 @@ priv fn api_download(intake: Intake, body: str) -> http.Response needs { inkpipe
         items.push(Item { title: title(row.title, secrets.view_of()), link })
     }
     let count = items.len()
-    if count > 0 && !(inkpipe.jobs.Jobs.claim() is .Owned) {
-        return answer(503, RouteError.JobStorageUnavailable { message: "Job storage is unavailable or owned by another server" })
+    if count != 0 {
+        if !intake.reserve() { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
+        if !register(intake, config, destination, items.view_of()) {
+            return answer(503, RouteError.JobStorageUnavailable { message: STORAGE })
+        }
     }
-    if !queue(intake, config, destination, move items) { return answer(503, RouteError.DownloadBusy { message: BUSY }) }
     answer(200, Started { started: count })
 }
 
@@ -212,7 +226,7 @@ priv fn browser_submit(routes: Routes, provider: Provider, body: str, save_only:
             return shown_error(list, submitted, 409, "This save was already submitted. Check AllDebrid before trying again.", true)
         }
         return try {
-            let _ = save(provider, config.alldebrid.api_key, list.links[row])?
+            let _ = save(provider, config.alldebrid.api_key, list.links[row], { _ => () })?
             sent(list, submitted.token, "saved")
         } catch { error => shown_error(list, submitted, 502, message(error), true) }
     }
@@ -236,12 +250,12 @@ priv fn browser_submit(routes: Routes, provider: Provider, body: str, save_only:
     let destination = try { inkpipe.delivery.Destination.chosen(chosen)? } catch {
         error => return shown_error(list, submitted, 400, inkpipe.delivery.delivery_message(error), false),
     }
-    if !(inkpipe.jobs.Jobs.claim() is .Owned) {
-        return shown_error(list, submitted, 503, "Job storage is unavailable or owned by another server", false)
-    }
-    match inkpipe.discovery.Snapshots.admit(routes.snapshots, submitted.token,
-        { => queue(routes.intake, config, destination, items.clone()) }, .Some(0)) {
-        .Some(true) => sent(list, submitted.token, "jobs"),
+    match inkpipe.discovery.Snapshots.admit(routes.snapshots, submitted.token, { => routes.intake.reserve() }, .Some(0)) {
+        .Some(true) => {
+            if register(routes.intake, config, destination, items.view_of()) { return sent(list, submitted.token, "jobs") }
+            inkpipe.discovery.Snapshots.release_action(routes.snapshots, submitted.token, 0)
+            shown_error(list, submitted, 503, STORAGE, false)
+        },
         .Some(false) => shown_error(list, submitted, 503, BUSY, false),
         .None => shown_error(list, submitted, 409, "This download was already submitted. Check Jobs for its progress.", false),
     }

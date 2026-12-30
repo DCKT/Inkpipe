@@ -49,7 +49,7 @@ test "a download accepts a batch then delivers an existing EPUB and deletes the 
         let routes = inkpipe.download.open_routes(intake.share(), inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>())
         let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}" }
         provide { inkpipe.download.App(debrid, move routes), FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
-            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            inkpipe.settings.Api, inkpipe.jobs.Routes, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.download.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
                 let holder = std.sync.Shared.new_mutex(intake.share())
@@ -97,7 +97,42 @@ test "a download accepts a batch then delivers an existing EPUB and deletes the 
                 assert skipped[3] == "GET /book HTTP/1.1" && skipped[4].starts_with("GET /v4/magnet/delete?")
                 let _ = wait_job_reply(port, "\"title\":\"No delivery\",\"stage\":\"DONE\"")?
                 assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0
+
+                let malformed = upstream_reply("{\"status\":\"success\",\"data\":{\"magnets\":[{\"id\":44,\"ready\":\"invalid\"}]}}")
+                let cleanup = fork {
+                    let seen = copyparty(provider, [malformed.clone()])
+                    if provider_ready(provider, 2_000_000_000) {
+                        let lines = copyparty(provider, [upstream_reply("{\"status\":\"success\",\"data\":{}}")])
+                        seen.push(lines[0].clone())
+                    }
+                    seen
+                }
+                let submitted = b"{\"items\":[{\"title\":\"Malformed readiness\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]}"
+                assert posted(port, "/api/download", "application/json", submitted).ends_with("{\"started\":1}")
+                let seen = std.tasks.Task.join_ok(move cleanup)
+                assert seen.len() == 2 && seen[1].starts_with("GET /v4/magnet/delete?") && seen[1].contains("&id=44")
+                let failed = wait_job_reply(port, "\"title\":\"Malformed readiness\",\"stage\":\"FAILED\"")?
+                assert failed.contains("AllDebrid did not report upload readiness")
+
+                let explicit = fork { copyparty(provider, [malformed.clone()]) }
+                let save = posted(port, "/api/alldebrid/save-magnet", "application/json",
+                    b"{\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}")
+                assert save.starts_with("HTTP/1.1 502 ")
+                let requests = std.tasks.Task.join_ok(move explicit)
+                assert requests.len() == 1 && requests[0].starts_with("GET /v4/magnet/upload?")
+                assert !provider_ready(provider, 0)
+
+                let shutdown = b"{\"items\":[{\"title\":\"Shutdown one\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"},{\"title\":\"Shutdown two\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]}"
+                assert posted(port, "/api/download", "application/json", shutdown).ends_with("{\"started\":2}")
             }
+            let jobs = inkpipe.jobs.Jobs.list()?
+            let cancelled = 0u64
+            for job in jobs.view_of() {
+                if !job.title.starts_with("Shutdown ") { continue }
+                assert job.stage == .Failed && (job.error ?? "").contains("server shutdown")
+                cancelled += 1
+            }
+            assert cancelled == 2
         }
     }
 }
@@ -111,6 +146,9 @@ test "download forms keep torrent credentials server-side and saving queues no j
         let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move provider)
         let provider_port = std.sys.Net.local_port(provider)?
+        let other = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move other)
+        let other_port = std.sys.Net.local_port(other)?
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -122,7 +160,7 @@ test "download forms keep torrent credentials server-side and saving queues no j
         defer inkpipe.discovery.Snapshots.close(move snapshots)
         let routes = inkpipe.download.open_routes(intake.share(), snapshots.share())
         let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
-        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}" }
+        let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}", timeout_ms: 800 }
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
             inkpipe.download.App(debrid, move routes), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked,
@@ -138,7 +176,15 @@ test "download forms keep torrent credentials server-side and saving queues no j
                     "{\"alldebrid\":{\"apiKey\":\"secret-debrid\"},\"prowlarr\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"apiKey\":\"secret-indexer\"}}"
                 ).view_of())?
                 assert imported.starts_with("HTTP/1.1 200 ")
-                let releases = "[{\"title\":\"Fixture secret-indexer\",\"guid\":\"private-guid\",\"downloadUrl\":\"http://127.0.0.1:${provider_port}/fixture?apikey=secret-indexer\"}]"
+                let releases = """
+                [{"title":"Fixture secret-indexer","guid":"private-guid","downloadUrl":"http://127.0.0.1:${provider_port}/fixture?apikey=secret-indexer"},
+                 {"title":"Foreign raw key","guid":"foreign-raw","downloadUrl":"http://127.0.0.1:${other_port}/file?apikey=secret-indexer"},
+                 {"title":"Foreign encoded key","guid":"foreign-encoded","downloadUrl":"http://127.0.0.1:${other_port}/file?link=%2573ecret-indexer"},
+                 {"title":"Foreign clean torrent","guid":"foreign-clean","downloadUrl":"http://127.0.0.1:${other_port}/file?part=1"},
+                 {"title":"Redirecting torrent","guid":"redirect","downloadUrl":"http://127.0.0.1:${provider_port}/redirect?apikey=secret-indexer"},
+                 {"title":"Foreign Base64 key","guid":"foreign-base64","downloadUrl":"http://127.0.0.1:${other_port}/file?link=c2VjcmV0LWluZGV4ZXI%3D"},
+                 {"title":"Foreign hex key","guid":"foreign-hex","downloadUrl":"http://127.0.0.1:${other_port}/file?link=7365637265742d696e6465786572"}]
+                """
                 let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
                 let fake = fork { copyparty(provider, [upstream_reply(releases), upstream_reply("d4:infode"),
                     upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":42,\"ready\":false}]}}"),
@@ -152,7 +198,15 @@ test "download forms keep torrent credentials server-side and saving queues no j
                 assert at > 19 && at + 36 <= page.len()
                 let token = page[at..at + 36].clone()
                 let form = "application/x-www-form-urlencoded"
-                let wrong = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=1").view_of())
+                assert page.contains("aria-label=\"Save to AllDebrid: Foreign clean torrent\"")
+                for row in [1u64, 2u64, 5u64, 6u64] {
+                    let blocked = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=${row}").view_of())
+                    assert blocked.starts_with("HTTP/1.1 400 ") && blocked.contains("This release cannot be saved")
+                    let batch = posted(port, "/download", form, std.bytes.of_str("list=${token}&select=${row}").view_of())
+                    assert batch.starts_with("HTTP/1.1 400 ") && batch.contains("Select releases from this list")
+                }
+                assert !provider_ready(other, 0)
+                let wrong = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=7").view_of())
                 assert wrong.starts_with("HTTP/1.1 400 ") && wrong.contains("This release cannot be saved")
                 let stale = posted(port, "/download/save", form, b"list=nope&save=0")
                 assert stale.starts_with("HTTP/1.1 400 ") && stale.contains("These results expired")
@@ -173,11 +227,37 @@ test "download forms keep torrent credentials server-side and saving queues no j
                 assert lines[1] == "GET /fixture?apikey=secret-indexer HTTP/1.1"
                 assert lines[2].starts_with("POST /v4/magnet/upload/file?")
                 assert lines[3].starts_with("GET /v4/magnet/upload?")
+                let redirect = fork { copyparty(provider, ["HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${other_port}/redirect-target?apikey=secret-indexer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]) }
+                let redirected = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=4").view_of())
+                assert redirected.starts_with("HTTP/1.1 502 ")
+                let requests = std.tasks.Task.join_ok(move redirect)
+                assert requests[0] == "GET /redirect?apikey=secret-indexer HTTP/1.1"
+                assert !provider_ready(other, 0)
+
+                let clean = fork { copyparty(other, [upstream_reply("d4:infode")]) }
+                let upload = fork { copyparty(provider, [upstream_reply("{\"status\":\"success\",\"data\":{\"files\":[{\"id\":44,\"ready\":true}]}}")]) }
+                let clean_save = posted(port, "/download/save", form, std.bytes.of_str("list=${token}&save=3").view_of())
+                assert clean_save.starts_with("HTTP/1.1 303 ")
+                let torrent_requests = std.tasks.Task.join_ok(move clean)
+                let upload_requests = std.tasks.Task.join_ok(move upload)
+                assert torrent_requests[0] == "GET /file?part=1 HTTP/1.1"
+                assert upload_requests[0].starts_with("POST /v4/magnet/upload/file?")
                 assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
                 assert !std.sys.Fs.exists("${data}/jobs-tmp")?
             }
         }
     }
+}
+
+priv fn provider_ready(listener: std.os.Fd, timeout: u64) -> bool needs { std.sys.Poll } {
+    try {
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        let _ = http.poll.wait_once(mut poll, mut events, .Some(timeout))?
+        events.len() > 0
+    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn response_status(status: str, body: str) -> str {
@@ -206,7 +286,7 @@ test "download batch rejects another jobs owner and replay while siblings share 
         let debrid = inkpipe.download.Provider { origin: "http://127.0.0.1:${provider_port}", timeout_ms: 1000 }
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
             inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.download.App(debrid, move routes), ShellBrowser,
-            Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.download.Concurrent, inkpipe.convert.NoLive } {
             scope {
                 let holder = std.sync.Shared.new_mutex(intake.share())
                 defer close_intake(move holder)
@@ -237,6 +317,21 @@ test "download batch rejects another jobs owner and replay while siblings share 
                     let denied = posted(port, "/download", kind, form.view_of())
                     assert denied.starts_with("HTTP/1.1 503 ") && denied.contains("owned by another server")
                     assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
+                }
+                {
+                    let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db", 250)?
+                    defer inkpipe.db.Connection.close(move db)
+                    assert inkpipe.jobs.Jobs.claim() == .Owned
+                    let version = inkpipe.jobs.Jobs.version()
+                    db.execute("CREATE TRIGGER reject_two BEFORE INSERT ON jobs WHEN NEW.title = 'Two' BEGIN SELECT RAISE(FAIL, 'fixture refusal'); END")?
+                    let json = std.bytes.of_str("{\"items\":[{\"title\":\"One\",\"magnetUrl\":\"${magnet}\"},{\"title\":\"Two\",\"magnetUrl\":\"${magnet}\"}]}")
+                    let api = posted(port, "/api/download", "application/json", json.view_of())
+                    assert api.starts_with("HTTP/1.1 503 ") && api.contains("JobStorageUnavailable")
+                    let refused = posted(port, "/download", kind, form.view_of())
+                    assert refused.starts_with("HTTP/1.1 503 ")
+                    assert (page_of(port, "/api/jobs")).ends_with("{\"jobs\":[]}")
+                    assert inkpipe.jobs.Jobs.version() == version
+                    db.execute("DROP TRIGGER reject_two")?
                 }
                 let fake = fork { copyparty(provider, [response_status("201 Created", ""), response_status("403 Forbidden", ""),
                     ready.clone(), files.clone(), unlock.clone(), upstream_reply("fixture"),
@@ -415,6 +510,7 @@ test "download waits three seconds for readiness and sends both Rust outputs onc
                 for i in [10u64, 13u64, 16u64, 21u64, 26u64] { assert seen[i].line.starts_with("GET /v4/magnet/delete?") }
                 let result = wait_job_reply(port, "\"title\":\"Broken archive\",\"stage\":\"FAILED\"")?
                 assert result.contains("\"title\":\"Two archives\",\"stage\":\"DONE\",\"progress\":100")
+                assert result.contains("Rust KCC skipped 2 pages")
                 assert result.contains("AllDebrid magnet failed (status 5)") && result.contains("No files returned from AllDebrid")
                 assert result.contains("Could not download an AllDebrid file") && result.contains("Rust converter could not convert an archive")
                 assert std.sys.Fs.list("${data}/jobs-tmp")?.len() == 0

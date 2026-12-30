@@ -7,7 +7,7 @@ priv const MAX_JOB_BYTES: u64 = 4_294_967_296
 pub struct Item { pub title: str, pub link: str }
 
 pub struct Batch {
-    pub items: Vec<Item>,
+    pub items: Vec<(inkpipe.domain.JobId, str)>,
     pub key: str,
     pub copyparty: inkpipe.domain.CopypartyConfig,
     pub destination: inkpipe.delivery.Destination,
@@ -53,17 +53,35 @@ pub fn Intake.set_queue(intake: Intake, move queue: inkpipe.kcc.Queue) {
     if (move prior) is .Some(old) { inkpipe.kcc.Queue.close(move old) }
 }
 
-pub fn Intake.submit(intake: Intake, move batch: Batch) -> bool {
+pub fn Intake.reserve(intake: Intake) -> bool {
     intake.work.with_mutex { mut work =>
         if work.stopped || work.outstanding >= BATCH_PLACES { return false }
-        work.batches.push(move batch)
         work.outstanding += 1
         true
     }
 }
 
+pub fn Intake.release_place(intake: Intake) {
+    intake.work.with_mutex { mut work => work.outstanding -= 1 }
+}
+
+/// The request handler owns a reservation until registering either commits or fails.
+pub fn Intake.commit(intake: Intake, move batch: Batch) {
+    intake.work.with_mutex { mut work => work.batches.push(move batch) }
+}
+
 pub fn Intake.stop(intake: Intake) {
     intake.work.with_mutex { mut work => work.stopped = true }
+}
+
+/// Request handlers and the worker have joined, so no more batches can arrive.
+pub fn Intake.fail_pending(intake: Intake) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    let pending = intake.work.with_mutex { mut work => std.mem.replace(mut work.batches, []) }
+    for batch in pending.view_of() {
+        for (id, _) in batch.items.view_of() {
+            if !mark_failed(id, "Download cancelled by server shutdown") { return }
+        }
+    }
 }
 
 /// Call after joining the worker. A cancelled operation can leave one known magnet;
@@ -86,23 +104,30 @@ pub fn work(intake: Intake, data: str, provider: Provider)
         }
         if batch is .Some(ready) {
             run_batch(intake, data, provider, ready)
-            intake.work.with_mutex { mut work => work.outstanding -= 1 }
+            intake.release_place()
         } else {
             try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => return }
         }
     }
 }
 
-priv fn mark_failed(id: inkpipe.domain.JobId, reason: str) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+priv fn mark_failed(id: inkpipe.domain.JobId, reason: str) -> bool needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
     try {
         let _ = inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some(reason.clone())) })?
-    } catch { _ => std.sys.Stdio.eprintln("Could not mark download job ${id.value} failed") }
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not mark download job ${id.value} failed")
+            false
+        },
+    }
 }
 
-priv fn advance(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, percent: u64)
+priv fn advance(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, percent: u64, warning: Option<str> = .None)
     needs { inkpipe.jobs.Jobs } fails { Failure } {
     if std.tasks.scope_cancelled() { fail Failure.Failed { message: "Download cancelled by server shutdown" } }
-    let active = try { inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(stage), progress: .Some(percent.to_f64()) })? }
+    let active = try { inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(stage), progress: .Some(percent.to_f64()),
+        error: warning.clone().map({ move text => Option<str>.Some(move text) }) })? }
         catch { _ => fail Failure.Failed { message: "Could not update the download job" } }
     if !active { fail Failure.Failed { message: "Download job was cleared" } }
 }
@@ -113,47 +138,53 @@ priv fn progress(id: inkpipe.domain.JobId, percent: u64) -> bool needs { inkpipe
     }
 }
 
+priv fn skip_message(count: u64) -> str {
+    if count == 1 { "Rust KCC skipped 1 page" } else { "Rust KCC skipped ${count} pages" }
+}
+
 priv fn run_batch(intake: Intake, data: str, provider: Provider, batch: Batch)
     needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let registered = Vec<(inkpipe.domain.JobId, str)>.new()
-    for item in batch.items.view_of() {
-        if std.tasks.scope_cancelled() { break }
-        try {
-            let job = inkpipe.jobs.Jobs.create(item.title)?
-            registered.push((job.id, item.link.clone()))
-        } catch { _ => std.sys.Stdio.eprintln("Could not register a download job") }
-    }
-    if registered.len() == 0 { return }
     let problem: Option<str> = if std.tasks.scope_cancelled() { .Some("Download cancelled by server shutdown") } else {
         try {
             inkpipe.delivery.prepare_destination(batch.copyparty, batch.destination, provider.delivery)?
             Option<str>.None
         } catch { error => .Some(inkpipe.delivery.delivery_message(error)) }
     }
-    for (id, link) in registered.view_of() {
-        if problem is .Some(reason) { mark_failed(id, reason); continue }
+    for (id, link) in batch.items.view_of() {
+        if problem is .Some(reason) {
+            if !mark_failed(id, reason) && std.tasks.scope_cancelled() { return }
+            continue
+        }
         try {
-            run_release(intake, data, provider, batch, id, link)?
-            advance(id, .Done, 100)?
-        } catch { error => mark_failed(id, message(error)) }
+            let skipped = run_release(intake, data, provider, batch, id, link)?
+            let warning: Option<str> = if skipped > 0 { .Some(skip_message(skipped)) } else { .None }
+            advance(id, .Done, 100, warning)?
+        } catch {
+            error => {
+                let reason = if std.tasks.scope_cancelled() { "Download cancelled by server shutdown" } else { message(error) }
+                if !mark_failed(id, reason) && std.tasks.scope_cancelled() { return }
+            },
+        }
     }
 }
 
-priv fn clean_magnet(intake: Intake, provider: Provider, key: str, magnet_id: u64)
+priv fn clean_magnet(intake: Intake, provider: Provider)
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if std.tasks.scope_cancelled() { return }
-    let removed = delete(provider, key, magnet_id)
+    let .Some(remote) = intake.magnet.with_mutex { magnet => magnet.clone() } else { return }
+    let removed = delete(provider, remote.key, remote.id)
     if std.tasks.scope_cancelled() && !removed { return }
     intake.magnet.with_mutex { mut magnet => magnet = .None }
     if !removed { std.sys.Stdio.eprintln("AllDebrid magnet cleanup failed") }
 }
 
 priv fn run_release(intake: Intake, data: str, provider: Provider, batch: Batch, id: inkpipe.domain.JobId, link: str)
-    needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    -> u64 needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     advance(id, .Uploading, 50)?
-    let saved = save(provider, batch.key, link)?
-    intake.magnet.with_mutex { mut magnet => magnet = .Some(Magnet { id: saved.id, key: batch.key.clone() }) }
-    defer clean_magnet(intake, provider, batch.key, saved.id)
+    defer clean_magnet(intake, provider)
+    let saved = save(provider, batch.key, link, { remote =>
+        intake.magnet.with_mutex { mut magnet => magnet = .Some(Magnet { id: remote, key: batch.key.clone() }) }
+    })?
     if !saved.ready { wait_ready(provider, batch.key, id, saved.id)? }
     let files = magnet_files(provider, batch.key, saved.id)?
     let dir = try { inkpipe.delivery.open_job_dir(data, id)? } catch { _ => fail Failure.Failed { message: "Could not open private job storage" } }
@@ -162,8 +193,9 @@ priv fn run_release(intake: Intake, data: str, provider: Provider, batch: Batch,
     }
     let downloaded = get_files(provider, batch, id, dir.path(), files.view_of())?
     let output_root = "${dir.path()}/outputs"
-    let outputs = convert_files(intake, batch.converter, id, output_root, downloaded.view_of())?
+    let (outputs, skipped) = convert_files(intake, batch.converter, id, output_root, downloaded.view_of())?
     if batch.copyparty.url.trim() != "" { deliver(provider, batch, id, outputs.view_of())? }
+    skipped
 }
 
 priv fn wait_ready(provider: Provider, key: str, id: inkpipe.domain.JobId, magnet: u64)
@@ -247,11 +279,11 @@ priv fn by_type(files: [LocalFile], allowed: [str]) -> Vec<LocalFile> {
 }
 
 priv fn convert_files(intake: Intake, options: Option<inkpipe.kcc.Options>, id: inkpipe.domain.JobId, output: str, files: [LocalFile])
-    -> Vec<LocalFile> needs { inkpipe.jobs.Jobs, std.sys.Fs } fails { Failure } {
+    -> (Vec<LocalFile>, u64) needs { inkpipe.jobs.Jobs, std.sys.Fs, std.sys.Stdio } fails { Failure } {
     let ebooks = by_type(files, ["epub"])
-    if ebooks.len() > 0 { return ebooks }
+    if ebooks.len() > 0 { return (ebooks, 0) }
     let archives = by_type(files, ["cbz", "cbr", "zip", "rar"])
-    if archives.len() == 0 { return by_type(files, ["pdf"]) }
+    if archives.len() == 0 { return (by_type(files, ["pdf"]), 0) }
     advance(id, .Converting, 0)?
     let .Some(chosen) = options else { fail Failure.Failed { message: "Select supported converter options in Settings" } }
     let held = intake.queue.with_mutex { queue =>
@@ -261,9 +293,15 @@ priv fn convert_files(intake: Intake, options: Option<inkpipe.kcc.Options>, id: 
     defer inkpipe.kcc.Queue.close(move queue)
     try { std.sys.Fs.create_dir_mode(output, 0o700)? } catch { _ => fail Failure.Failed { message: "Could not allocate conversion storage" } }
     let converted = Vec<LocalFile>.new()
+    let skipped = 0u64
     for i in 0..archives.len() {
         advance(id, .Converting, i * 100 / archives.len())?
         let .Ok(book) = queue.convert_book(archives[i].path, chosen) else { fail Failure.Failed { message: "The Rust converter could not convert an archive" } }
+        let count = book.skipped.len()
+        if count > 0 {
+            skipped += count
+            std.sys.Stdio.eprintln("${skip_message(count)} in download job ${id.value}")
+        }
         defer { std.sys.Fs.remove_tree(book.directory) ?? () }
         let name = std.path.file_name(book.path) ?? fail Failure.Failed { message: "The converter returned an invalid output name" }
         let path = "${output}/${i + 1}-${name}"
@@ -271,7 +309,7 @@ priv fn convert_files(intake: Intake, options: Option<inkpipe.kcc.Options>, id: 
         converted.push(LocalFile { path: move path, name: move name })
     }
     advance(id, .Converting, 100)?
-    converted
+    (converted, skipped)
 }
 
 priv fn deliver(provider: Provider, batch: Batch, id: inkpipe.domain.JobId, files: [LocalFile])
@@ -292,12 +330,11 @@ priv fn deliver(provider: Provider, batch: Batch, id: inkpipe.domain.JobId, file
 test "download intake bounds pending batches and closes admission on stop" {
     let intake = Intake.new()
     defer Intake.release(move intake)
-    let batch = Batch { items: [Item { title: "Synthetic release", link: "magnet:?synthetic" }], key: "",
-        copyparty: inkpipe.domain.CopypartyConfig {}, converter: .None,
-        destination: inkpipe.delivery.Destination { folder: inkpipe.delivery.Folder.root(), create: false },
-    }
-    for _ in 0..BATCH_PLACES { assert intake.submit(batch.clone()) }
-    assert !intake.submit(batch.clone())
+    for _ in 0..BATCH_PLACES { assert intake.reserve() }
+    assert !intake.reserve()
+    intake.release_place()
+    assert intake.reserve()
     intake.stop()
-    assert !intake.submit(move batch)
+    intake.release_place()
+    assert !intake.reserve()
 }

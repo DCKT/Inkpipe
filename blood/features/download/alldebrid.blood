@@ -153,7 +153,8 @@ priv fn torrent_upload(provider: Provider, key: str, url: str) -> std.json.Value
     data(reply, "torrent upload")?
 }
 
-pub fn save(provider: Provider, key: str, link: str) -> Saved needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+pub fn save(provider: Provider, key: str, link: str, recorded: (u64) -> ()) -> Saved
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
     if link == "" { fail Failure.NoLink }
     if key.trim() == "" { fail Failure.NotConfigured }
     let magnet = link.starts_with("magnet:") && link.len() <= MAX_URL
@@ -164,6 +165,7 @@ pub fn save(provider: Provider, key: str, link: str) -> Saved needs { std.sys.Pr
     let item = first(answer, if magnet { "magnets" } else { "files" }) ?? fail Failure.Upload { message: "AllDebrid returned no upload" }
     if field(item, "error") is .Some(.Object { .. }) { fail Failure.Upload { message: "AllDebrid rejected the magnet or torrent" } }
     let id = number(item, "id") ?? fail Failure.Upload { message: "AllDebrid returned an invalid magnet ID" }
+    recorded(id)
     let .Some(.Bool { value: ready }) = field(item, "ready") else { fail Failure.Upload { message: "AllDebrid did not report upload readiness" } }
     Saved { id, ready }
 }
