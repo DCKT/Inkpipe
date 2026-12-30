@@ -16,13 +16,9 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. Use the Bun app for normal work. The
 native watcher still prints its name.
 
-C5 is merged into `blood/wave-2` at `70929f4681`. An independent Opus review asked
-for changes at `cdac5a92d1` and approved the fixes at `0dcfae4ecd`. The project
-owner accepted that review in place of Astra's, so **Wave 3 is unblocked**. Next:
-D1–D4, which can run in parallel.
-
-Use the [Claude Code continuation prompt](agents/continue-blood.md) to pick up
-from this checkout.
+C5, D1, D2, D3 and D4 are merged into `blood/wave-2`. D5 is next in the
+dispatch order. See the [Codex handoff](agents/handoff-wave-3.md) for the active
+worktrees, review history and owner decisions.
 
 ### Wave 2 progress
 
@@ -247,6 +243,14 @@ two identical pages without `totalElements`. Five distinct 14 MiB pages returned
 the first four results and the truncation header. The API tests also cover an
 oversized malformed final page, a first page above the bound, and a listing
 that fits the byte budget exactly.
+
+On D4 merge `736abc4280a2456317b0c829466fa65a053826ca` (arm64 macOS),
+Blood 0.0.25 verified five pinned dependencies with an unchanged lockfile.
+Frozen check and lint, test child, HTTP proof, server, watcher and both Wasm
+builds passed. Five locked uncached suites passed 247/247. Both SQLite CI probes
+and the native smoke passed. Frozen Bun install, all 1,132 Bun tests and
+typecheck passed. The preview used the existing pinned Blood source and the
+installed Wasm tools. Hosted CI and Linux remain unverified.
 
 ### Wave 0 baseline
 

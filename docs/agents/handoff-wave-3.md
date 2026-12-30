@@ -10,10 +10,10 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 | -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `blood/wave-2` | the main checkout     | Integrated base. C5, D1, D2 and Koguchi are merged. All checks passed at `982c06ab57`; only docs changed since |
 | `blood/d3`     | `../inkpipe-blood-d3` | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`.                                                                   |
-| `blood/d4`     | `../inkpipe-blood-d4` | Komga. `a68e29afed` or later, with the approved seam `e43fea033c` merged in. Not merged                        |
+| `blood/d4`     | `../inkpipe-blood-d4` | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`.                        |
 
-Merge D3 first, then D4. Expect conflicts in `main.blood`, `workspace.blood`, `package.blood`
-files and the docs tables. `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main`.
+D3 and D4 merged in order. The D4 merge conflict was limited to the migration plan.
+`assets_data.blood` is generated: rerun `blood run inkpipe.embed.main` when its source changes.
 
 ## Codex integration log
 
@@ -64,7 +64,12 @@ files and the docs tables. `assets_data.blood` is generated: rerun `blood run in
   The regressions failed on the old code. Five uncached suites passed
   227/227 and the browser matrix passed 16/16 after the fix. Frozen check,
   lint, builds, SQLite probes, CI smoke, and Bun gates passed. A fresh
-  Astra review is running.
+  `gpt-6.3-astra` at medium effort approved that exact SHA after an
+  independent uncached 227/227 run, all 16 browser checks, and independent
+  loopback pagination and cover checks.
+- D4 merged locally as `736abc4280a2456317b0c829466fa65a053826ca`. Five
+  post-merge uncached suites passed 247/247. Blood frozen checks, builds,
+  both SQLite probes, CI smoke, 1,132 Bun tests, and typecheck passed.
 - The owner approved restoring the per-result Save to AllDebrid action in
   Search and Latest for D5, using the approved button style.
 
@@ -119,11 +124,11 @@ every answer matched the files on disk.
 - No password in Copyparty's or Inkpipe's log.
 - Not tried: names that are not UTF-8 (APFS refuses them), `--up-site`, Linux, Windows.
 
-## D4, what is left
+## D4 resolution
 
 Opus reviewed `8c188d77ed`: revise. The major finding was that one stuck cover blanked the healthy
 ones. The implementer addressed every finding in `10e8db92d0` and set the lanes to covers 3 running +
-3 waiting and pages 1 + 1 in `a68e29afed`. **That head has no review yet.**
+3 waiting and pages 1 + 1 in `a68e29afed`. The earlier browser and test results below preceded the follow-ups in the integration log.
 
 The implementer's results at `a68e29afed`: five consecutive uncached suites of 225/225, frozen check,
 lint, all builds, `bun run test`, typecheck and the smoke steps pass. Each of the ten behaviours that
@@ -131,12 +136,12 @@ the reviewer found untested, and the parts of `cover_health.blood`, were undone 
 "an answer ends the quiet period" is caught by the unit test alone. In Chrome, 60 covers with 5
 deliberately missing: no healthy cover refused, fast (0.6 s) or at 1.5 s each (31.2 s).
 
-1. Measure the two missing cases in a browser: a silent Komga, and one stuck cover among healthy ones
+1. The two missing browser cases were measured: a silent Komga, and one stuck cover among healthy ones
    at 0, 0.5 and 1 s, also after a reload with and without cache. One stuck cover must cost one cover.
    The scripts are in `/private/tmp/claude-501/s/120845865046/scratchpad/d4/` while that directory
    lasts: `python3 fake.py`, then `python3 -u cdp.py run6.py`. The mode file takes `stuck:<delay>`.
-2. Put the results above in the D4 row of the plan, which still shows the older ones.
-3. Get the new head reviewed, then merge it after D3.
+2. The plan records the results.
+3. Astra reviewed the new head, and it merged after D3.
 
 Checked in headless Chrome at `8c188d77ed`: it matches the prototype, no sideways scroll from 320 to
 1440 px with 90-character names, lowest contrast 6.3:1, other pages answered in 6 ms during slow
