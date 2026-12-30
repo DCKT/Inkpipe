@@ -1,0 +1,124 @@
+namespace inkpipe.delivery
+
+priv const LIST: u32 = 400
+priv const CREATE: u32 = 401
+priv const DELETE: u32 = 402
+
+priv const PATH: str = "/api/copyparty/folders"
+priv const BUSY: str = "Too many Copyparty requests are running. Try again shortly."
+
+/// The legacy tagged errors of these routes.
+@derive(std.Json)
+@std.Json(tag: "_tag")
+priv enum Failure {
+    CopypartyNotConfigured { message: str },
+    CopypartyHttpError { message: str },
+    CopypartyFolderError { message: str },
+    RequestValidationError { message: str },
+    ConfigLoadError { message: str },
+}
+
+@derive(std.Json)
+priv struct Folders { folders: Vec<str> }
+
+@derive(std.Json)
+priv struct Named { name: str }
+
+/// These routes wait on Copyparty, so they must not hold the application lock.
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if path != PATH { return inkpipe.convert.Unlocked.lane(method, path) }
+        .Some(inkpipe.convert.Lane { name: "delivery", running: 2 })
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        if req.path() != b"/api/copyparty/folders" { return inkpipe.convert.Unlocked.busy(req) }
+        answer(503, Failure.CopypartyHttpError { message: BUSY })
+    }
+}
+
+/// Adds the folder API to the application beneath it.
+pub layer App(limits: CopypartyLimits): http.App
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/copyparty/folders", LIST)?
+        b.add(.Post, "/api/copyparty/folders", CREATE)?
+        b.add(.Delete, "/api/copyparty/folders", DELETE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < LIST || route > DELETE { return http.App.handle(mut req) }
+        // These spend the saved password, and delete, so another site must not reach them.
+        if !inkpipe.settings.local_request(req) { return inkpipe.settings.no_store(http.Response.status(403)) }
+        match route {
+            LIST => list(limits),
+            CREATE => change(limits, req, false),
+            _ => change(limits, req, true),
+        }
+    }
+}
+
+priv fn answer<T: std.Json>(status: u16, body: T) -> http.Response {
+    inkpipe.settings.no_store(http.Response.json(status, body))
+}
+
+priv fn failure(error: DeliveryError) -> http.Response {
+    match error {
+        .NotConfigured => answer(503, Failure.CopypartyNotConfigured { message: NOT_CONFIGURED }),
+        .BadName { message } => answer(502, Failure.CopypartyFolderError { message: message.clone() }),
+        .Failed { message } => answer(502, Failure.CopypartyHttpError { message: message.clone() }),
+    }
+}
+
+priv fn list(limits: CopypartyLimits) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let config = try { inkpipe.settings.Settings.load()?.copyparty.clone() } catch {
+        error => return answer(
+            inkpipe.settings.storage_status(error),
+            Failure.ConfigLoadError { message: "Could not load settings" },
+        ),
+    }
+    if config.url.trim() == "" { return answer(200, Folders { folders: Vec<str>.new() }) }
+    try {
+        answer(200, Folders { folders: list_folder(config, Folder.root(), false, limits)?.folders.clone() })
+    } catch { error => failure(error) }
+}
+
+priv fn change(limits: CopypartyLimits, req: http.Request, delete: bool) -> http.Response
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    let content_type = req.header("Content-Type") ?? ""
+    let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
+    if !content_type[0..separator].trim().eq_ignore_ascii_case("application/json") {
+        return inkpipe.settings.no_store(http.Response.status(415))
+    }
+    let bad = Failure.RequestValidationError { message: "Expected a JSON object with a name" }
+    let name = try {
+        let document = std.bytes.to_str(req.body_bytes())?
+        if !document.trim().starts_with("{") { return answer(400, bad) }
+        std.json.decode<Named>(document)?.name.clone()
+    } catch {
+        std.Malformed { .. } => return answer(400, bad),
+        std.json.Bad { .. } => return answer(400, bad),
+    }
+    let config = try { inkpipe.settings.Settings.load()?.copyparty.clone() } catch {
+        error => return answer(
+            inkpipe.settings.storage_status(error),
+            Failure.ConfigLoadError { message: "Could not load settings" },
+        ),
+    }
+    if config.url.trim() == "" { return failure(.NotConfigured) }
+    try {
+        if delete {
+            // The name is read as a listed folder, as it was when legacy put it in the URL.
+            delete_folder(config, Folder.listed(name)?, limits)?
+        } else {
+            if create_folder(config, Folder.typed(name)?, limits)? is .Existed {
+                return failure(.Failed { message: "Copyparty mkdir failed: the folder already exists" })
+            }
+        }
+        // The legacy answer echoes the name as it was sent.
+        answer(200, Named { name: name.clone() })
+    } catch { error => failure(error) }
+}

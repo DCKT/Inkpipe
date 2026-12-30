@@ -99,6 +99,7 @@ connections, one of the 48 handlers is then always left for ordinary pages.
 | Lane        | Running | Waiting |
 | ----------- | ------- | ------- |
 | `discovery` | 4       | 0       |
+| `delivery`  | 2       | 0       |
 
 A claimed request goes through `http.dispatch` as any other does, so route
 precedence, `Browser`, request logging and 404, 405 and `HEAD` answers are

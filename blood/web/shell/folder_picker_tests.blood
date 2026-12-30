@@ -1,0 +1,58 @@
+namespace inkpipe.web.shell
+
+priv const MARKER: str = "<!--inkpipe:jobs-->\" autofocus=\"x"
+
+priv fn found(folders: [str], input: str) -> str { find_folder(folders, input) ?? "-" }
+
+priv fn chosen(folders: Option<[str]>, selected: str, typed: str) -> str {
+    let .Some(choice) = chosen_folder(folders, selected, typed) else { return "-" }
+    let claim = match choice.is_new { .Some(true) => "new", .Some(false) => "existing", .None => "unknown" }
+    "${claim} ${choice.subfolder}"
+}
+
+test "a name matches a listed folder as the legacy picker did" {
+    assert decoded_folder("My%20Manga") == "My Manga" && decoded_folder("caf%C3%A9") == "café"
+    assert decoded_folder("100%") == "100%" && decoded_folder("%E0%A4%A") == "%E0%A4%A" && decoded_folder("%FF") == "%FF"
+    let folders = ["My%20Manga", "action", "caf%C3%A9"]
+    assert found(folders, "my manga") == "My%20Manga"
+    assert found(folders, "  ACTION ") == "action"
+    assert found(folders, "CAFÉ") == "caf%C3%A9"
+    assert found(folders, "manga") == "-"
+    assert found(["Manga", "manga"], "manga") == "manga" && found(["Manga", "manga"], "MANGA") == "Manga"
+    assert found(["manga"], "/manga/") == "manga"
+    // Decomposed names, as macOS writes them.
+    assert found(["cafe%CC%81"], "café") == "cafe%CC%81"
+    assert folder_name("\u{304B}\u{3099}\u{30CF}\u{309A}") == "\u{304C}\u{30D1}"
+}
+
+test "a typed name wins, and newness is claimed only for a known list" {
+    let folders: Vec<str> = ["My%20Manga"]
+    let known = folders.view_of()
+    assert chosen(.Some(known), "", "") == "-" && chosen(.Some(known), "", "  / ") == "-"
+    assert chosen(.Some(known), "My%20Manga", "") == "existing My%20Manga"
+    assert chosen(.Some(known), "My%20Manga", "/fresh/") == "new fresh"
+    assert chosen(.Some(known), "", "my manga") == "existing My%20Manga"
+    assert chosen(.Some(known), "gone", "") == "unknown gone"
+    assert chosen(.None, "", "manga") == "unknown manga"
+}
+
+test "the picker keeps the choice, names the problem and lets no name become markup" {
+    let empty = folder_picker("d", FolderPicker { folders: .Some(Vec<str>.new()) })
+    assert empty.contains("There are no folders yet.") && empty.contains("name=\"folder\"") && empty.contains("name=\"new-folder\"")
+    assert !empty.contains("role=\"alert\"") && !empty.contains("selected")
+    let folders: Vec<str> = [MARKER.clone(), "My%20Manga"]
+    let taken = folder_picker(MARKER, FolderPicker {
+        folders: .Some(move folders), selected: "My%20Manga", typed: MARKER.clone(),
+        problem: .Some(.NewName { message: MARKER.clone() }),
+    })
+    assert !taken.contains("<!--") && !taken.contains("\" autofocus")
+    assert taken.contains("value=\"My%20Manga\" selected>My Manga</option>")
+    assert taken.contains("aria-invalid=\"true\"") && taken.contains("role=\"alert\"")
+    let lost = folder_picker("w", FolderPicker {
+        folders: .None, selected: "kept%20here", problem: .Some(.ListFailed { message: MARKER.clone() }),
+    })
+    assert lost.contains("value=\"kept%20here\" selected>kept here</option>") && lost.contains("You can still type a name.")
+    assert !lost.contains("<!--")
+    let off = folder_picker("w", FolderPicker { folders: .None, problem: .Some(.Unconfigured) })
+    assert off.contains("href=\"/settings#copyparty\"")
+}
