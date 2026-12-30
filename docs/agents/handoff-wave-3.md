@@ -78,6 +78,11 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   each with a separate `gpt-6.2-sol` at medium effort. D5 owns the shared
   download-to-file transport. D6 starts with its provider, API and acceptance
   tests while the owner decides on adapting the prototype dialog copy.
+- D5 and D6 share the private file download seam `dc9b067b78`, folder name
+  provenance `f01ecf9d46`, and the bounded browser result snapshots
+  `9287181dc0c2628b409e652e658fd76d1c4b19a5`. The latter passed 17 targeted
+  discovery tests and is on both row branches. Browser forms post a token
+  and row index. Provider URLs remain server-side.
 
 ## D3 resolution
 
