@@ -462,6 +462,42 @@ test "a newcomer does not overtake a request already queued" {
     }
 }
 
+/// A queue with no practical end.
+priv layer EndlessQueue: Unlocked {
+    fn lane(_method: http.Method, path: str) -> Option<Lane> {
+        if path == "/slow" {
+            .Some(Lane { name: "endless", running: 1, waiting: 18_446_744_073_709_551_615, wait_ms: 8000 })
+        } else { .None }
+    }
+    fn busy(_req: http.Request) -> http.Response { http.Response.text(503, "that lane is busy") }
+}
+
+test "a lane may queue without a practical limit" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), EndlessQueue, NoLive } {
+            scope {
+                let server = fork {
+                    provide { HoldQueued(data) } { run_server(listener, data, "", test_limits(), "") }
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                defer mark("${data}/release")
+                let held = ask_slow(port, data, "waiting")?
+                defer held.close()
+                let queued = ask_slow(port, data, "queued")?
+                defer queued.close()
+                mark("${data}/release")
+                assert answered(mut held)? == 200 && answered(mut queued)? == 200
+            }
+        }
+    }
+}
+
 test "conversion storage that is not a directory is named" {
     provide { std.sys.SystemFs } {
         let (temp, data) = private_temp()?

@@ -458,7 +458,7 @@ fn step_lane(hub: Hub, lane: inkpipe.convert.Lane, queued: bool) -> LaneStep {
             .Run
         } else if queued {
             .Wait
-        } else if held.running + held.waiting < lane.running + lane.waiting && lane.wait_ms > 0 {
+        } else if held.running + held.waiting < lane.running.saturating_add(lane.waiting) && lane.wait_ms > 0 {
             // A freed place that a waiting request has not yet taken up still counts, so a
             // client asking again as soon as it is answered is not refused.
             held.waiting += 1
