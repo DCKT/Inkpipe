@@ -73,6 +73,8 @@ pub enum LibraryPage {
     Linked { href: str },
     Failed { message: str, retry: str },
     Missing { back: str },
+    /// The addressed or saved library is not one of Komga's.
+    NoLibrary,
 }
 
 /// `origin` is the validated origin the page was asked from, so the content policy can
@@ -99,6 +101,11 @@ pub fn library_page(status: u16, move page: LibraryPage, origin: str) -> http.Re
             <div class="void"><span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
             <h2>This series is not in the library.</h2>
             <a class="button" href="${html_escape(back)}">Back to the library</a></div>
+            """),
+        .NoLibrary => document(.Library, "Library", """
+            <div class="void"><span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
+            <h2>That library was not found.</h2>
+            <a class="button" href="/komga?library=">Show all series</a></div>
             """),
     }
     let response = page_response(status, markup)

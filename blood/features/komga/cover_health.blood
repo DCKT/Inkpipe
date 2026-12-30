@@ -1,0 +1,86 @@
+namespace inkpipe.komga
+
+// Which thumbnails Komga does not answer. One silent cover must cost one cover, and a
+// silent Komga must not hold the cover lane for one timeout after another.
+//
+// Plain atomics: handlers that race can only miss one silent cover, never wait for
+// each other.
+
+/// Silent covers remembered at once. The oldest makes room.
+priv const STALLS_KEPT: u64 = 256
+/// Different covers timing out, with no answer between them, that stop all asking.
+priv const STALLS_TO_QUIET: u64 = 3
+
+pub struct CoverHealth {
+    ids: Vec<std.sync.Atomic<u64>>,
+    until_ns: Vec<std.sync.Atomic<u64>>,
+    next: std.sync.Atomic<u64>,
+    in_a_row: std.sync.Atomic<u64>,
+    quiet_until_ns: std.sync.Atomic<u64>,
+}
+
+pub fn CoverHealth.new() -> CoverHealth {
+    let ids = Vec<std.sync.Atomic<u64>>.new()
+    let until_ns = Vec<std.sync.Atomic<u64>>.new()
+    for _ in 0..STALLS_KEPT {
+        ids.push(std.sync.Atomic.new(0u64))
+        until_ns.push(std.sync.Atomic.new(0u64))
+    }
+    CoverHealth {
+        ids: move ids,
+        until_ns: move until_ns,
+        next: std.sync.Atomic.new(0u64),
+        in_a_row: std.sync.Atomic.new(0u64),
+        quiet_until_ns: std.sync.Atomic.new(0u64),
+    }
+}
+
+/// FNV-1a. Two ids that collide cost one of them its picture for a while.
+priv fn fingerprint(id: str) -> u64 {
+    let hash = 14_695_981_039_346_656_037u64
+    for i in 0..id.len() { hash = (hash ^ id.byte(i).to_u64()).wrapping_mul(1_099_511_628_211) }
+    hash
+}
+
+priv fn stalled(health: CoverHealth, id: u64, now_ns: u64) -> bool {
+    for i in 0..health.ids.len() {
+        if health.until_ns[i].load(.SeqCst) > now_ns && health.ids[i].load(.SeqCst) == id { return true }
+    }
+    false
+}
+
+/// Whether to refuse this cover without asking Komga.
+pub fn CoverHealth.refuses(health: CoverHealth, id: str, now_ns: u64) -> bool {
+    now_ns < health.quiet_until_ns.load(.SeqCst) || stalled(health, fingerprint(id), now_ns)
+}
+
+/// Komga let the whole timeout pass for this cover.
+pub fn CoverHealth.timed_out(health: CoverHealth, id: str, now_ns: u64, limits: ProviderLimits) {
+    let found = fingerprint(id)
+    if stalled(health, found, now_ns) { return }
+    let at = health.next.fetch_add(1, .SeqCst) % STALLS_KEPT
+    health.ids[at].store(found, .SeqCst)
+    health.until_ns[at].store(now_ns + limits.cover_stall_ms * 1_000_000, .SeqCst)
+    if health.in_a_row.fetch_add(1, .SeqCst) + 1 >= STALLS_TO_QUIET {
+        health.quiet_until_ns.store(now_ns + limits.cover_quiet_ms * 1_000_000, .SeqCst)
+    }
+}
+
+/// Komga answered for this cover, so it is not silent.
+pub fn CoverHealth.answered(health: CoverHealth, id: str) {
+    let found = fingerprint(id)
+    for i in 0..health.ids.len() {
+        if health.ids[i].load(.SeqCst) == found { health.until_ns[i].store(0, .SeqCst) }
+    }
+    health.in_a_row.store(0, .SeqCst)
+    health.quiet_until_ns.store(0, .SeqCst)
+}
+
+/// How many silent covers are remembered.
+pub fn CoverHealth.remembered(health: CoverHealth) -> u64 {
+    let count = 0u64
+    for i in 0..health.until_ns.len() {
+        if health.until_ns[i].load(.SeqCst) != 0 { count += 1 }
+    }
+    count
+}

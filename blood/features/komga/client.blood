@@ -132,6 +132,27 @@ priv fn listing_page_body(
     move body
 }
 
+/// The next page of a listing. `None` when the listing's time ran out after some pages.
+priv fn page_within_deadline(
+    config: inkpipe.domain.KomgaConfig,
+    what: str,
+    path: str,
+    query: str,
+    started: u64,
+    pages_read: u64,
+    limits: ProviderLimits,
+) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Clock } fails { KomgaError } {
+    let timeout = remaining_ms(started, limits)
+    if timeout > 0 {
+        try { return .Some(listing_page_body(config, what, path, query, timeout, limits)?) } catch {
+            // Only a failure that used up the listing's last time is the listing's.
+            error => if timeout >= limits.timeout_ms || remaining_ms(started, limits) >= 100 { fail error },
+        }
+    }
+    if pages_read == 0 { fail failed(what, "it took too long") }
+    .None
+}
+
 @derive(std.Json)
 priv struct Is { operator: str, value: str }
 
@@ -167,14 +188,11 @@ pub fn list_series(
     let paging = Paging.start()
     let out = Vec<inkpipe.domain.KomgaSeries>.new()
     loop {
-        let timeout = remaining_ms(started, limits)
-        if timeout == 0 {
-            if paging.next_page() == 0 { fail failed(what, "it took too long") }
+        let path = "/api/v1/series/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.titleSort%2Casc"
+        let .Some(body) = page_within_deadline(config, what, path, query, started, paging.next_page(), limits)? else {
             paging.cut = .Some(.Bound)
             break
         }
-        let path = "/api/v1/series/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.titleSort%2Casc"
-        let body = listing_page_body(config, what, path, query, timeout, limits)?
         let page = parse_series(body.view_of(), config.api_key.trim())
             ?? fail failed(what, "the reply was not a page of series")
         let ids = Vec<str>.new()
@@ -202,14 +220,11 @@ pub fn list_books(
     let paging = Paging.start()
     let out = Vec<inkpipe.domain.KomgaBook>.new()
     loop {
-        let timeout = remaining_ms(started, limits)
-        if timeout == 0 {
-            if paging.next_page() == 0 { fail failed(what, "it took too long") }
+        let path = "/api/v1/books/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.numberSort%2Cdesc"
+        let .Some(body) = page_within_deadline(config, what, path, query, started, paging.next_page(), limits)? else {
             paging.cut = .Some(.Bound)
             break
         }
-        let path = "/api/v1/books/list?page=${paging.next_page()}&size=${limits.page_size}&sort=metadata.numberSort%2Cdesc"
-        let body = listing_page_body(config, what, path, query, timeout, limits)?
         let page = parse_books(body.view_of(), config.api_key.trim())
             ?? fail failed(what, "the reply was not a page of books")
         let ids = Vec<str>.new()

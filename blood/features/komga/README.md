@@ -24,6 +24,7 @@ The filter is a GET form over titles and needs no script.
 | Komga status, timeout, redirect, reply | 502 `KomgaHttpError`, or a page with a retry link.              |
 | Too many requests already running      | 503 in the route's form.                                        |
 | Unknown series                         | Page 404.                                                       |
+| Unknown or deleted library             | Page 404 with a link to all series.                             |
 | Cross-origin or non-loopback `Host`    | 403. A link from another site gets a page that asks Komga nothing. |
 
 A cover that is missing answers 404, one that is not a JPEG, PNG or WebP 502.
@@ -49,16 +50,19 @@ below. Books seen twice are kept once.
 | Pages and listings at once     | 1 running, none waiting              |
 | Covers and thumbnails at once  | 1 running, 6 waiting up to 10 s      |
 
-A listing also stops when Komga's page count grows, a page brings nothing new,
-or fewer items arrive than announced. The API then sends
-`X-Inkpipe-Truncated: true` and the page says so.
+A listing is marked partial when Komga's page count grows (it is then read on to
+the new end), a page brings nothing new, fewer items arrive than announced, a
+count is not a whole number that fits the listing, or the 60 s run out after the
+first page. The API then sends `X-Inkpipe-Truncated: true` and the page says so.
 
-After a thumbnail runs its whole 8 s, the following ones are refused for 10 s
-without asking, so that 60 covers on a stalled server do not hold the browser's
-six connections one timeout after another. Those covers stay blank until the
-page is loaded again. A browser shares its connections between tabs, so while
-covers wait, another tab of the same browser can be delayed by up to one cover
-timeout.
+A thumbnail that runs its whole 8 s is not asked for again for 5 minutes (256
+such covers are remembered). Three different ones in a row, with no answer in
+between, refuse all covers for 10 s without asking; any answer ends that. So one
+bad cover costs one cover and a silent Komga does not hold the lane for one
+timeout after another. With one cover running at a time, healthy covers queued
+behind a silent one can still be refused once their 10 s wait is up. A browser
+shares its connections between tabs, so while covers wait, another tab of the
+same browser can be delayed by up to one cover timeout.
 
 Komga's lanes hold eight of the fourteen unlocked handlers. The waiting line for
 covers is as long as a browser has connections because a lane counts a waiting

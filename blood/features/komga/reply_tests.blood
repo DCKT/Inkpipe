@@ -51,7 +51,7 @@ test "malformed replies are refused, never guessed" {
 test "odd counts and numbers become zero instead of trapping" {
     let body = "{\"content\":[{\"id\":\"a\",\"booksCount\":-4,\"number\":\"9\",\"media\":{\"pagesCount\":1e308}}],\"totalPages\":1e400,\"totalElements\":-1}"
     let .Some(series) = parse_series(bytes(body).view_of(), "") else { assert false; return }
-    assert series.items[0].books_count == 0 && series.total_items == 0
+    assert series.items[0].books_count == 0 && series.total_items < 0
     let .Some(books) = parse_books(bytes(body).view_of(), "") else { assert false; return }
     assert books.items[0].media.pages_count == 0
     assert std.json.encode(books.items[0].number) == "0"
@@ -85,11 +85,6 @@ test "paging reads every page of an honest provider" {
 }
 
 test "paging stops on a page count that grows, repeats or lies, and says so" {
-    let growing = Paging.start()
-    assert step(mut growing, ids(["a"]).view_of(), 3, 3, ProviderLimits {}) == (true, 1)
-    assert step(mut growing, ids(["b"]).view_of(), 9, 9, ProviderLimits {}) == (false, 1)
-    assert growing.cut is .Some(.Inconsistent)
-
     let repeating = Paging.start()
     assert step(mut repeating, ids(["a"]).view_of(), 1000000, 1000000, ProviderLimits {}) == (true, 1)
     assert step(mut repeating, ids(["a"]).view_of(), 1000000, 1000000, ProviderLimits {}) == (false, 0)
@@ -102,6 +97,44 @@ test "paging stops on a page count that grows, repeats or lies, and says so" {
     let short = Paging.start()
     assert step(mut short, ids(["a"]).view_of(), 1, 9, ProviderLimits {}) == (false, 1)
     assert short.cut is .Some(.Inconsistent)
+}
+
+test "a listing that grows is read on within the bounds, and says so" {
+    let growing = Paging.start()
+    assert step(mut growing, ids(["a"]).view_of(), 2, 2, ProviderLimits {}) == (true, 1)
+    assert step(mut growing, ids(["b"]).view_of(), 3, 3, ProviderLimits {}) == (true, 1)
+    assert step(mut growing, ids(["c"]).view_of(), 3, 3, ProviderLimits {}) == (false, 1)
+    assert growing.cut is .Some(.Inconsistent)
+
+    let endless = Paging.start()
+    assert step(mut endless, ids(["a"]).view_of(), 2, 2, ProviderLimits { max_pages: 2 }) == (true, 1)
+    assert step(mut endless, ids(["b"]).view_of(), 3, 3, ProviderLimits { max_pages: 2 }) == (false, 1)
+    assert endless.cut is .Some(.Bound)
+}
+
+test "impossible counts are never taken for a complete listing" {
+    for (pages, total) in [("-5", "-1"), ("1", "-1"), ("-1", "1"), ("1e999", "1"), ("1", "1e999"),
+                           ("1.5", "1"), ("1", "0.5"), ("0", "1"), ("1", "0"), ("1", "\"1\"")] {
+        let body = "{\"content\":[{\"id\":\"a\"}],\"totalPages\":${pages},\"totalElements\":${total}}"
+        let paging = Paging.start()
+        match parse_series(bytes(body).view_of(), "") {
+            .Some(page) => {
+                let (more, kept) = step(mut paging, ids(["a"]).view_of(), page.total_pages, page.total_items, ProviderLimits {})
+                assert !more && kept == 1
+                assert paging.cut is .Some(.Inconsistent)
+            },
+            .None => assert false,
+        }
+    }
+    // A count Komga leaves out is not a wrong one.
+    let silent = Paging.start()
+    match parse_series(bytes("{\"content\":[{\"id\":\"a\"}],\"totalPages\":1}").view_of(), "") {
+        .Some(page) => {
+            let _ = step(mut silent, ids(["a"]).view_of(), page.total_pages, page.total_items, ProviderLimits {})
+            assert silent.cut is .None
+        },
+        .None => assert false,
+    }
 }
 
 test "paging holds its page, item and byte bounds" {

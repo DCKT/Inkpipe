@@ -23,8 +23,10 @@ pub struct ProviderLimits {
     pub max_cover: u64 = 5_242_880,
     /// A cover holds one of the browser's few connections while it waits.
     pub cover_timeout_ms: u64 = 8_000,
-    /// After a cover timed out, how long the next ones are refused without asking.
+    /// After several silent covers in a row, how long all are refused without asking.
     pub cover_quiet_ms: u64 = 10_000,
+    /// How long a cover that timed out is not asked for again.
+    pub cover_stall_ms: u64 = 300_000,
 }
 
 /// Messages are safe to show: they never carry the address or the API key.
@@ -85,6 +87,17 @@ priv fn count_of(value: std.json.Value) -> i64 {
     } catch { std.Malformed { .. } => 0 }
 }
 
+/// A listing's count: `INVALID` unless a whole number that is not negative.
+priv fn total_of(value: std.json.Value) -> i64 {
+    let .Number { value: found } = value else { return INVALID }
+    try {
+        let parsed = std.num.parse_f64(found.text)?
+        if !(parsed >= 0.0 && parsed < 9.0e15) { return INVALID }
+        let whole = parsed.to_i64()
+        if std.num.parse_f64("${whole}")? == parsed { whole } else { INVALID }
+    } catch { std.Malformed { .. } => INVALID }
+}
+
 priv fn zero() -> std.json.Value {
     try { std.json.decode<std.json.Value>("0")? } catch { std.json.Bad { .. } => .Null }
 }
@@ -127,11 +140,15 @@ pub fn parse_libraries(body: [u8], key: str, max: u64) -> Option<Vec<inkpipe.dom
     .Some(move out)
 }
 
+priv const INVALID: i64 = -1
+/// Komga gave no count of the whole listing.
+priv const NOT_GIVEN: i64 = -2
+
 /// One page of a listing.
 pub struct ProviderPage<T> {
     pub items: Vec<T>,
     pub total_pages: i64,
-    /// The provider's own count of the whole listing, zero when it gives none.
+    /// The provider's own count of the whole listing, negative when it gives no usable one.
     pub total_items: i64,
 }
 
@@ -141,7 +158,9 @@ priv fn page_items(body: [u8]) -> Option<(std.json.Value, i64, i64)> {
     if !(content is .List) { return .None }
     let pages = member(parsed, "totalPages")
     if !(pages is .Number) { return .None }
-    .Some((content, count_of(pages), count_of(member(parsed, "totalElements"))))
+    let items = member(parsed, "totalElements")
+    let total = if items is .Null { NOT_GIVEN } else { total_of(items) }
+    .Some((content, total_of(pages), total))
 }
 
 priv fn series_of(item: std.json.Value, key: str) -> Option<inkpipe.domain.KomgaSeries> {
@@ -215,6 +234,7 @@ pub struct Paging {
     declared: i64 = 0,
     total_items: i64 = 0,
     bytes: u64 = 0,
+    grew: bool = false,
     pub cut: Option<Cut> = .None,
 }
 
@@ -254,13 +274,21 @@ pub fn Paging.accept(
         fresh.push(new)
     }
     if paging.cut is .Some { return false }
-    let more = paging.pages.to_i64() < paging.declared
-    let grew = total_pages > paging.declared || total_items > paging.total_items
-    if more && (added == 0 || grew) {
+    if total_pages < 0 || total_items == INVALID || (ids.len > 0 && (total_pages == 0 || total_items == 0)) {
         paging.cut = .Some(.Inconsistent)
         return false
     }
-    if more {
+    // A library that grew is read to its new end, within the bounds below.
+    if total_pages > paging.declared || total_items > paging.total_items {
+        paging.grew = true
+        paging.declared = std.num.max<i64>(paging.declared, total_pages)
+        paging.total_items = std.num.max<i64>(paging.total_items, total_items)
+    }
+    if paging.pages.to_i64() < paging.declared {
+        if added == 0 {
+            paging.cut = .Some(.Inconsistent)
+            return false
+        }
         if paging.pages >= limits.max_pages || paging.seen.len() >= limits.max_items
             || paging.bytes >= limits.max_total_body {
             paging.cut = .Some(.Bound)
@@ -269,7 +297,7 @@ pub fn Paging.accept(
         return true
     }
     // The last page: fewer items than announced means some were never sent.
-    if paging.seen.len().to_i64() < paging.total_items || grew { paging.cut = .Some(.Inconsistent) }
+    if paging.seen.len().to_i64() < paging.total_items || paging.grew { paging.cut = .Some(.Inconsistent) }
     false
 }
 

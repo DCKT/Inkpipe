@@ -92,6 +92,12 @@ priv fn komga_reply(mode: str, request: str) -> std.bytes.Bytes {
         "cut" => return raw("HTTP/1.1 200 OK\r\nContent-Length: 999\r\nConnection: close\r\n\r\n[{"),
         "big" => return reply_text("200 OK", std.text.repeat(" ", 70_000)),
         "values" => return reply_text("200 OK", "[${std.text.repeat("{},", 5_000)}{}]"),
+        // Listings that are right in every way but their number of values.
+        "padded" => if line.contains("/list?") {
+            let item = if line.contains("/series/") { SERIES_ONE } else { BOOK }
+            return reply_text("200 OK", "{\"content\":[${item}],\"totalPages\":1,\"totalElements\":1,\"pad\":[${std.text.repeat("{},", 5_000)}{}]}")
+        },
+        "no-libraries" => if line.starts_with("GET /api/v1/libraries ") { return reply_text("500 Internal Server Error", "") },
         _ => (),
     }
     if line.contains("/thumbnail ") {
@@ -123,7 +129,8 @@ priv fn komga_reply(mode: str, request: str) -> std.bytes.Bytes {
     }
     if line.starts_with("POST /api/v1/books/list?") {
         if mode == "empty" { return reply_text("200 OK", page_json("", 0, 0)) }
-        if mode == "long" {
+        if mode == "liar" { return reply_text("200 OK", page_json(BOOK, 1000, 1000)) }
+        if mode == "long" || mode == "stall" {
             let first = if line.contains("?page=0&") { 5 } else if line.contains("?page=1&") { 3 } else { 1 }
             let items = if first == 1 { book_number(1) } else { "${book_number(first)},${book_number(first - 1)}" }
             return reply_text("200 OK", page_json(items, 3, 5))
@@ -134,8 +141,17 @@ priv fn komga_reply(mode: str, request: str) -> std.bytes.Bytes {
     reply_text("404 Not Found", "")
 }
 
+/// The requests each mode never answers.
+priv fn holds(mode: str, request: str) -> bool {
+    let line = std.text.split(request, "\r\n")[0].clone()
+    if mode == "slow" { return line.contains("/thumbnail ") }
+    if mode.starts_with("stuck:") { return line.contains("3/thumbnail ") }
+    if mode == "stall" { return line.contains("?page=1&") }
+    mode == "stall-all" && line.contains("?page=")
+}
+
 /// Answers one connection at a time until it is told to stop, and returns what it was asked.
-/// In `slow` mode thumbnails are never answered, and each is expected to be hung up.
+/// What a mode holds back is expected to be hung up.
 priv fn komga_fake(listener: std.os.Fd, data: str) -> Vec<str>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let seen = Vec<str>.new()
@@ -150,7 +166,10 @@ priv fn komga_fake(listener: std.os.Fd, data: str) -> Vec<str>
             } else {
                 seen.push(request.clone())
                 let mode = answering(data)
-                if mode == "slow" && request.contains("/thumbnail ") {
+                if mode.starts_with("stuck:") && request.contains("/thumbnail ") && !request.contains("3/thumbnail ") {
+                    std.sys.Clock.sleep(std.time.millis((std.text.parse_u64(mode[6..mode.len()]) ?? 0).to_i64()))
+                }
+                if holds(mode, request) {
                     held.push_linear(move socket)
                     mark("${data}/held-${held.len()}")
                 } else {
@@ -264,6 +283,15 @@ test "the API replays the legacy fixtures across provider pages and hides the ke
                         assert !reply.contains(KOMGA_KEY) && !reply.contains("127.0.0.1:${komga_port}")
                     }
                 }
+                for path in ["/api/komga/series", "/api/komga/books"] {
+                    answer_as(data, "padded")
+                    let padded = post(port, path, "{\"seriesId\":\"series-fixture\"}")
+                    assert padded.starts_with("HTTP/1.1 502 ") && padded.contains("more than 4000 values")
+                }
+                answer_as(data, "liar")
+                provide { inkpipe.komga.SavedCatalog(quick()) } {
+                    try { assert !inkpipe.komga.Catalog.series()?.complete } catch { _ => assert false }
+                }
                 answer_as(data, "fixture")
                 provide { inkpipe.komga.SavedCatalog(quick()) } {
                     try {
@@ -361,6 +389,12 @@ test "library pages filter, page, escape and keep other sites out" {
                 let cover = get(port, "/komga/cover?series=series-fixture")
                 assert cover.starts_with("HTTP/1.1 200 ") && cover.contains("Content-Type: image/jpeg\r\n")
                 assert cover.contains("Cache-Control: private, max-age=3600\r\n") && cover.contains("X-Content-Type-Options: nosniff\r\n")
+                assert cover.contains("Cross-Origin-Resource-Policy: same-origin\r\n")
+                assert cover.contains("Content-Security-Policy: default-src 'none'\r\n")
+                assert !get(port, "/settings?komgaNotConfigured=true").contains("Komga is not configured")
+                let unknown = get(port, "/komga?library=deleted")
+                assert unknown.starts_with("HTTP/1.1 404 ") && unknown.contains("That library was not found.")
+                assert unknown.contains("href=\"/komga?library=\"") && !unknown.contains("Nothing on the shelf")
                 assert get(port, "/komga/cover?series=nocover").starts_with("HTTP/1.1 404 ")
                 assert get(port, "/komga/cover").starts_with("HTTP/1.1 400 ")
                 answer_as(data, "png")
@@ -384,6 +418,20 @@ test "library pages filter, page, escape and keep other sites out" {
                 let books = get(port, "/komga/series?series=series-fixture")
                 assert std.text.count(books, "<tr id=\"b") == 5
                 assert (books.find("Title 5") ?? 0) < (books.find("Title 1") ?? 0)
+
+                answer_as(data, "liar")
+                for target in ["/komga?library=", "/komga/series?series=series-fixture"] {
+                    let partial = get(port, target)
+                    assert partial.starts_with("HTTP/1.1 200 ") && partial.contains("page counts did not add up")
+                }
+                answer_as(data, "no-libraries")
+                let untabbed = get(port, "/komga?library=")
+                assert untabbed.starts_with("HTTP/1.1 200 ") && untabbed.contains("Synthetic Sequence")
+                assert untabbed.contains("role=\"alert\"") && untabbed.contains("Komga library list failed")
+                answer_as(data, "500")
+                let lost = get(port, "/komga/series?series=series-fixture&library=&filter=a&page=2&bp=3")
+                assert lost.starts_with("HTTP/1.1 502 ")
+                assert lost.contains("href=\"/komga/series?series=series-fixture&amp;library=&amp;filter=a&amp;page=2&amp;bp=3\">Try again</a>")
 
                 answer_as(data, "hostile")
                 let hostile = get(port, "/komga?library=")
@@ -517,7 +565,7 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
     }
 }
 
-test "after one thumbnail times out the next covers are refused without asking" {
+test "three silent thumbnails in a row refuse the rest until one answers" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-quiet")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -530,7 +578,7 @@ test "after one thumbnail times out the next covers are refused without asking" 
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let limits = quick()
-        limits.cover_quiet_ms = 60_000
+        limits.cover_quiet_ms = 3_000
         answer_as(data, "slow")
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(limits, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
             scope {
@@ -539,13 +587,24 @@ test "after one thumbnail times out the next covers are refused without asking" 
                 defer stop_server(data)
                 save_komga(port, komga_port, "")
                 let fake = fork { komga_fake(komga, data) }
-                assert get(port, "/komga/cover?series=a").starts_with("HTTP/1.1 502 ")
-                answer_as(data, "fixture")
-                let refused = get(port, "/komga/cover?series=b")
+                assert cover_status(port, "a") == 502
+                // Remembered, so it is not asked for again.
+                assert cover_status(port, "a") == 503
+                assert cover_status(port, "b") == 502
+                assert cover_status(port, "c") == 502
+                let refused = get(port, "/komga/cover?series=d")
                 assert refused.starts_with("HTTP/1.1 503 ") && refused.contains("Retry-After: 5\r\n")
+                answer_as(data, "fixture")
+                await_shown(port, "e")
+                // The answer closed it: two more silent ones are each still asked.
+                answer_as(data, "slow")
+                assert cover_status(port, "f") == 502
+                assert cover_status(port, "g") == 502
+                answer_as(data, "fixture")
+                assert cover_status(port, "h") == 200
                 stop_fake(komga_port)
                 let seen = std.tasks.Task.join_ok(move fake)
-                assert seen.len() == 1
+                assert seen.len() == 7
             }
         }
     }
@@ -587,6 +646,155 @@ test "six connections asking for one cover after another are never refused" {
                 let refused = 0u64
                 std.Vec.drain_with(move readers) { move reader => refused += std.tasks.Task.join_ok(move reader) }
                 assert refused == 0
+            }
+        }
+    }
+}
+
+priv fn cover_status(port: u16, id: str) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let reply = get(port, "/komga/cover?series=${id}")
+    for status in [200u16, 404u16, 502u16, 503u16] {
+        if reply.starts_with("HTTP/1.1 ${status} ") { return status }
+    }
+    0
+}
+
+/// Asks until the cover is shown: the quiet time is the server's own clock.
+priv fn await_shown(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while cover_status(port, id) != 200 {
+        assert std.sys.Clock.now() < until
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// Twelve covers over six connections, `prefix3` among them. Returns those not shown.
+priv fn shelf_of_covers(port: u16, prefix: str) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
+    scope {
+        let readers = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        for reader in 0..6u64 {
+            readers.push_linear(fork {
+                let missed = 0u64
+                for n in [reader, reader + 6] {
+                    if cover_status(port, "${prefix}${n}") != 200 { missed += 1 }
+                }
+                missed
+            })
+        }
+        let missed = 0u64
+        std.Vec.drain_with(move readers) { move reader => missed += std.tasks.Task.join_ok(move reader) }
+        missed
+    }
+}
+
+test "one thumbnail that never answers costs one cover, however fast the others and after a reload" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-one")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(quick(), inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                save_komga(port, komga_port, "")
+                let fake = fork { komga_fake(komga, data) }
+                for (prefix, mode) in [("a", "stuck:0"), ("b", "stuck:200")] {
+                    answer_as(data, mode)
+                    assert shelf_of_covers(port, prefix) == 1
+                    // A reload asks for them all again, and the silent one is not waited on.
+                    assert shelf_of_covers(port, prefix) == 1
+                }
+                stop_fake(komga_port)
+                let seen = std.tasks.Task.join_ok(move fake)
+                for stuck in ["/series/a3/thumbnail ", "/series/b3/thumbnail "] {
+                    let asked = 0u64
+                    for request in seen { if request.contains(stuck) { asked += 1 } }
+                    assert asked == 1
+                }
+            }
+        }
+    }
+}
+
+test "a listing that runs out of time keeps what it read, or says it took too long" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-deadline")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let config = inkpipe.domain.KomgaConfig { url: "http://127.0.0.1:${komga_port}", api_key: KOMGA_KEY.clone() }
+        let limits = quick()
+        limits.deadline_ms = 1_000
+        scope {
+            let fake = fork { komga_fake(komga, data) }
+            defer std.tasks.Task.join_ok(move fake)
+            defer stop_fake(komga_port)
+            try {
+                answer_as(data, "stall")
+                let series = inkpipe.komga.list_series(config, .None, limits)?
+                assert series.items.len() == 1 && series.cut is .Some(.Bound)
+                let books = inkpipe.komga.list_books(config, "series-fixture", limits)?
+                assert books.items.len() == 2 && books.cut is .Some(.Bound)
+            } catch { _ => assert false }
+            answer_as(data, "stall-all")
+            try {
+                let _ = inkpipe.komga.list_series(config, .None, limits)?
+                assert false
+            } catch {
+                inkpipe.komga.KomgaError.Failed { message } => assert message == "Komga series list failed: it took too long",
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "a busy library page offers the same place again" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-busy")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let patient = quick()
+        patient.timeout_ms = 30_000
+        patient.deadline_ms = 60_000
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(patient, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                save_komga(port, komga_port, "")
+                answer_as(data, "stall")
+                let fake = fork { komga_fake(komga, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer stop_fake(komga_port)
+                let holding = Vec.new_linear<std.os.Fd>()
+                try {
+                    holding.push_linear(dial(port, "GET /komga?library= HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?)
+                } catch { std.sys.IoError { .. } => assert false }
+                defer close_dialed(move holding)
+                settle("${data}/held-1")
+                let shelf = get(port, "/komga?library=&filter=a&page=2")
+                assert shelf.starts_with("HTTP/1.1 503 ")
+                assert shelf.contains("href=\"/komga?library=&amp;filter=a&amp;page=2\">Try again</a>")
+                let series = get(port, "/komga/series?series=series-fixture&library=&page=2&bp=3")
+                assert series.starts_with("HTTP/1.1 503 ")
+                assert series.contains("href=\"/komga/series?series=series-fixture&amp;library=&amp;page=2&amp;bp=3\">Try again</a>")
             }
         }
     }

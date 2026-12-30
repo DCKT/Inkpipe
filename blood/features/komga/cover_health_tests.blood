@@ -1,0 +1,45 @@
+namespace inkpipe.komga
+
+priv const SECOND: u64 = 1_000_000_000
+
+test "one silent cover is remembered alone, then forgotten" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    health.timed_out("a", SECOND, limits)
+    assert health.refuses("a", 2 * SECOND)
+    assert !health.refuses("b", 2 * SECOND)
+    assert !health.refuses("a", SECOND + limits.cover_stall_ms * 1_000_000)
+    // The same cover again is no sign that Komga is silent.
+    health.timed_out("a", 2 * SECOND, limits)
+    health.timed_out("a", 3 * SECOND, limits)
+    assert !health.refuses("b", 4 * SECOND)
+}
+
+test "three different silent covers in a row stop all asking until time or an answer" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    health.timed_out("a", SECOND, limits)
+    health.timed_out("b", SECOND, limits)
+    assert !health.refuses("z", 2 * SECOND)
+    health.timed_out("c", SECOND, limits)
+    assert health.refuses("z", 2 * SECOND)
+    let later = SECOND + limits.cover_quiet_ms * 1_000_000
+    assert !health.refuses("z", later)
+    // Still unanswered, so one more is enough.
+    health.timed_out("d", later, limits)
+    assert health.refuses("z", later + 1)
+    health.answered("y")
+    assert !health.refuses("z", later + 1)
+    health.timed_out("e", later + 1, limits)
+    health.timed_out("f", later + 1, limits)
+    assert !health.refuses("z", later + 2)
+}
+
+test "the memory of silent covers is bounded" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for i in 0..600u64 { health.timed_out("s${i}", SECOND, limits) }
+    assert health.remembered() == 256
+    health.answered("s599")
+    assert health.remembered() == 255
+}
