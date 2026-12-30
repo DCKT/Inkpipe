@@ -12,13 +12,30 @@ pub fn Snapshots.new<T: std.Portable>() -> std.sync.Shared<std.sync.Mutex<Vec<Sn
 
 pub fn Snapshots.remember<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, value: T) -> Option<str>
     needs { std.sys.Random, std.sys.Clock } {
-    let token = try { std.text.show(std.Uuid.v7()?) } catch { _ => return .None }
+    let token = try { std.text.show(std.Uuid.v7()?) } catch { std.os.Errno { .. } => return .None }
     let until = std.sys.Clock.now() + LIFETIME_NS
     snapshots.with_mutex { mut recent =>
-        if recent.len() >= REMEMBERED { try { let _ = recent.remove(0)? } catch { NotFound => () } }
+        if recent.len() >= REMEMBERED { try { let _ = recent.remove(0)? } catch { NotFound => return .None } }
         recent.push(Snapshot { token: token.clone(), until, value: value.clone() })
+        .Some(token.clone())
     }
-    .Some(token)
+}
+
+/// Remove a token only after its work enters the queue. Enqueue must be non-blocking.
+pub fn Snapshots.admit<T: std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str, enqueue: () -> bool)
+    -> Option<bool> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    snapshots.with_mutex { mut recent => admit_snapshot(mut recent, token, now, enqueue) }
+}
+
+priv fn admit_snapshot<T>(mut recent: Vec<Snapshot<T>>, token: str, now: u64, enqueue: () -> bool) -> Option<bool> {
+    for i in 0..recent.len() {
+        if recent[i].token != token || recent[i].until <= now { continue }
+        if !enqueue() { return .Some(false) }
+        try { let _ = recent.remove(i)? } catch { NotFound => return .None }
+        return .Some(true)
+    }
+    .None
 }
 
 pub fn Snapshots.read<T: std.Clone + std.Portable>(snapshots: std.sync.Shared<std.sync.Mutex<Vec<Snapshot<T>>>>, token: str) -> Option<T> needs { std.sys.Clock } {
@@ -60,5 +77,18 @@ test "discovery snapshot keeps an owned value behind each bounded token" {
         assert (Snapshots.read(snapshots, one) ?? Vec<str>.new()).len() == 1
         for _ in 0..REMEMBERED { assert Snapshots.remember(snapshots, ["next release"]).is_some() }
         assert Snapshots.read(snapshots, one).is_none()
+    }
+}
+
+test "discovery admission keeps a refused token and consumes an accepted token once" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let snapshots = Snapshots.new<str>()
+        defer Snapshots.close(move snapshots)
+        let token = Snapshots.remember(snapshots, "draft") ?? ""
+        assert Snapshots.admit(snapshots, token, { => false }) == .Some(false)
+        assert Snapshots.read(snapshots, token) == .Some("draft")
+        assert Snapshots.admit(snapshots, token, { => true }) == .Some(true)
+        assert Snapshots.read(snapshots, token).is_none()
+        assert Snapshots.admit(snapshots, token, { => assert false; true }).is_none()
     }
 }
