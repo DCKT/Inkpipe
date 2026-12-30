@@ -88,8 +88,9 @@ pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked 
 }
 ```
 
-A lane runs `running` requests at once. Up to `waiting` more wait up to
-`wait_ms` (at most 10 s) for a place, then get the lane's `busy` answer; a
+A lane runs `running` requests at once and holds at most `running + waiting`,
+running or waiting. A request that cannot run at once waits up to `wait_ms` (at
+most 10 s) for a place, then gets the lane's `busy` answer; a
 client that leaves or a server that stops ends the wait. A waiting request holds
 a handler thread, so all lanes together hold at most `Limits.unlocked` (14).
 Keep the sum of `running + waiting` over every lane within that, and no lane can

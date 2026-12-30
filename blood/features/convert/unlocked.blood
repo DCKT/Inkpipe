@@ -6,7 +6,8 @@ pub struct Lane {
     pub name: str,
     /// Requests working at once.
     pub running: u64,
-    /// Further requests that may wait for one of those to finish.
+    /// Further requests that may wait for one of those to finish. The lane never holds more
+    /// than `running + waiting`.
     pub waiting: u64 = 0,
     /// Longest such wait, at most ten seconds. Then the request is refused.
     pub wait_ms: u64 = 0,
