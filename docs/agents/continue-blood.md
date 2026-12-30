@@ -7,9 +7,9 @@ Continue rebuilding Inkpipe in Blood. Start by reading AGENTS.md,
 docs/blood-migration.md (current handoff, Wave 2 and Rust converter contract),
 blood/README.md and blood/fixtures/legacy/compatibility.md. Inspect git status,
 git worktree list and the history of blood/wave-2. Preserve uncommitted work.
-C5, D1 and D2 are approved and merged, and Wave 3 is open. The owner approved
-the Koguchi design in docs/design/README.md. It is being ported on
-blood/koguchi, and D3 and D4 should start from the new shell. Check for existing blood/d* branches before
+C5, D1, D2 and the Koguchi redesign are approved and merged, and Wave 3 is open.
+D3 and D4 are next. New pages follow docs/design/README.md and
+blood/web/shell/README.md. Check for existing blood/d* branches before
 creating a worktree, and use the latest integrated state as your base.
 
 Implement the next unfinished Wave 3 row. D1-D4 depend only on C5 and can run
