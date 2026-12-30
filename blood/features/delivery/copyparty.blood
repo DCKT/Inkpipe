@@ -29,14 +29,19 @@ pub struct Listing {
     pub readable: bool,
 }
 
-/// Proof that one call made a folder, and where. Only `create_folder` builds it, and
-/// `discard_folder` takes it, so it serves once.
-pub struct CreatedFolder {
+/// Proof that one call made a folder, and where. Only `create_folder` builds it. It cannot
+/// be copied and must be used up, once: by `discard_folder` or by `CreatedFolder.keep`.
+pub linear struct CreatedFolder {
     priv config: inkpipe.domain.CopypartyConfig,
     priv folder: Folder,
 }
 
-pub enum Creation {
+/// Give up the right to delete the folder, after a delivery into it.
+pub fn CreatedFolder.keep(move created: CreatedFolder) {
+    let CreatedFolder { config: _, folder: _ } = move created
+}
+
+pub linear enum Creation {
     Created { created: CreatedFolder },
     /// The folder was there already. It is not the caller's to delete.
     Existed,
@@ -47,11 +52,21 @@ pub enum Discarded {
     Kept { reason: str },
 }
 
+/// Where a file that Copyparty confirmed in full ended up. Either way it is stored: sending
+/// it again would make a second copy.
+pub enum Upload {
+    InFolder { file: Uploaded },
+    /// Copyparty reported another place than the requested folder, or none. Volume flags that
+    /// file uploads by date, `--up-site` with a path and a folder that has the file's name
+    /// all do this.
+    Elsewhere { file: Uploaded },
+}
+
 /// A stored file, as Copyparty reported it.
 pub struct Uploaded {
     /// The name it was filed under. Copyparty renames rather than overwrite.
     pub name: str,
-    /// Its path on the Copyparty server.
+    /// Its path on the Copyparty server. Empty when Copyparty gave none.
     pub path: str,
     pub renamed: bool,
     pub bytes: u64,
@@ -172,9 +187,10 @@ priv fn note(message: str) needs { std.sys.Stdio } {
 
 /// Why an upload got no reply. A file can stop being readable part way, so only a failure to
 /// connect or to start says that nothing was sent.
-priv fn upload_fault(error: inkpipe.fetch.HttpError) -> str {
-    let kept = if never_sent(error) && !(error is .Unreadable) { "" } else { ". Copyparty may have kept an incomplete file" }
-    "Copyparty upload failed: ${transport_fault(error)}${kept}"
+priv fn upload_fault(error: inkpipe.fetch.HttpError) -> DeliveryError {
+    let message = "Copyparty upload failed: ${transport_fault(error)}"
+    if never_sent(error) && !(error is .Unreadable) { return .Failed { message: move message } }
+    .MayBeStored { message: "${message}. Copyparty may have stored all or part of the file" }
 }
 
 priv fn succeeded(status: u16) -> bool { status >= 200 && status <= 299 }
@@ -379,10 +395,10 @@ priv fn holds(listed: Contents, name: [u8]) -> bool {
     false
 }
 
-priv fn delete_request(config: inkpipe.domain.CopypartyConfig, folder: Folder, limits: CopypartyLimits)
-    needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
+priv fn delete_request(config: inkpipe.domain.CopypartyConfig, folder: Folder, query: str,
+    limits: CopypartyLimits) needs { std.sys.Process, std.sys.Clock } fails { DeliveryError } {
     let url = folder_url(config, folder)?
-    url.push("?delete")
+    url.push(query)
     let reply = send("delete", inkpipe.fetch.HttpRequest { method: .Post, url: move url, headers: headers(config) }, limits, 1_048_576)?
     if !succeeded(reply.status) { fail failed("Copyparty delete failed: HTTP ${reply.status}${reason(reply.status)}") }
 }
@@ -402,7 +418,7 @@ pub fn delete_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, lim
         fail failed("Copyparty delete failed: the folder could not be listed in full, so nothing was deleted")
     }
     if !holds(before, leaf.view_of()) { fail failed("Copyparty delete failed: there is no folder called ${folder.name()}") }
-    delete_request(config, folder, limits)?
+    delete_request(config, folder, "?delete", limits)?
     // Copyparty answers 200 even when it was not allowed to delete some of the files.
     let remains = try {
         match contents(listing_body(config, parent, true, limits)?.view_of()) {
@@ -417,31 +433,45 @@ pub fn delete_folder(config: inkpipe.domain.CopypartyConfig, folder: Folder, lim
 
 /// Remove a folder this process made, after a failed delivery, but only on a complete listing
 /// that shows nothing in it: whatever someone else has put there since stays. It is removed
-/// where it was made, whatever the settings say now. A file arriving between the look and the
-/// deletion is lost with it, and what Copyparty leaves out of the listing is not seen.
+/// where it was made, whatever the settings say now.
+///
+/// The listing leaves some files out and one can arrive after it, so Copyparty is asked to
+/// delete one file at most (`lim=1`), which leaves a folder that still holds something.
 pub fn discard_folder(move created: CreatedFolder, limits: CopypartyLimits = CopypartyLimits {}) -> Discarded
     needs { std.sys.Process, std.sys.Clock } {
     let CreatedFolder { config, folder } = move created
+    let parts = folder.parts()
+    // `create_folder` never makes the upload folder itself.
+    let leaf = parts.pop() catch { NotFound => return .Kept { reason: "it is the upload folder" } }
     try {
         let .Some(listed) = contents(listing_body(config, folder, true, limits)?.view_of()) else {
             return .Kept { reason: "Copyparty did not list it in full" }
         }
         if listed.files > 0 || listed.folders.len() > 0 { return .Kept { reason: "it is not empty" } }
-        delete_request(config, folder, limits)?
+        delete_request(config, folder, "?delete&lim=1", limits)?
+        let parent = Folder { segments: move parts }
+        let .Some(after) = contents(listing_body(config, parent, true, limits)?.view_of()) else {
+            return .Kept { reason: "whether it was removed could not be checked" }
+        }
+        if holds(after, leaf.view_of()) { return .Kept { reason: "it is still there, as it was not empty after all" } }
         .Removed
     } catch { error => .Kept { reason: delivery_message(error) } }
 }
 
-priv fn confirmation(body: [u8]) -> Option<(str, u64)> {
+/// The size Copyparty says it stored, and the address it gave the file, if any.
+priv fn confirmation(body: [u8]) -> Option<(Option<str>, u64)> {
     let .Some(parsed) = document(body) else { return .None }
     let .Object { keys, values } = move parsed else { return .None }
-    let .Some(.Str { value: address }) = member(keys.view_of(), values.view_of(), "fileurl") else { return .None }
     let .Some(.Number { value: size }) = member(keys.view_of(), values.view_of(), "filesz") else { return .None }
     let size = try { std.text.parse_u64(size.text)? } catch {
         std.Malformed { .. } => return .None,
         std.Overflow => return .None,
     }
-    .Some((address.clone(), size))
+    let address: Option<str> = match member(keys.view_of(), values.view_of(), "fileurl") {
+        .Some(.Str { value }) => .Some(value.clone()),
+        _ => .None,
+    }
+    .Some((move address, size))
 }
 
 priv fn same_parts(found: Vec<Vec<u8>>, expected: Vec<Vec<u8>>) -> bool {
@@ -475,11 +505,12 @@ priv fn readable_path(parts: Vec<Vec<u8>>) -> str {
 /// Stream the file at `path` into `folder` as `name`. The caller owns the file and keeps it
 /// unchanged meanwhile. `progress` receives rising percentages.
 ///
-/// Success means Copyparty confirmed every byte. A failed or cancelled upload can leave an
-/// incomplete file behind, because Copyparty keeps what a PUT had sent; it is not removed,
-/// since its name on the server is unknown and may belong to another file.
+/// Success means Copyparty confirmed every byte. Match the result: the file is not always
+/// where it was asked for. A failed or cancelled upload can leave all or part of the file
+/// behind, because Copyparty keeps what a PUT had sent. That is `MayBeStored`, and it is not
+/// removed, since its name on the server is unknown and may belong to another file.
 pub fn upload_file(config: inkpipe.domain.CopypartyConfig, folder: Folder, path: str, name: str,
-    limits: CopypartyLimits, progress: (u64) -> ()) -> Uploaded
+    limits: CopypartyLimits, progress: (u64) -> ()) -> Upload
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { DeliveryError } {
     if file_name_fault(name) is .Some(message) { fail DeliveryError.BadName { message: message.clone() } }
     let url = folder_url(config, folder)?
@@ -499,29 +530,29 @@ pub fn upload_file(config: inkpipe.domain.CopypartyConfig, folder: Folder, path:
             progress,
         )?
     } catch {
-        error => fail failed(upload_fault(error)),
+        error => fail upload_fault(error),
     }
     if !succeeded(reply.status) {
         let hint = if reply.status == 401 || reply.status == 403 { ". Check the password and write access" } else { "" }
-        fail failed("Copyparty upload failed: HTTP ${reply.status}${reason(reply.status)}${hint}")
+        let message = "Copyparty upload failed: HTTP ${reply.status}${reason(reply.status)}${hint}"
+        // A proxy can fail after Copyparty has stored the file.
+        if reply.status >= 500 { fail DeliveryError.MayBeStored { message: move message } }
+        fail failed(message)
     }
     let .Some((address, bytes)) = confirmation(reply.body.view_of()) else {
-        fail failed("Copyparty did not confirm the upload. Check the folder before trying again")
-    }
-    let parent = path_parts(path_of(address))
-    let last = parent.pop() catch {
-        NotFound => fail failed("Copyparty did not confirm the upload. Check the folder before trying again"),
-    }
-    let filed = std.text.from_utf8_lossy(last.view_of())
-    let asked = "${readable_path(path_parts(config.upload_path))}/${folder.name()}/${name}"
-    if !requested_parent(config, folder, parent) {
-        // A folder there with the file's name takes the upload inside itself.
-        let at = shown("${readable_path(parent)}/${filed}", asked, config.password)
-        fail failed("Copyparty upload failed: it stored the file as ${at}, not in the requested folder")
+        fail DeliveryError.MayBeStored { message: "Copyparty did not confirm the upload. Check the folder before trying again" }
     }
     if bytes != size {
         fail failed("Copyparty upload failed: it stored ${bytes} of ${size} bytes")
     }
+    let parent = path_parts(path_of(address ?? ""))
+    let last = parent.pop() catch {
+        NotFound => return .Elsewhere { file: Uploaded { name: name.clone(), path: "", renamed: false, bytes } },
+    }
+    let filed = std.text.from_utf8_lossy(last.view_of())
+    let asked = "${readable_path(path_parts(config.upload_path))}/${folder.name()}/${name}"
+    let there = requested_parent(config, folder, parent)
     let path = shown("${readable_path(parent)}/${filed}", asked, config.password)
-    Uploaded { renamed: filed != name, name: shown(filed, name, config.password), path: move path, bytes }
+    let file = Uploaded { renamed: filed != name, name: shown(filed, name, config.password), path: move path, bytes }
+    if there { .InFolder { file: move file } } else { .Elsewhere { file: move file } }
 }

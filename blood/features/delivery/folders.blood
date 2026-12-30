@@ -10,6 +10,9 @@ pub enum DeliveryError {
     /// A folder or file name that is not sent to Copyparty.
     BadName { message: str },
     Failed { message: str },
+    /// An upload failed in a way that may have left the file stored. Do not repeat it
+    /// without looking at the folder.
+    MayBeStored { message: str },
 }
 
 pub const NOT_CONFIGURED: str = "Copyparty URL not configured"
@@ -19,6 +22,7 @@ pub fn delivery_message(error: DeliveryError) -> str {
         .NotConfigured => NOT_CONFIGURED.clone(),
         .BadName { message } => message.clone(),
         .Failed { message } => message.clone(),
+        .MayBeStored { message } => message.clone(),
     }
 }
 
@@ -27,6 +31,9 @@ pub fn delivery_message(error: DeliveryError) -> str {
 priv fn segment_fault(segment: [u8]) -> Option<str> {
     if segment.len == 0 { return .Some("has an empty part between slashes") }
     if segment == b"." || segment == b".." { return .Some("cannot contain . or .. as a part") }
+    // With `--uqe` or `--og`, Copyparty reads a request holding `/.uqe/` as one for the folder
+    // above it with a query of the client's choosing, `?delete` included.
+    if segment == b".uqe" { return .Some("cannot contain .uqe, which Copyparty reads as a command") }
     if segment.len > MAX_SEGMENT { return .Some("is too long") }
     for byte in segment {
         if byte < 32 || byte == 127 { return .Some("cannot contain control characters") }

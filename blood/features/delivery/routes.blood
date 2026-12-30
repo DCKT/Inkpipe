@@ -69,6 +69,7 @@ priv fn failure(error: DeliveryError) -> http.Response {
         .NotConfigured => answer(503, Failure.CopypartyNotConfigured { message: NOT_CONFIGURED }),
         .BadName { message } => answer(502, Failure.CopypartyFolderError { message: message.clone() }),
         .Failed { message } => answer(502, Failure.CopypartyHttpError { message: message.clone() }),
+        .MayBeStored { message } => answer(502, Failure.CopypartyHttpError { message: message.clone() }),
     }
 }
 
@@ -114,8 +115,10 @@ priv fn change(limits: CopypartyLimits, req: http.Request, delete: bool) -> http
             // The name is read as a listed folder, as it was when legacy put it in the URL.
             delete_folder(config, Folder.listed(name)?, limits)?
         } else {
-            if create_folder(config, Folder.typed(name)?, limits)? is .Existed {
-                return failure(.Failed { message: "Copyparty mkdir failed: the folder already exists" })
+            match move create_folder(config, Folder.typed(name)?, limits)? {
+                // A folder made by hand stays.
+                .Created { created } => created.keep(),
+                .Existed => return failure(.Failed { message: "Copyparty mkdir failed: the folder already exists" }),
             }
         }
         // The legacy answer echoes the name as it was sent.
