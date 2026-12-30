@@ -72,6 +72,12 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   both SQLite probes, CI smoke, 1,132 Bun tests, and typecheck passed.
 - The owner approved restoring the per-result Save to AllDebrid action in
   Search and Latest for D5, using the approved button style.
+- The merged D3 and D4 worktrees were removed and their local branches
+  retained. D5 and D6 started in `../inkpipe-blood-d5` and
+  `../inkpipe-blood-d6` from `39cf3a0942113357c58e634db8c575e73f3b39bf`,
+  each with a separate `gpt-6.2-sol` at medium effort. D5 owns the shared
+  download-to-file transport. D6 starts with its provider, API and acceptance
+  tests while the owner decides on adapting the prototype dialog copy.
 
 ## D3 resolution
 
