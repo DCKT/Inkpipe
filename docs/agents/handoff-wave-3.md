@@ -12,6 +12,7 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 | `blood/d3`     | Removed after merge  | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`. |
 | `blood/d4`     | Removed after merge  | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`. |
 | `blood/e5`     | Removed after merge  | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed. |
+| `blood/f1`     | `../inkpipe-blood-f1` | Owner approved F1. Sol implementation is in progress. |
 
 D3 and D4 merged in order. The D4 merge conflict was limited to the migration plan.
 `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main` when its source changes.
@@ -283,8 +284,12 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   builds, SQLite probes, CI smoke, 1,132 Bun tests and typecheck passed. The
   merge also passed the native Telegram Milestone 3 and four Chrome widths.
   The clean E5 worktree was removed and its branch retained. The approved
-  Wave 4 work is complete. E3 browser push, two-channel acceptance and
-  Wave 5 remain pending owner approval.
+  Wave 4 work is complete. E3 browser push and two-channel acceptance remain
+  pending.
+- The owner approved F1. `gpt-6.2-sol` at medium effort started F1 on
+  `blood/f1` in `../inkpipe-blood-f1` from
+  `d47362825e66fbfaed4804026272f59370f53129`. The next Wave 5 rows still
+  require separate owner approval.
 
 ## D3 resolution
 
