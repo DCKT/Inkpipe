@@ -102,21 +102,41 @@ priv fn pause(ms: u64) needs { std.sys.Clock } {
     }
 }
 
+/// Waits to be the one poller, retrying what cannot be opened or locked. `.None` once
+/// cancelled. One line is logged however long the fault lasts.
+priv fn claim(path: str, idle_ms: u64, retry_ms: u64) -> Option<std.os.Fd>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let logged = false
+    while !std.tasks.scope_cancelled() {
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${path}/telegram.lock"), .ReadWriteCreateNoFollow, 0o600)?
+            errdefer std.sys.Fs.close_quiet(move fd)
+            while !std.tasks.scope_cancelled() {
+                let acquired = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+                    std.sys.IoError { kind: .WouldBlock, .. } => false,
+                    error => fail error,
+                }
+                if acquired { return .Some(move fd) }
+                pause(idle_ms)
+            }
+            std.sys.Fs.close_quiet(move fd)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !logged { inkpipe.convert.log_fault("telegram_lock", 0, kind) }
+                logged = true
+                pause(retry_ms)
+            },
+        }
+    }
+    .None
+}
+
 /// One poller for a data directory, including across simultaneous servers.
 /// Release ownership only after the task has left all provider calls.
 pub fn work(path: str, client: Client, idle_ms: u64 = 2_000, retry_ms: u64 = 5_000)
-    needs { Actions, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${path}/telegram.lock"), .ReadWriteCreateNoFollow, 0o600)
-        ?? return
+    needs { Actions, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let fd = claim(path, idle_ms, retry_ms) ?? return
     defer std.sys.Fs.close_quiet(move fd)
-    while !std.tasks.scope_cancelled() {
-        let acquired = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => false,
-            std.sys.IoError { .. } => return,
-        }
-        if acquired { break }
-        pause(idle_ms)
-    }
 
     let generation = inkpipe.domain.TelegramConfig {}
     let offset = 0i64

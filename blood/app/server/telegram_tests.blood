@@ -261,7 +261,7 @@ priv fn assert_callback_state(data: str) needs { inkpipe.db.Native, std.Unsafe }
 }
 
 test "Telegram callbacks reject wrong chats and replay, acknowledge and pause on successful actions, and report download outcomes" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-callbacks")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -353,7 +353,7 @@ priv fn can_lock_telegram(root: str) -> bool needs { std.sys.Fs } fails { std.sy
 }
 
 test "Telegram owns one poller per data directory, resets the offset on recipient rotation and cancels a held poll at shutdown" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-rotate")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -388,5 +388,54 @@ test "Telegram owns one poller per data directory, resets the offset on recipien
                 assert can_lock_telegram(root)?
             }
         }
+    }
+}
+
+priv layer Logged(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn eprintln(line: str) {
+        try {
+            let before = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+            std.sys.write_text(path, "${before}${line}\n")?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("the log could not be recorded"),
+            std.Malformed { .. } => std.sys.Stdio.eprintln("the log could not be read"),
+        }
+    }
+    ..
+}
+
+test "a poller that cannot open its lock says so once, retries, and takes it when it can" {
+    provide { std.os.Libc, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-lock")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let log = "${root}/log"
+        // A directory where the lock file belongs cannot be opened for writing.
+        std.sys.Fs.create_dir_mode("${root}/telegram.lock", 0o700)?
+        provide { LocalSettings(root), inkpipe.telegram.NoActions, Logged(log) } {
+            let stopping = scope {
+                let cancel = std.tasks.scope_token()
+                let worker = fork { inkpipe.telegram.work(root, inkpipe.telegram.Client {}, 10, 10) }
+                defer std.tasks.Task.join_ok(move worker)
+                defer cancel.cancel()
+                await_mark(log)?
+                // Many retries later there is still one line.
+                std.sys.Clock.sleep(std.time.millis(200))
+                std.sys.Fs.remove("${root}/telegram.lock")?
+                let until = std.sys.Clock.now() + 10_000_000_000
+                while !(std.sys.Fs.exists("${root}/telegram.lock")? && !can_lock_telegram(root)?) {
+                    assert std.sys.Clock.now() < until
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                std.sys.Clock.now()
+            }
+            assert std.sys.Clock.now() - stopping < 2_000_000_000
+        }
+        let lines = std.sys.Fs.read_text(log)?
+        assert lines.starts_with("{\"operation\":\"telegram_lock\",\"status\":0,\"kind\":\"")
+        assert std.text.split(lines.trim(), "\n").len() == 1
+        assert !lines.contains(root)
     }
 }

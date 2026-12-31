@@ -265,7 +265,7 @@ priv fn callback_save(telegram: std.os.Fd, root: str)
 
 priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd, providers: WatchActionProviders)
     needs { inkpipe.telegram.Actions, inkpipe.settings.Settings, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks,
-        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.test.Asserts }
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.test.Asserts }
     fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     fixture_alerts(data)?
     assert watch_request(port, "PUT", "/api/watches/1", r#"{"subfolder":"Shelf%20A/Series"}"#)?.starts_with("HTTP/1.1 200 ")

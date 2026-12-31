@@ -54,7 +54,8 @@ enum ConvertFailure {
 @derive(std.Json)
 struct Fault { operation: str, status: u16, kind: str }
 
-fn log_fault(operation: str, status: u16, kind: std.sys.IoKind) needs { std.sys.Stdio } {
+/// One JSON line for a fault that reaches no caller. Never carries paths or credentials.
+pub fn log_fault(operation: str, status: u16, kind: std.sys.IoKind) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(std.json.encode(Fault { operation: operation.clone(), status, kind: "${kind}" }))
 }
 

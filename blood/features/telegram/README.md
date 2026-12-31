@@ -11,7 +11,9 @@ lock. Test sends have a five-second deadline.
 The server alone polls for `callback_query` updates with a 25-second long poll
 and a 30-second request deadline. It only polls with a configured bot token
 and a numeric chat ID. One process at a time holds the data directory's
-`telegram.lock`. The server cancels and joins the poller on shutdown. Each
+`telegram.lock`. If that file cannot be opened or locked, the poller logs one JSON
+line (`telegram_lock` and the error kind, no path) and retries every five seconds.
+The server cancels and joins the poller on shutdown. Each
 reply is limited to 64 KiB, 2,500 JSON values, 32 levels of nesting and 20
 updates. It backs off five seconds after failure. The bot token goes to curl
 via stdin through the shared client. Provider error bodies never reach the
