@@ -350,9 +350,9 @@ submission. Pre-dispatch connection shedding falls outside HTTP request
 counters. Real collector interoperability, Linux and hosted CI remain
 unverified.
 
-| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                            | Review                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F2         | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. A second fresh Claude Opus at medium effort approved the fixes at `ee9a44f723a48ad09aa319b2aba34a4a054c2526` with five non-blocking findings, on the same terms. |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                    | Review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F2         | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted CI at `899f9d23d9` (run 52989937990) passed both Linux builds, packaged smokes and the systemd lifecycle with its 3001 to 3000 proxy. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. A second fresh Claude Opus at medium effort approved the fixes at `ee9a44f723a48ad09aa319b2aba34a4a054c2526` with five non-blocking findings, on the same terms. A fresh Claude Opus at medium effort reviewed the hosted test fixes at `c0bcbd1862` and returned revise; re-review pending. |
 
 F2 was committed directly on `blood/wave-2`. On arm64 macOS at `c25db9401d`,
 five locked, uncached suites passed 306/306. Pinned fetch, frozen check and
@@ -365,7 +365,7 @@ databases, foreign Hosts and Origins and a truncated backup all failed as
 they should.
 
 The owner approved fixing the six findings of that review. The fixes, approved
-at `ee9a44f723`:
+at `ee9a44f723` (what had not run is as of then):
 
 1. Backup runbook: fixed. Backups go to a private directory under the operator's
    home, a failed step leaves none, and a failed checksum stops the restore. The
@@ -403,25 +403,36 @@ since no Blood source changed. The reviewer's open findings:
 5. `systemd-analyze verify` can exit 0 despite warnings. The real start and
    restart checks carry the proof.
 
-Still unverified: Linux amd64 and arm64 builds and smokes, the 3001 to 3000
-proxy, the systemd lifecycle, the runbook on a real Ubuntu host and a real
-telemetry collector. LAN or public exposure awaits an owner decision.
+Hosted CI later passed the Linux builds, smokes, proxy and systemd lifecycle
+(below). Still unverified: the runbook on a real Ubuntu host, a real telemetry
+collector and the rest of `blood.yml` on Linux. LAN or public exposure awaits an
+owner decision.
 
 Hosted CI then ran on [PR 6](https://github.com/DCKT/Inkpipe/pull/6) at
 `899f9d23d9`. Blood Linux artifacts (both architectures: build, packaged smoke,
 systemd lifecycle) and Tests passed. Blood workspace failed its test step in
 runs 52989938041 (305/306) and 52989958056 (304/306). Its later steps have not
-run. Fixes, review pending:
+run. Fixes:
 
 1. Connection admission (product). A burst within 48 handlers and 16 waiting
    places could get 503 while handlers were idle but not yet running, because
    only the 16-place queue was counted. The server now counts open connections.
-   The new burst test fails without the fix on macOS.
-2. Cover descriptor test (test only). On Linux a waiting socket also holds an
+   A test with no handler running fails every time without the fix on macOS
+   (20/20 alone, 5/5 with the conversion package).
+2. The hosted 503 itself was not reproduced on macOS by the reviewer. The
+   admission bug is real, but the test's previous crowd not yet being released
+   explains that failure equally well. The fixes cover both: the test now waits
+   for each crowd to be released, and a second test has crowds leave while the
+   next one arrives.
+3. Cover descriptor test (test only). On Linux a waiting socket also holds an
    `eventfd`, so the fake's three held connections cost nine descriptors, not
    six (read in the Blood 0.0.25 source and matching `22 > 19`). The test now
    counts after the fake has closed its own, and allows no increase. Hosted
    Linux has to confirm this.
+
+A fresh Claude Opus at medium effort reviewed `c0bcbd1862` and returned revise:
+the product change was sound, the tests and documents needed fixes. Those are
+made; the re-review is pending.
 
 ### Wave 0 baseline
 

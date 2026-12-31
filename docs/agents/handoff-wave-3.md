@@ -372,7 +372,9 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
 - Hosted CI ran on PR 6 at `899f9d23d9`. Linux artifacts and Tests passed;
   Blood workspace failed two tests. Claude Sonnet 5.6 fixed both (connection
   admission in `features/convert/server.blood`; descriptor accounting in
-  `app/server/komga_tests.blood`), review pending. Not pushed. See
+  `app/server/komga_tests.blood`). A fresh Claude Opus at medium effort returned
+  revise at `c0bcbd1862` for the tests and documents; the fixes await re-review.
+  The hosted 503 was not reproduced on macOS. Not pushed. See
   [the plan](../blood-migration.md#wave-5-progress).
 
 ## D3 resolution
@@ -461,7 +463,7 @@ covers, the key is in no page or log.
   whether it is new. Passing that value as a listed name would target the upload
   root.
 - Ask the owner about: anything visible that the prototype does not show, browser push (E3 is
-  blocked), and every Wave 5 row. Linux and hosted CI have never run, because nothing is pushed.
+  blocked), and every Wave 5 row. Linux and hosted CI had not run then, because nothing was pushed.
 
 ## Owner's standing constraints
 
