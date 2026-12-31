@@ -480,9 +480,12 @@ A fresh Claude Opus at medium effort reviewed it and returned revise at
 2. `gates.sh quick` could print PASS for a tree that was not that commit. Fixed: a
    change of HEAD or tree during a run fails it, and a dirty start is named in the
    last line.
-3. SIGHUP freed the suite lock while the test process still ran. Fixed: each step
-   has its own process group, which HUP, INT and TERM stop before the lock is
-   released. Exercised with stub tools, not with the real toolchains.
+3. SIGHUP freed the suite lock while the test process still ran. Fixed: HUP, INT
+   and TERM stop the process groups of each step and of everything it started
+   before the lock is released. The Blood runner puts test processes in groups of
+   their own, so the step's group alone was not enough. Exercised with stub tools,
+   and by sending HUP and TERM during real quick runs on macOS: no process
+   survived. Not tried on Linux.
 4. The converter cache key in `blood.yml` omitted the build recipe. Fixed with a
    hash of `blood/Makefile`. Not run on hosted CI.
 5. The current-state page lacked the hosted results and owner decisions, and this
