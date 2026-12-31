@@ -74,7 +74,9 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc -vV
           rust=$(rustc -vV | sed -n 's/^release: //p')
-          echo "key=kcc-rust-$tree-rust-$rust-$ImageOS-$ImageVersion-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+          # The Makefile holds the build recipe.
+          recipe=$(sha256sum Makefile | cut -c1-16)
+          echo "key=kcc-rust-$tree-recipe-$recipe-rust-$rust-$ImageOS-$ImageVersion-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
 
       # For these tests only. The release workflow always builds the converter from source.
       - name: Restore the converter
