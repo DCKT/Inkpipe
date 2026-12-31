@@ -12,7 +12,7 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 | `blood/d3`     | Removed after merge  | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`. |
 | `blood/d4`     | Removed after merge  | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`. |
 | `blood/e5`     | Removed after merge  | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed. |
-| `blood/f1`     | `../inkpipe-blood-f1` | Owner approved F1. Sol implementation is in progress. |
+| `blood/f1`     | Removed after merge  | Astra approved `516b29048f`. Merged as `14aeb78719`. Integration checks passed. |
 
 D3 and D4 merged in order. The D4 merge conflict was limited to the migration plan.
 `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main` when its source changes.
@@ -322,7 +322,19 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   and 503 once each across stderr, OTLP logs and spans. The two held
   requests returned 409 after the query changed. Astra checked all 37
   legacy operations, including the three deferred push operations.
-  The full implementation gates are running before the merge.
+  Five locked, uncached implementation suites passed 306/306. Bun
+  passed 1,132 tests and typecheck. Both Wasm artifacts were verified
+  and the integrator reran both SQLite probes, the native builds and
+  CI smoke after the implementation session was interrupted.
+- F1 merged locally as `14aeb787196f3510600367412bc93f7e0318315e`. The
+  merged native probes verified both process identities and three OTLP
+  signals, no traffic with export unset, absence of fixture secrets,
+  production debug exclusion and prompt shutdown with a stalled sink.
+  Chrome passed 54 script-disabled layouts and keyboard submission.
+  Five post-merge uncached suites passed 306/306. Frozen check and lint,
+  builds, SQLite probes, CI smoke, 1,132 Bun tests and typecheck passed.
+  The clean F1 worktree was removed and its branch retained. F2 awaits
+  owner approval.
 
 ## D3 resolution
 

@@ -16,7 +16,7 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. The native watcher uses the same
 database to schedule enabled watches. Use the Bun app for normal work.
 
-C5, D1–D7, E1, E2, E4 and Telegram-only E5 are merged into `blood/wave-2`.
+C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -283,10 +283,6 @@ both SQLite probes and native CI smoke passed. All 1,132 Bun tests and
 typecheck passed with installed dependencies. Linux and hosted CI remain
 unverified.
 
-| Assignment | Evidence | Review |
-| --- | --- | --- |
-| F1 | [Operations](../blood/app/ops/) serves local API documentation, a guarded development explorer, structured job events and bounded optional OTLP for both native processes. The [A1 matrix](../blood/fixtures/legacy/compatibility.md) records 34 callable operations and three deferred browser-push operations. | Pending independent review. |
-
 ### Wave 4 progress
 
 | Assignment | Evidence | Review |
@@ -330,6 +326,25 @@ notification. Chrome passed at 320, 390, 768 and 1440 px. Live Telegram,
 Linux and hosted CI remain unverified. A crash after an external AllDebrid
 save and before the SQLite acknowledgement can leave the action eligible
 for replay under the existing schema.
+
+### Wave 5 progress
+
+| Assignment | Evidence | Review |
+| --- | --- | --- |
+| F1 | [Operations](../blood/app/ops/) provides local API docs, a development-only read-only explorer, structured job events and optional OTLP for server and watcher. The [A1 matrix](../blood/fixtures/legacy/compatibility.md) accounts for 34 callable and three deferred push operations. | `gpt-6.3-astra` at medium effort reported findings at `b769a0639ee51b2ed666b89f915c2c63e064ffcd` before the review session ended. Fresh `gpt-6.3-astra` reviews at medium effort requested changes at `57af7e9ecd968a9484034230aa14e0ca822ae8b0` and `e81587b233e1e807f773991a839f8dfd8b391176`, then approved `516b29048f1f50760f4179cabc41da20958303da` after 170/170 focused tests and independent native and Chrome checks. |
+
+F1 merged locally as `14aeb787196f3510600367412bc93f7e0318315e`. On arm64
+macOS, five locked, uncached suites passed 306/306. Pinned fetch verified
+five packages. Frozen check and lint, test child, HTTP proof, native server
+and watcher, both Wasm builds, both SQLite probes and native CI smoke passed.
+All 1,132 Bun tests and typecheck passed with installed dependencies.
+Post-merge loopback probes verified logs, metrics and traces from both
+processes, no export when unset and no synthetic secrets in telemetry.
+With a stalled receiver, 12 requests took 19 ms and the slower process
+stopped in 192 ms. Chrome passed 54 script-disabled layouts and keyboard
+submission. Pre-dispatch connection shedding falls outside HTTP request
+counters. Real collector interoperability, Linux and hosted CI remain
+unverified. F2 awaits owner approval.
 
 ### Wave 0 baseline
 
