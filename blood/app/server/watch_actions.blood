@@ -58,7 +58,6 @@ priv fn action_input(mut db: inkpipe.db.Connection, target: inkpipe.telegram.Tar
     let has_folder = (watch.fields.subfolder ?? "") != ""
     if (download && !has_folder) || (recipient.is_some() && has_folder != download) { fail WatchActionFailure.Unavailable }
     if alert.fields.acknowledged { fail WatchActionFailure.Handled(alert.fields.title.clone()) }
-    if recipient.is_some() && !watch.fields.enabled { fail WatchActionFailure.Unavailable }
     if config.alldebrid.api_key.trim() == "" || (download && config.copyparty.url.trim() == "") { fail WatchActionFailure.Failed }
     WatchActionInput { config: move config, watch: move watch, alert: move alert }
 }

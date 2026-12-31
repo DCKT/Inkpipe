@@ -35,7 +35,9 @@ recipient generation and resets its offset when the token or chat changes. A wat
 with a folder offers Download, and an empty folder offers Save to Magnet. The
 action service checks the current recipient, watch and unread alert and resolves
 its exact GUID in a fresh watch search. Changing the folder to select the other
-action makes the old button unavailable. Download uses the current folder. A
+action makes the old button unavailable. Pausing disables scheduled searches.
+An explicit click can still act on another unread alert from that watch.
+Download uses the current folder. A
 SQLite transaction creates its job, acknowledges the alert and pauses the watch
 before the provider worker starts. The worker sends its terminal outcome to the
 same recipient if that recipient is still configured. A save is acknowledged and

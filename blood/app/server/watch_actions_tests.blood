@@ -331,6 +331,40 @@ priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram:
     }
     watch_action_state(data, 2, true, false)?
     watch_action_state(data, 3, false, true)?
+    scope {
+        let fake = fork { try {
+            action_search(upstream, release_json("next-distinct-release", "magnetUrl", WATCH_ACTION_MAGNET))?
+            let notice = exchange(telegram, TEST_TOKEN, "sendMessage", TEST_OK)?
+            assert notice.contains("sm:2:4")
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move fake)
+        assert watch_request(port, "POST", "/api/watches/2/trigger")?.contains("\"matches\":1")
+    }
+    scope {
+        let sink = fork { try {
+            let next = update_json(104, "paused-save", "sm:2:4")
+            let _ = exchange(telegram, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${next}]}")?
+            let answer = exchange(telegram, TEST_TOKEN, "answerCallbackQuery", ACK_OK)?
+            assert answer.contains("paused-save") && answer.contains("Saved to magnet")
+            let _ = exchange(telegram, TEST_TOKEN, "editMessageText", TEST_OK)?
+            mark("${data}/paused-save-complete")
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move sink)
+        let fixtures = fork { try {
+            assert provider_ready(upstream, 5_000_000_000)
+            action_search(upstream, release_json("next-distinct-release", "magnetUrl", WATCH_ACTION_MAGNET))?
+            let _ = transfer_exchange(upstream, WATCH_SAVED, "GET /v4/magnet/upload?")?
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move fixtures)
+        let cancel = std.tasks.scope_token()
+        let worker = fork { inkpipe.telegram.work(data, providers.telegram, 25, 50) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        await_mark("${data}/paused-save-complete")?
+    }
+    let rows = fetch(port, "/api/watches/2/alerts")?
+    assert std.text.count(rows, "\"acknowledged\":true") == 2
+    watch_action_state(data, 2, true, false)?
 }
 
 test "watch Telegram callbacks pause at enqueue or confirmed save and persist replay safety across poller restart" {
