@@ -302,6 +302,13 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   empty download batches, omitted errors and missing response schemas.
   The session ended before a final verdict. Sol resumed from the saved
   edits. The corrected head needs all gates and a fresh Astra review.
+- A fresh `gpt-6.3-astra` at medium effort reviewed
+  `57af7e9ecd968a9484034230aa14e0ca822ae8b0`. Frozen check and lint,
+  169/169 focused tests, 30 Chrome layouts and native loopback telemetry
+  checks passed. The previous findings were resolved. Astra requested
+  changes after reproducing an undocumented 409 when a watch changes
+  during a trigger and missing request logs and metrics for three
+  rejected conversion requests. Sol is correcting those cases.
 
 ## D3 resolution
 
