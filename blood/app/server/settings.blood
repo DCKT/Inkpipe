@@ -1,62 +1,5 @@
 namespace inkpipe.server
 
-/// An operator-supplied absolute path with no traversal components.
-priv fn data_directory(root: str, create: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bad = "INKPIPE_DATA_DIR must be an absolute directory path without symlinks"
-    if root.len() < 2 || !root.starts_with("/") || root.ends_with("/") {
-        fail refused(root, bad)
-    }
-    let at = 1u64
-    while at < root.len() {
-        let end = std.text.find_byte_in(root, at, root.len(), '/')
-        let component = root[at..end]
-        if component.is_empty() || component == "." || component == ".." {
-            fail refused(root, bad)
-        }
-        let prefix = root[0..end]
-        let info = try { std.sys.Fs.lstat(prefix)? } catch {
-            std.sys.IoError { kind: .NotFound, .. } => {
-                if create && end == root.len() {
-                    std.sys.Fs.create_dir_mode(prefix, 0o700)?
-                    return
-                }
-                fail std.sys.io(.NotFound, "${prefix}: does not exist. Create the parent directory of INKPIPE_DATA_DIR")
-            },
-            error => fail error,
-        }
-        if info.kind is .Symlink { fail refused(prefix, "is a symlink. INKPIPE_DATA_DIR must be the real directory path") }
-        if !(info.kind is .Dir) { fail refused(prefix, "is not a directory") }
-        at = end + 1
-    }
-}
-
-priv fn checked_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let info = try { std.sys.Fs.lstat(path)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return false,
-        error => fail error,
-    }
-    if !(info.kind is .File) { fail refused(path, "is not a regular file. Move it away") }
-    true
-}
-
-priv fn settings_path(root: str, create: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    data_directory(root, create)?
-    let path = "${root}/inkpipe.db"
-    let existing = checked_file(path)?
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let sidecar = checked_file("${path}${suffix}")?
-        if sidecar && !existing {
-            fail refused("${path}${suffix}", "has no database beside it. Restore the database or move this file away")
-        }
-    }
-    if !existing {
-        if !create { fail std.sys.io(.NotFound, "Settings database is missing") }
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
-        std.sys.Fs.close_quiet(move fd)
-    }
-    path
-}
-
 /// Take away any access by others. Runs before this process opens the database, because
 /// closing a descriptor drops the process's SQLite locks on the file.
 priv fn make_private(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
@@ -96,7 +39,7 @@ priv fn startup_line(error: std.sys.IoError) -> str {
 
 /// Validate before starting the listener, with C2 as the single migration owner.
 pub fn init_settings(root: str) needs { std.sys.Fs, inkpipe.db.Native, std.os.Libc, std.Unsafe } fails { std.sys.IoError } {
-    let path = settings_path(root, true)?
+    let path = inkpipe.settings.settings_path(root, true)?
     // The database holds credentials. SQLite gives new sidecars the database's mode.
     for suffix in ["", "-wal", "-shm", "-journal"] { make_private("${path}${suffix}")? }
     try {
@@ -160,7 +103,7 @@ priv fn with_settings_db<R>(
     root: str,
     run: (mut inkpipe.db.Connection) -> R fails E,
 ) -> R needs { std.sys.Fs, inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError, inkpipe.db.SqliteFailure, std.Malformed, E } {
-    let path = settings_path(root, false)?
+    let path = inkpipe.settings.settings_path(root, false)?
     let db = inkpipe.db.Connection.open_existing(path, 1000)?
     defer inkpipe.db.Connection.close(move db)
     run(mut db)?

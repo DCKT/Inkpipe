@@ -20,8 +20,8 @@ the application lock or inside a SQLite transaction. Scheduled callers should
 pass `.Scheduled`, which skips paused watches. The write transaction rechecks
 the snapshot and returns only the alert rows this invocation committed. The
 transaction and the existing `(watch_id, guid)` constraint deduplicate across
-requests and processes. Callers should dispatch notifications only for the
-returned rows. E5 wires notification dispatch.
+requests and processes. The [standalone watcher](../../watcher/) dispatches only nonempty batches of
+committed rows to its notification service seam. E5 wires delivery.
 
 Matching uses case-insensitive title substrings and requires every group to
 pass. `alert_target` prefers a magnet with a valid v1 or v2 BitTorrent topic

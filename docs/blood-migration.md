@@ -288,6 +288,7 @@ unverified.
 | Assignment | Evidence | Review |
 | --- | --- | --- |
 | E1 | [Watches](../blood/features/watches/README.md) restores native CRUD, editing, acknowledgement and manual matching. Overlapping triggers admit only one alert per watch and provider GUID. The review follow-up keeps raw GUIDs private, drops Prowlarr-origin torrents at admission and validates magnets before selecting a fallback. Legacy alert reads apply the current link policy without rewriting SQLite. | `gpt-6.3-astra` at medium effort requested changes at `d72bd274ca58eda2c530018a9ad70f3a5cd27767`. A fresh `gpt-6.3-astra` at medium effort approved `3f6da3c9af3e67d5a36247e7c744edc4a1816ddc` after 8/8 focused tests and independent loopback checks. Merged as `11282c3eeba101a852a6fe584b1a258888c7cc1d`. |
+| E2 | [Native watcher](../blood/watcher/) schedules enabled watches from the shared SQLite store and dispatches committed alerts through the E5 notification seam. Fake-clock and race tests exercise cadence, refresh, and deduplication. The native smoke checks that the server keeps serving after watcher shutdown. | pending |
 
 On the E1 merge `11282c3eeba101a852a6fe584b1a258888c7cc1d`
 on arm64 macOS, five locked uncached suites passed 287/287. Pinned fetch,

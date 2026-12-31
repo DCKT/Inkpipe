@@ -2,8 +2,8 @@
 
 Use the [legacy app](../README.md) for normal operation during the
 [migration](../docs/blood-migration.md). The Blood server listens on IPv4
-loopback, searches Prowlarr and converts one book at a time. The watcher still prints its process
-name.
+loopback, searches Prowlarr and converts one book at a time. A separate [watcher](watcher/)
+checks enabled watches and records alerts in the shared SQLite database.
 
 ## Run the development server
 
@@ -95,7 +95,6 @@ blood --frozen lint
 
 blood --frozen build inkpipe.server.main -o dist/inkpipe-server
 blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
-test "$(./dist/inkpipe-watcher)" = 'Inkpipe watcher'
 
 BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
   blood --frozen build inkpipe.web --target wasm32-unknown-unknown --emit cdylib \

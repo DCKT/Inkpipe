@@ -1,6 +1,15 @@
 Package {
     name: "inkpipe.watcher"
     entry: "inkpipe.watcher.main"
-    caps: [.Stdio]
-    deps: [Dep { name: "inkpipe.domain", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "inkpipe.discovery", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.watches", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
 }

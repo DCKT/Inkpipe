@@ -1,6 +1,48 @@
 namespace inkpipe.watcher
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let name = inkpipe.domain.name()
-    std.sys.Stdio.write_out("$name watcher\n")?
+priv layer NoNotifications: Notifications {
+    fn committed(_matches: inkpipe.watches.Matches) {}
+}
+
+pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, NoNotifications } {
+        try { run()? } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Inkpipe watcher stopped: ${path}")
+                std.sys.Process.exit(1)
+            }
+        }
+    }
+}
+
+priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, Notifications, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
+        fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to the server's data directory")
+    }
+    let path = inkpipe.settings.settings_path(data, false)?
+    check_current(path)?
+    // Open before starting the worker so signals reach the supervisor.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    std.sys.Stdio.write_out("Inkpipe watcher ready\n")?
+    scope {
+        let stop = std.tasks.scope_token()
+        let worker = fork { work(path) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer stop.cancel()
+        while std.sys.Signals.try_recv(signals)?.is_none() {
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+priv fn check_current(path: str) needs { inkpipe.db.Native, std.Unsafe } fails { std.sys.IoError } {
+    try {
+        let db = inkpipe.db.Connection.open_existing(path)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.prepare_current(mut db)?
+    } catch {
+        _ => fail std.sys.io(.Invalid, "Start the server with the same INKPIPE_DATA_DIR to prepare the watch database")
+    }
 }
