@@ -19,6 +19,7 @@ struct Hub {
     /// Serialises buffered application requests and settings reads, as one reactor did.
     gate: std.sync.Mutex<u64>,
     unlocked: std.sync.Atomic<u64>,
+    connections: std.sync.Atomic<u64>,
     lanes: std.sync.Mutex<Map<str, LaneUse>>,
     /// Set once accepting has stopped. Requests still waiting for `gate` then give up.
     stopping: std.sync.Atomic<bool>,

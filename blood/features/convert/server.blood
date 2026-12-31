@@ -145,7 +145,12 @@ fn serve_pending(hub: Hub, pending: std.sync.Channel<std.os.Fd>, router: http.Ro
         try { serve_connection(hub, move peer, router)? } catch {
             std.sys.IoError { kind, .. } => log_fault("connection", 0, kind),
         }
+        free_slot(hub.connections)
     }
+}
+
+fn handler_count(limits: Limits) -> u64 {
+    std.num.min<u64>(limits.workers, WORKER_LIMIT)
 }
 
 /// Connections turned away, closed one to two ticks later.
@@ -191,16 +196,21 @@ fn drop_pending(move peer: std.os.Fd) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move peer)
 }
 
-fn accept_ready(listener: std.os.Fd, pending: std.sync.Channel<std.os.Fd>, mut shed: Shed)
+/// Admission counts the connections being served or waiting, not how fast handlers wake up.
+fn accept_ready(hub: Hub, listener: std.os.Fd, pending: std.sync.Channel<std.os.Fd>, mut shed: Shed)
     needs { std.sys.Net, std.sys.Stdio } {
     for _ in 0..ACCEPT_BATCH {
         let peer = try { std.sys.Net.accept_nonblocking(listener)? } catch {
             std.sys.IoError { .. } => return,
         }
+        if !take_slot(hub.connections, handler_count(hub.limits) + PENDING_CONNECTIONS) {
+            shed.turn_away(move peer)
+            continue
+        }
         match move pending.try_send(move peer) {
             .Ok(_) => (),
-            .Err(.Full { item }) => shed.turn_away(move item),
-            .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+            .Err(.Full { item }) => { free_slot(hub.connections); shed.turn_away(move item) },
+            .Err(.Closed { item }) => { free_slot(hub.connections); std.sys.Net.close_quiet(move item) },
         }
     }
 }
@@ -219,7 +229,7 @@ fn accept_until(hub: Hub, listener: std.os.Fd, pending: std.sync.Channel<std.os.
     }
     while !Stop.requested() {
         let _ = http.poll.wait_once(mut poll, mut events, .Some(TICK_NS))?
-        accept_ready(listener, pending, mut shed)
+        accept_ready(hub, listener, pending, mut shed)
         let now = std.sys.Clock.now()
         shed.rotate(now)
         let expired = hub.registry.with { mut registry => registry.expire(now, hub.limits.job_ttl_ns) }
@@ -279,6 +289,7 @@ pub fn serve_observed(listener: std.os.Fd, config: Config, ready: |move inkpipe.
         registry: std.sync.Mutex.new(Registry {}),
         gate: std.sync.Mutex.new(0u64),
         unlocked: std.sync.Atomic.new(0u64),
+        connections: std.sync.Atomic.new(0u64),
         lanes: std.sync.Mutex.new(Map.new<str, LaneUse>()),
         stopping: std.sync.Atomic.new(false),
         open_live: std.sync.Atomic.new(0u64),
@@ -297,13 +308,14 @@ pub fn serve_observed(listener: std.os.Fd, config: Config, ready: |move inkpipe.
         .Err(.Full { item }) => inkpipe.kcc.Worker.close(move item),
         .Err(.Closed { item }) => inkpipe.kcc.Worker.close(move item),
     }
-    let pending = std.sync.Channel.new<std.os.Fd>(PENDING_CONNECTIONS)
+    // Room for every admitted connection, including those no handler has taken up yet.
+    let pending = std.sync.Channel.new<std.os.Fd>(WORKER_LIMIT + PENDING_CONNECTIONS)
     let failed: Option<std.sys.IoError> = .None
     scope(max_concurrency = 64) {
         let cancel = std.tasks.scope_token()
         let converting = fork { run_converter(hub, handoff) }
         let handlers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..std.num.min<u64>(limits.workers, WORKER_LIMIT) {
+        for _ in 0..handler_count(limits) {
             handlers.push_linear(fork { serve_pending(hub, pending, router) })
         }
         try { accept_until(hub, listener, pending)? } catch {

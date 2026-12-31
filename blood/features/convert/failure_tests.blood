@@ -29,6 +29,20 @@ fn leave(move crowd: Vec<std.os.Fd>) needs { std.sys.Net } {
     std.Vec.drain_with(move crowd) { move fd => std.sys.Net.close_quiet(move fd) }
 }
 
+/// Everything a connection is sent until the server closes it.
+fn answer_of(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut rx, 4096)? != 0 {}
+    std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+}
+
+/// Ends the crowd's requests and waits until the server has closed every connection, so
+/// none of them still counts against what it can hold.
+fn release(crowd: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for fd in crowd { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => () } }
+    for fd in crowd { try { let _ = answer_of(fd)? } catch { std.sys.IoError { .. } => () } }
+}
+
 fn read_to_end(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let until = soon()
@@ -224,7 +238,31 @@ test "idle, partial and stalled connections delay ordinary requests only briefly
                     let asked = std.sys.Clock.now()
                     assert get(port, "/")?.status == 200
                     assert std.sys.Clock.now() - asked < within
+                    release(crowd)
                 }
+            }
+        }
+    }
+}
+
+test "a burst the handlers and backlog can hold is never turned away" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let child = test_child()?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 128 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // All waiting before the server first looks, so it accepts them faster than any handler
+        // can take one up: 48 handlers and 16 waiting, the shipped limits.
+        let burst = idle_crowd(port, 64, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        defer leave(move burst)
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
+            scope {
+                let server = fork { run_server(listener, data, child, Limits {}, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                for fd in burst { assert answer_of(fd)?.starts_with("HTTP/1.1 200 ") }
             }
         }
     }
