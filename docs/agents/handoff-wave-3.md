@@ -260,6 +260,13 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   summary after the alerts were read. Frozen lint failed on three
   `silent_catch` warnings. Sol is correcting the findings. A fresh
   review and complete checks are required on the corrected head.
+- A fresh `gpt-6.3-astra` at medium effort reviewed
+  `750c1ed5234f758332f9187a2798f55eccc699a2`. Frozen check and lint,
+  142 focused tests, both native Milestone 3 runs, and five Chrome widths
+  passed. The four previous findings were resolved. Astra requested
+  changes after reproducing that the first successful Telegram action
+  paused the watch and disabled actions on its other unread releases.
+  Sol is restoring those actions while preserving per-alert replay checks.
 
 ## D3 resolution
 
