@@ -245,6 +245,10 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   requiring the same release with a current usable link before acting
   on an alert. Use the private deduplication identity to match, and keep
   the legacy schema.
+- `gpt-6.2-sol` at medium effort started Telegram-only E5 in
+  `../inkpipe-blood-e5` on `blood/e5` at base
+  `0ddd41b7c6d62a64ee948b363232b05369289629`. The row still needs its
+  acceptance runs and independent `gpt-6.3-astra` review at medium effort.
 
 ## D3 resolution
 
