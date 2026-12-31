@@ -16,6 +16,20 @@ pub struct Watch {
     pub updated_at: str,
 }
 
+pub fn same_watch(before: Watch, after: Watch) -> bool {
+    before.id.value == after.id.value && before.updated_at == after.updated_at
+        && before.fields.query == after.fields.query && before.fields.enabled == after.fields.enabled
+        && before.fields.name == after.fields.name && before.fields.interval_seconds == after.fields.interval_seconds
+        && before.fields.subfolder == after.fields.subfolder
+        && std.json.encode(before.fields.filter_groups) == std.json.encode(after.fields.filter_groups)
+}
+
+/// The caller owns the transaction that admits or completes the alert action.
+pub fn pause_watch_in_transaction(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId)
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    db.execute("UPDATE watches SET enabled = 0 WHERE id = ?1 AND enabled = 1", [.Integer(id.value)])?
+}
+
 pub struct WatchWithUnread {
     pub watch: Watch,
     pub unread_count: i64,

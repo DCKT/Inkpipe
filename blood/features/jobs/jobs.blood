@@ -88,6 +88,8 @@ pub service Jobs {
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure }
     /// Register all titles in one commit, giving back their IDs in order.
     fn create_many(titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure }
+    /// Publish jobs inserted by another producer in a shared SQLite transaction.
+    fn published()
     /// `false` once the job has been deleted. Progress is kept between 0 and 100.
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure }
     /// Newest first.
@@ -151,6 +153,8 @@ pub layer StoredJobs(database: str, lock: i32, changes: Changes): Jobs needs { s
         bump(changes.revision)
         ids
     }
+
+    fn published() { bump(changes.revision) }
 
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
         require(claim_jobs(database, lock, changes))?

@@ -32,7 +32,8 @@ pub fn load_prowlarr(mut db: inkpipe.db.Connection) -> inkpipe.domain.ProwlarrCo
     )?
 }
 
-priv fn read_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.AppConfig
+/// Reads settings inside the caller’s existing transaction.
+pub fn read_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.AppConfig
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
     inkpipe.domain.AppConfig {
         prowlarr: load_prowlarr(mut db)?,

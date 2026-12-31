@@ -50,12 +50,7 @@ priv fn input(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, mode: M
 
 priv fn unchanged(before: MatchInput, after: MatchInput) -> bool {
     before.prowlarr.url == after.prowlarr.url && before.prowlarr.api_key == after.prowlarr.api_key
-        && before.watch.fields.query == after.watch.fields.query
-        && before.watch.fields.enabled == after.watch.fields.enabled
-        && before.watch.fields.name == after.watch.fields.name
-        && before.watch.fields.interval_seconds == after.watch.fields.interval_seconds
-        && before.watch.fields.subfolder == after.watch.fields.subfolder
-        && std.json.encode(before.watch.fields.filter_groups) == std.json.encode(after.watch.fields.filter_groups)
+        && inkpipe.store.same_watch(before.watch, after.watch)
 }
 
 priv fn encoded_hash(hash: str, length: u64, base32: bool = false) -> bool {
@@ -95,6 +90,24 @@ priv fn alert_magnet(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option
 pub fn alert_target(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
     if alert_magnet(alert.fields.magnet_url ?? "", config) is .Some(magnet) { return .Some(magnet.clone()) }
     inkpipe.discovery.public_torrent_link(alert.fields.download_url ?? "", config)
+}
+
+/// Use only a refreshed result with the exact private GUID. A protected torrent
+/// is usable server-side through the existing download path and stays out of alert rows.
+pub fn refresh_target(config: inkpipe.domain.ProwlarrConfig, watch: inkpipe.store.Watch, guid: str,
+    limits: inkpipe.discovery.ProviderLimits) -> Option<str>
+    needs { std.sys.Clock, std.sys.Process } fails { inkpipe.discovery.ProwlarrError } {
+    let found = inkpipe.discovery.find_releases(config, .Search { query: watch.fields.query.clone() }, limits)?
+    for result in found.view_of() {
+        if result.guid != guid || !inkpipe.domain.matches_filter(result.title, watch.fields.filter_groups.view_of()) { continue }
+        if alert_magnet(result.magnet_url ?? "", config) is .Some(magnet) { return .Some(magnet.clone()) }
+        let torrent = result.download_url ?? ""
+        if torrent.starts_with("https://") || torrent.starts_with("http://") {
+            let checked = inkpipe.discovery.submitted_link(torrent, config)
+            if checked != "" { return .Some(checked.clone()) }
+        }
+    }
+    .None
 }
 
 priv fn matches(found: [inkpipe.domain.ProwlarrResult], snapshot: MatchInput, at: i64) -> Vec<inkpipe.store.AlertFields> fails { RunFailure } {

@@ -1,0 +1,289 @@
+namespace inkpipe.server
+
+priv const WATCH_ACTION_MAGNET: str = "magnet:?xt=urn:btih:1111111111111111111111111111111111111111"
+priv const WATCH_STALE_MAGNET: str = "magnet:?xt=urn:btih:2222222222222222222222222222222222222222"
+priv const WATCH_SAVED: str = r#"{"status":"success","data":{"magnets":[{"id":42,"ready":true}]}}"#
+priv const TORRENT_SAVED: str = r#"{"status":"success","data":{"files":[{"id":42,"ready":true}]}}"#
+
+priv fn release_json(guid: str, kind: str, link: str) -> str {
+    "[{\"title\":\"<book>\",\"guid\":\"${guid}\",\"${kind}\":\"${link}\"}]"
+}
+
+priv fn action_search(listener: std.os.Fd, body: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let head = provider_head(mut socket)?
+    assert head.starts_with("GET /api/v1/search?") && head.contains("query=books") && head.contains("fixture-prowlarr")
+    watch_reply(mut socket, body)?
+}
+
+priv fn transfer_exchange(listener: std.os.Fd, body: str, want: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let head = provider_head(mut socket)?
+    assert head.starts_with(want) && !head.contains(WATCH_STALE_MAGNET)
+    watch_reply(mut socket, body)?
+    head
+}
+
+priv fn watch_action_state(data: str, id: i64, acknowledged: bool, enabled: bool)
+    needs { inkpipe.db.Native, std.Unsafe } fails {
+    inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound,
+} {
+    let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+    defer inkpipe.db.Connection.close(move db)
+    let watch_id = inkpipe.domain.WatchId { value: id }
+    let alert = inkpipe.store.get_alert(mut db, watch_id, inkpipe.domain.AlertId { value: id })?.get()?
+    let watch = inkpipe.store.get_watch(mut db, watch_id)?.get()?
+    assert alert.fields.acknowledged == acknowledged && watch.fields.enabled == enabled
+}
+
+priv fn with_action_server(callbacks: bool)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument,
+        inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
+    let scratch = std.test.TempDir.new_in("/tmp", "inkpipe-watch-actions")?
+    defer std.test.TempDir.close_quiet(move scratch)
+    let data = std.sys.Fs.resolve(std.test.TempDir.path(scratch))?
+    init_settings(data)?
+    let path = "${data}/inkpipe.db"
+    let upstream = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+    defer std.sys.Net.close_quiet(move upstream)
+    let upstream_port = std.sys.Net.local_port(upstream)?
+    let telegram = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+    defer std.sys.Net.close_quiet(move telegram)
+    let telegram_port = std.sys.Net.local_port(telegram)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let lock = inkpipe.jobs.open_lock(data)?
+    defer inkpipe.jobs.close_lock(lock)
+    let intake = inkpipe.download.Intake.new()
+    defer inkpipe.download.Intake.release(move intake)
+    let holder = std.sync.Shared.new_mutex(intake.share())
+    defer close_intake(move holder)
+    let transfers = std.sync.Shared.new_mutex(WatchTransfers { intake: intake.share() })
+    defer std.sync.Shared.release_mutex_with(move transfers) { move state =>
+        let WatchTransfers { intake: handle, active: _ } = move state
+        inkpipe.download.Intake.release(move handle)
+    }
+    let origin = "http://127.0.0.1:${upstream_port}"
+    let providers = WatchActionProviders {
+        prowlarr: inkpipe.discovery.ProviderLimits { timeout_ms: 5_000 },
+        debrid: inkpipe.download.Provider { origin: origin.clone(), timeout_ms: 5_000 },
+        telegram: inkpipe.telegram.Client { base: "http://127.0.0.1:${telegram_port}", request_ms: 3_000 },
+    }
+    provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser,
+        inkpipe.jobs.StoredJobs(path, lock, inkpipe.jobs.Changes.new()), inkpipe.jobs.Routes,
+        WatchDelivery(path, providers, transfers), TelegramWatchActions(path, providers, transfers), inkpipe.watches.App(path, providers.prowlarr),
+        Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive } {
+        scope {
+            let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+            let server = fork { try { serve_downloads(listener, config, holder, providers.debrid)? } catch { _ => assert false } }
+            defer std.tasks.Task.join_ok(move server)
+            defer stop_server(data)
+            let settings = """
+            {"prowlarr":{"url":"${origin}","apiKey":"fixture-prowlarr"},"alldebrid":{"apiKey":"fixture-debrid"},"copyparty":{"url":"${origin}","uploadPath":"/books"},"telegram":{"botToken":"${TEST_TOKEN}","chatId":"${TEST_CHAT}"}}
+            """
+            assert watch_request(port, "POST", "/api/settings/import", settings)?.starts_with("HTTP/1.1 200 ")
+            if callbacks { run_watch_callbacks(port, data, upstream, telegram, providers)? }
+            else { run_web_actions(port, data, upstream, telegram, providers)? }
+        }
+    }
+}
+
+priv fn protected_web_save(upstream: std.os.Fd, origin: str, data: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    action_search(upstream, release_json("same-title-different-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
+    let torrent = "${origin}/release.torrent?apikey=fixture-prowlarr"
+    action_search(upstream, release_json("stable-id", "downloadUrl", torrent))?
+    let _ = transfer_exchange(upstream, "synthetic torrent", "GET /release.torrent?apikey=fixture-prowlarr HTTP/1.1")?
+    let save = http.Socket.from_fd(std.sys.Net.accept(upstream)?)?
+    defer save.close()
+    let head = provider_head(mut save)?
+    assert head.starts_with("POST /v4/magnet/upload/file?") && head.contains("fixture-debrid")
+    assert !head.contains("fixture-prowlarr")
+    mark("${data}/save-in-flight")
+    await_mark("${data}/save-allowed")?
+    watch_reply(mut save, TORRENT_SAVED)?
+}
+
+priv fn run_web_actions(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd, providers: WatchActionProviders)
+    needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts }
+    fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
+    let created = watch_request(port, "POST", "/api/watches", r#"{"name":"Web watch","query":"books","intervalSeconds":300,"filterGroups":[]}"#)?
+    assert created.starts_with("HTTP/1.1 201 ")
+    scope {
+        let search = fork { try {
+            action_search(upstream, release_json("stable-id", "magnetUrl", WATCH_STALE_MAGNET))?
+            action_search(upstream, release_json("stable-id", "magnetUrl", WATCH_STALE_MAGNET))?
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move search)
+        let failure = fork { try {
+            let body = exchange(telegram, TEST_TOKEN, "sendMessage", "{\"ok\":false}", "502 Bad Gateway")?
+            assert body.contains("sm:1:1") && body.contains("Web watch") && !body.contains("stable-id")
+            mark("${data}/single-notification")
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move failure)
+        assert watch_request(port, "POST", "/api/watches/1/trigger")?.contains("\"matches\":1")
+        await_mark("${data}/single-notification")?
+        assert watch_request(port, "POST", "/watches/1/trigger")?.contains("matches=0")
+        assert !provider_ready(telegram, 0)
+    }
+    watch_action_state(data, 1, false, true)?
+    let path = "/watches/1/alerts/1/save"
+    let cross = raw_reply(port, "POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: https://elsewhere.invalid\r\nContent-Length: 0\r\n\r\n")
+    assert cross.starts_with("HTTP/1.1 403 ")
+    scope {
+        let fake = fork { try { protected_web_save(upstream, providers.debrid.origin, data)? } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move fake)
+        assert watch_request(port, "POST", path)?.starts_with("HTTP/1.1 409 ")
+        watch_action_state(data, 1, false, true)?
+        let pending = fork { watch_request(port, "POST", path) ?? "" }
+        settle("${data}/save-in-flight")
+        assert (watch_request(port, "POST", path) ?? "").starts_with("HTTP/1.1 409 ")
+        assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+        try { watch_action_state(data, 1, false, true)? } catch { _ => assert false }
+        mark("${data}/save-allowed")
+        assert std.tasks.Task.join_ok(move pending).contains("action=saved")
+        assert watch_request(port, "POST", path)?.contains("action=handled")
+    }
+    watch_action_state(data, 1, true, true)?
+    let created_download = watch_request(port, "POST", "/api/watches", r#"{"name":"Web download","query":"books","intervalSeconds":300,"filterGroups":[],"subfolder":"Shelf"}"#)?
+    assert created_download.starts_with("HTTP/1.1 201 ")
+    {
+        let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+        defer inkpipe.db.Connection.close(move db)
+        let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+            watch_id: inkpipe.domain.WatchId { value: 2 }, guid: "web-download", title: "Browser book", matched_at: 0,
+            magnet_url: .Some(WATCH_STALE_MAGNET),
+        })?
+    }
+    scope {
+        let fake = fork {
+            try {
+                action_search(upstream, release_json("web-download", "magnetUrl", WATCH_ACTION_MAGNET))?
+                let _ = transfer_exchange(upstream, "{}", "GET /v4/magnet/upload?")?
+            } catch { _ => assert false }
+        }
+        defer std.tasks.Task.join_ok(move fake)
+        assert watch_request(port, "POST", "/watches/2/alerts/2/download")?.contains("action=queued")
+        watch_action_state(data, 2, true, true)?
+        assert watch_request(port, "POST", "/watches/2/alerts/2/download")?.contains("action=handled")
+        let _ = wait_job_reply(port, "\"title\":\"Browser book\",\"stage\":\"FAILED\"")?
+    }
+}
+
+test "manual committed alerts notify once after Telegram failure and browser save refreshes the exact release" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_action_server(false)?
+    }
+}
+
+priv fn real_callbacks(telegram: std.os.Fd, root: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let callbacks = std.text.join([
+        update_json(100, "wrong-chat", "dl:1:1", -42), update_json(101, "download", "dl:1:1"),
+        update_json(102, "replayed-download", "dl:1:1"), update_json(103, "old-folder", "sm:3:3"),
+    ], ",")
+    let _ = exchange(telegram, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${callbacks}]}")?
+    check_callback(telegram, "download", "Download request sent", "check the Jobs page for progress")?
+    check_callback(telegram, "replayed-download", "Already downloaded", "Already downloaded")?
+    check_callback(telegram, "old-folder", "This watch action is unavailable")?
+    mark("${root}/callback-acknowledged")
+    let socket = http.Socket.from_fd(std.sys.Net.accept(telegram)?)?
+    defer socket.close()
+    let _ = telegram_request(mut socket, "/bot${TEST_TOKEN}/getUpdates")?
+    mark("${root}/callback-long-poll")
+    let outcome = exchange(telegram, TEST_TOKEN, "sendMessage", TEST_OK)?
+    assert outcome.contains("Download failed: &lt;book&gt;") && !outcome.contains(TEST_TOKEN)
+    mark("${root}/callback-outcome")
+}
+
+priv fn callback_download(listener: std.os.Fd, root: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    action_search(listener, release_json("private-fixture-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
+    assert provider_ready(listener, 5_000_000_000)
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let head = provider_head(mut socket)?
+    assert head.starts_with("GET /v4/magnet/upload?") && head.contains("1111111111111111111111111111111111111111")
+    await_mark("${root}/callback-long-poll")?
+    watch_reply(mut socket, "{}")?
+}
+
+priv fn callback_save(telegram: std.os.Fd, root: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let cb = update_json(103, "save", "sm:2:2")
+    let _ = exchange(telegram, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${cb}]}")?
+    check_callback(telegram, "save", "Saved to magnet", "Saved to magnet")?
+    mark("${root}/callback-saved")
+}
+
+priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd, providers: WatchActionProviders)
+    needs { inkpipe.telegram.Actions, inkpipe.settings.Settings, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks,
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
+    fixture_alerts(data)?
+    assert watch_request(port, "PUT", "/api/watches/3", r#"{"subfolder":"New folder"}"#)?.starts_with("HTTP/1.1 200 ")
+    scope {
+        let fixtures = fork { try { callback_download(upstream, data)? } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move fixtures)
+        let sink = fork { try { real_callbacks(telegram, data)? } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move sink)
+        let cancel = std.tasks.scope_token()
+        let worker = fork { inkpipe.telegram.work(data, providers.telegram, 25, 50) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        await_mark("${data}/callback-acknowledged")?
+        watch_action_state(data, 1, true, false)?
+        await_mark("${data}/callback-outcome")?
+        let _ = wait_job_reply(port, "\"title\":\"<book> …\",\"stage\":\"FAILED\"")?
+    }
+    scope {
+        let sink = fork { replay_batch(telegram, data) }
+        defer std.tasks.Task.join_ok(move sink)
+        let cancel = std.tasks.scope_token()
+        let worker = fork { inkpipe.telegram.work(data, providers.telegram, 25, 50) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        await_mark("${data}/replay-complete")?
+    }
+    assert !provider_ready(upstream, 0)
+    watch_action_state(data, 1, true, false)?
+    scope {
+        let fixtures = fork { try {
+            action_search(upstream, release_json("private-fixture-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
+            let save = http.Socket.from_fd(std.sys.Net.accept(upstream)?)?
+            defer save.close()
+            let head = provider_head(mut save)?
+            assert head.starts_with("GET /v4/magnet/upload?") && head.contains("1111111111111111111111111111111111111111")
+            mark("${data}/telegram-save-held")
+            await_mark("${data}/complete-telegram-save")?
+            watch_reply(mut save, WATCH_SAVED)?
+        } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move fixtures)
+        let sink = fork { try { callback_save(telegram, data)? } catch { _ => assert false } }
+        defer std.tasks.Task.join_ok(move sink)
+        let cancel = std.tasks.scope_token()
+        let worker = fork { inkpipe.telegram.work(data, providers.telegram, 25, 50) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        await_mark("${data}/telegram-save-held")?
+        watch_action_state(data, 2, false, true)?
+        assert watch_request(port, "POST", "/watches/2/alerts/2/save")?.starts_with("HTTP/1.1 409 ")
+        mark("${data}/complete-telegram-save")
+        await_mark("${data}/callback-saved")?
+    }
+    watch_action_state(data, 2, true, false)?
+    watch_action_state(data, 3, false, true)?
+}
+
+test "watch Telegram callbacks pause at enqueue or confirmed save and persist replay safety across poller restart" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_action_server(true)?
+    }
+}

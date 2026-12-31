@@ -863,6 +863,7 @@ priv layer LateJobs(calls: std.sync.Atomic<u64>, revision: std.sync.Atomic<u64>)
     fn claim() -> Ownership { .Owned }
     fn create(title: str) -> inkpipe.store.Job fails { JobFailure } { fail JobFailure.Unavailable }
     fn finish_shutdown() {}
+    fn published() {}
     fn create_many(_titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure } { fail JobFailure.Unavailable }
     fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } { false }
     fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {

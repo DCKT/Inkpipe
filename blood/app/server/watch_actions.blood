@@ -1,0 +1,173 @@
+namespace inkpipe.server
+
+priv enum WatchActionFailure { Unavailable, Handled(str), Failed }
+
+priv struct WatchActionInput {
+    config: inkpipe.domain.AppConfig,
+    watch: inkpipe.store.Watch,
+    alert: inkpipe.store.Alert,
+}
+
+priv struct WatchActionProviders {
+    prowlarr: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits {},
+    debrid: inkpipe.download.Provider,
+    telegram: inkpipe.telegram.Client,
+}
+
+priv linear struct WatchTransfers {
+    intake: inkpipe.download.Intake,
+    active: Vec<i64> = [],
+}
+
+priv layer WatchDelivery(path: str, providers: WatchActionProviders, transfers: std.sync.Shared<std.sync.Mutex<WatchTransfers>>): inkpipe.watches.Delivery
+    needs { inkpipe.db.Native, inkpipe.jobs.Jobs, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    fn committed(matches: inkpipe.watches.Matches) {
+        inkpipe.telegram.dispatch_matches(path, providers.telegram, matches.watch, matches.alerts.view_of())
+    }
+
+    fn act(target: inkpipe.telegram.Target) -> inkpipe.telegram.ActionResult {
+        act_on_watch_alert(path, providers, transfers, target, .None)
+    }
+}
+
+priv layer TelegramWatchActions(path: str, providers: WatchActionProviders, transfers: std.sync.Shared<std.sync.Mutex<WatchTransfers>>): inkpipe.telegram.Actions
+    needs { inkpipe.db.Native, inkpipe.jobs.Jobs, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    fn act(target: inkpipe.telegram.Target, recipient: inkpipe.domain.TelegramConfig) -> inkpipe.telegram.ActionResult {
+        act_on_watch_alert(path, providers, transfers, target, .Some(recipient.clone()))
+    }
+}
+
+priv fn watch_action_db<T>(path: str, mode: inkpipe.db.TransactionMode, action: (mut inkpipe.db.Connection) -> T fails E) -> T
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, E } {
+    let db = inkpipe.db.Connection.open_existing(path, 250)?
+    defer inkpipe.db.Connection.close(move db)
+    db.transaction(mode) { tx => action(mut tx)? }?
+}
+
+priv fn same_telegram(recipient: inkpipe.domain.TelegramConfig, current: inkpipe.domain.TelegramConfig) -> bool {
+    recipient.bot_token == current.bot_token && recipient.chat_id == current.chat_id
+}
+
+priv fn action_input(mut db: inkpipe.db.Connection, target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>) -> WatchActionInput
+    needs { inkpipe.db.Native, std.Unsafe } fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let config = inkpipe.store.read_config(mut db)?
+    if recipient is .Some(expected) && !same_telegram(expected, config.telegram) { fail WatchActionFailure.Unavailable }
+    let watch = inkpipe.store.get_watch(mut db, target.watch_id)? ?? fail WatchActionFailure.Unavailable
+    let alert = inkpipe.store.get_alert(mut db, watch.id, target.alert_id)? ?? fail WatchActionFailure.Unavailable
+    let download = target.action is .Download
+    let has_folder = (watch.fields.subfolder ?? "") != ""
+    if (download && !has_folder) || (recipient.is_some() && has_folder != download) { fail WatchActionFailure.Unavailable }
+    if alert.fields.acknowledged { fail WatchActionFailure.Handled(alert.fields.title.clone()) }
+    if recipient.is_some() && !watch.fields.enabled { fail WatchActionFailure.Unavailable }
+    if config.alldebrid.api_key.trim() == "" || (download && config.copyparty.url.trim() == "") { fail WatchActionFailure.Failed }
+    WatchActionInput { config: move config, watch: move watch, alert: move alert }
+}
+
+priv fn check_action(mut db: inkpipe.db.Connection, before: WatchActionInput, target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>)
+    needs { inkpipe.db.Native, std.Unsafe } fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let latest = action_input(mut db, target, recipient)?
+    if before.alert.fields.guid != latest.alert.fields.guid || !inkpipe.store.same_watch(before.watch, latest.watch)
+        || std.json.encode(before.config) != std.json.encode(latest.config) || std.tasks.scope_cancelled() { fail WatchActionFailure.Unavailable }
+}
+
+priv fn act_on_watch_alert(path: str, providers: WatchActionProviders, transfers: std.sync.Shared<std.sync.Mutex<WatchTransfers>>,
+    target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>) -> inkpipe.telegram.ActionResult
+    needs { inkpipe.db.Native, inkpipe.jobs.Jobs, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    // The jobs owner is the only server that can admit actions. One transfer at
+    // a time per watch spans both browser and Telegram. The mutex only protects
+    // the reservation list and is released before any provider call.
+    let entered = transfers.with_mutex { mut state =>
+        if state.active.contains(target.watch_id.value) { return false }
+        state.active.push(target.watch_id.value)
+        true
+    }
+    if !entered { return .Unavailable }
+    defer transfers.with_mutex { mut state =>
+        for i in 0..state.active.len() {
+            if state.active[i] != target.watch_id.value { continue }
+            let _ = state.active.remove(i) ?? target.watch_id.value
+            break
+        }
+    }
+    try {
+        let input = watch_action_db(path, .Deferred, { db => action_input(mut db, target, recipient)? })?
+        if inkpipe.jobs.Jobs.claim() != .Owned { return .Failed }
+        let link = inkpipe.watches.refresh_target(input.config.prowlarr, input.watch, input.alert.fields.guid, providers.prowlarr)?
+            ?? return .Unavailable
+        if target.action is .Download {
+            let intake = transfers.with_mutex { state => state.intake.share() }
+            defer inkpipe.download.Intake.release(move intake)
+            queue_alert_download(path, providers, intake, target, recipient, input, link)?
+        } else {
+            save_alert(path, providers.debrid, target, recipient, input, link)?
+        }
+    } catch {
+        WatchActionFailure.Unavailable => .Unavailable,
+        WatchActionFailure.Handled(title) => .AlreadyHandled { title: title.clone() },
+        _ => .Failed,
+    }
+}
+
+priv fn queue_alert_download(path: str, providers: WatchActionProviders, intake: inkpipe.download.Intake,
+    target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>, input: WatchActionInput, link: str) -> inkpipe.telegram.ActionResult
+    needs { inkpipe.db.Native, inkpipe.jobs.Jobs, std.Unsafe, std.sys.Clock }
+    fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, inkpipe.delivery.DeliveryError } {
+    let destination = inkpipe.delivery.Destination.requested(input.watch.fields.subfolder ?? "", .Some(false))?
+    if !intake.reserve() { return .Failed }
+    let committed = false
+    defer { if !committed { intake.release_place() } }
+    let title = inkpipe.download.job_title(input.alert.fields.title, input.config)
+    let job = watch_action_db(path, .Immediate, { db =>
+        check_action(mut db, input, target, recipient)?
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let job = inkpipe.store.create_job(mut db, title, now)?
+        let _ = inkpipe.store.acknowledge_alert(mut db, target.watch_id, target.alert_id)?
+        if recipient.is_some() { inkpipe.store.pause_watch_in_transaction(mut db, target.watch_id)? }
+        job.id
+    })?
+    let completion = recipient.clone().map({ move current => inkpipe.download.Completion {
+        client: providers.telegram.clone(), recipient: move current, title: title.clone(),
+    } })
+    intake.commit(inkpipe.download.new_batch(input.config, destination, [(job, link.clone())], completion))
+    committed = true
+    inkpipe.jobs.Jobs.published()
+    .Queued { title: title.clone() }
+}
+
+priv fn save_alert(path: str, provider: inkpipe.download.Provider, target: inkpipe.telegram.Target,
+    recipient: Option<inkpipe.domain.TelegramConfig>, input: WatchActionInput, link: str) -> inkpipe.telegram.ActionResult
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, inkpipe.download.Failure } {
+    watch_action_db(path, .Deferred, { db => check_action(mut db, input, target, recipient)? })?
+    if std.tasks.scope_cancelled() { return .Unavailable }
+    let _ = inkpipe.download.save(provider, input.config.alldebrid.api_key, link, { _ => () })?
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    loop {
+        try {
+            watch_action_db(path, .Immediate, { db =>
+                let alert = inkpipe.store.get_alert(mut db, target.watch_id, target.alert_id)? ?? return
+                if alert.fields.guid != input.alert.fields.guid { return }
+                let _ = inkpipe.store.acknowledge_alert(mut db, target.watch_id, target.alert_id)?
+                if recipient is .Some(expected) {
+                    let watch = inkpipe.store.get_watch(mut db, target.watch_id)? ?? return
+                    if inkpipe.store.same_watch(input.watch, watch) && same_telegram(expected, inkpipe.store.read_config(mut db)?.telegram) {
+                        inkpipe.store.pause_watch_in_transaction(mut db, target.watch_id)?
+                    }
+                }
+            })?
+            break
+        } catch {
+            inkpipe.db.SqliteFailure { code } => {
+                let error = inkpipe.db.SqliteFailure { code }
+                if error.is_locked() && std.sys.Clock.now() < deadline { continue }
+                std.sys.Stdio.eprintln("Could not record a completed watch save")
+                return .SavedUnrecorded
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Could not record a completed watch save")
+                return .SavedUnrecorded
+            },
+        }
+    }
+    .Saved { title: input.alert.fields.title.clone() }
+}

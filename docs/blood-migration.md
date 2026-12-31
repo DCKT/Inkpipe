@@ -482,6 +482,10 @@ browser push is available.
 | E4  | E1          | `features/telegram/` test message, notification formatting and server-side callback polling.                                 | Check five buttons plus overflow summary and optional public URL. Reject wrong chats and replayed actions. Verify download outcome, acknowledgement and auto-pause.              |
 | E5  | E2, E4      | Wire the same Telegram notification service to manual and scheduled matches.                                              | A folder selects download, an empty folder selects save-magnet. Exercise both actions from web and Telegram. A channel failure cannot duplicate an alert. |
 
+| Row | Wave 4 progress | Review |
+| --- | --- | --- |
+| E5 | Manual and scheduled watch runs share Telegram dispatch for committed alerts. The watch forms and Telegram callbacks share exact-GUID refresh and transfer admission. Telegram pauses on download admission or confirmed save. Browser push remains deferred. | Review pending. |
+
 **Milestone 3, Telegram scope.** Start both native processes on a fixture database. Simulate a new release,
 observe one alert and one Telegram notification, act on it via Telegram, then restart.
 Verify that the watch stays paused and the same GUID produces no second notification.

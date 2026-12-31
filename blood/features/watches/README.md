@@ -21,7 +21,8 @@ pass `.Scheduled`, which skips paused watches. The write transaction rechecks
 the snapshot and returns only the alert rows this invocation committed. The
 transaction and the existing `(watch_id, guid)` constraint deduplicate across
 requests and processes. The [standalone watcher](../../watcher/) dispatches only nonempty batches of
-committed rows to its notification service seam. E5 wires delivery.
+committed rows to the same Telegram sender as manual runs. Delivery failure
+leaves the alert committed and a repeat search cannot resend it.
 
 Matching uses case-insensitive title substrings and requires every group to
 pass. `alert_target` prefers a magnet with a valid v1 or v2 BitTorrent topic
@@ -32,12 +33,16 @@ read. Browser pages contain neither provider links nor raw alert GUIDs.
 Legacy JSON keeps its shape and uses `alert-<id>` as the stable string in
 `guid`. The raw GUID remains in SQLite for `(watch_id, guid)` deduplication.
 
-The schema is unchanged. For pre-existing alerts, reads omit links with
-recognizable credentials and links at the current Prowlarr origin. Arbitrary
-retired credentials in previously stored links or labels cannot be identified
-from the current configuration. E5 needs an explicit policy for historical
-links before sending them to a provider. E5 owns the Download and Save to
-AllDebrid controls. Browser push is pending.
+The schema is unchanged. The watch detail offers the prototype's Download
+and Save to AllDebrid forms on unread alerts with a stored safe link. Download
+requires a watch folder. Both forms route through the same alert action service
+as Telegram and use only watch and alert IDs. Before transfer the server reruns
+the watch's current search and requires a usable link for the exact persisted
+private GUID. The search result must still match the filter. A protected torrent
+can be fetched through the download pipeline without storing its URL in the
+alert. A missing, changed or linkless refreshed release leaves the alert unread.
+Browser actions acknowledge on download admission or confirmed save. Telegram
+also pauses the watch at that boundary. Browser push is pending.
 
 The server's focused Blood cases cover CRUD and minimum interval, native draft
 editing, overlapping manual requests, both link kinds, acknowledgement and

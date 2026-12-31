@@ -30,5 +30,5 @@ provider deadline and SQLite wait bounds in force.
 
 `inkpipe.watcher.Notifications.committed` receives the watch and newly
 inserted alert rows after the match transaction commits. Empty batches and
-failed runs skip the hook. The E2 entry point supplies a no-op implementation.
-E5 adds Telegram delivery. The hook has no durable delivery queue.
+failed runs skip the hook. The entry point uses the Telegram sender that the
+server uses for manual runs. The hook has no durable delivery queue.

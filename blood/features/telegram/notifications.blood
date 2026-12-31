@@ -78,12 +78,16 @@ priv fn notifications(config: inkpipe.domain.AppConfig, watch: inkpipe.store.Wat
 /// Best-effort dispatch of newly committed matches. An individual failure
 /// cannot stop the remaining messages or change the committed alert rows.
 /// Returns the count of messages Telegram accepted.
-pub fn notify_matches(client: Client, config: inkpipe.domain.AppConfig, watch: inkpipe.store.Watch, alerts: [inkpipe.store.Alert]) -> u64
+pub fn notify_matches(client: Client, config: inkpipe.domain.AppConfig, watch: inkpipe.store.Watch, alerts: [inkpipe.store.Alert],
+    eligible: (u64) -> bool) -> u64
     needs { std.sys.Clock, std.sys.Process } {
     if !configured(config.telegram) { return 0 }
     let sent = 0u64
-    for message in notifications(config, watch, alerts).view_of() {
+    let messages = notifications(config, watch, alerts)
+    for index in 0..messages.len() {
         if std.tasks.scope_cancelled() { break }
+        if !eligible(index) { continue }
+        let message = messages[index]
         let delivered = try {
             send(client, config.telegram, message.text, message.keyboard)?
             true

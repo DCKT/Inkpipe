@@ -4,6 +4,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
+        Dep { name: "inkpipe.telegram", allow_ffi: true, caps: [.Clock, .Fs, .Process, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "inkpipe.domain", caps: [] }
         Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
         Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }

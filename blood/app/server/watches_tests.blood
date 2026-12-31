@@ -18,7 +18,7 @@ priv fn with_watch_server(check: (u16, str) -> () fails E)
     let port = std.sys.Net.local_port(listener)?
     provide {
         FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser,
-        inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
+        inkpipe.watches.NoDelivery, inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
         inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive,
         inkpipe.watches.Badge("${data}/inkpipe.db"),
     } {
@@ -135,6 +135,8 @@ test "racing manual watches match across AND groups, preserve link fallback and 
             assert detail.contains("2 unread alerts") && detail.contains("&lt;!--inkpipe:jobs--&gt;") && !detail.contains("fixture-prowlarr")
             assert detail.contains("&lt;!--watches-unread--&gt;") && !detail.contains("<!--watches-unread-->")
             assert std.text.count(detail, "class=\"count watch-count\"") == 1
+            assert detail.contains("action=\"/watches/1/alerts/1/download\"")
+            assert detail.contains("action=\"/watches/1/alerts/1/save\"")
             assert watch_request(port, "POST", "/api/watches/2/alerts/1/acknowledge")?.starts_with("HTTP/1.1 404 ")
             assert watch_request(port, "POST", "/api/watches/1/alerts/1/acknowledge")?.contains("\"success\":true")
             assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":1")

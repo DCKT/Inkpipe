@@ -82,7 +82,9 @@ disables wildcard CORS.
 
 The native [Watches routes](../../features/watches/README.md) use the existing
 SQLite schema. Manual trigger requests run in a two-place provider lane, and
-local shell pages show the current unread count.
+local shell pages show the current unread count. Watch alert actions have two
+web places outside the application lock and share transfer admission with the
+Telegram callback worker.
 
 [Telegram](../../features/telegram/README.md) provides the Settings test message
 and a server-scoped callback poller. Test sends use a one-place provider lane.

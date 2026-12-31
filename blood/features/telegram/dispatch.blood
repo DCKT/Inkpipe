@@ -1,0 +1,49 @@
+namespace inkpipe.telegram
+
+priv fn delivery_config(mut db: inkpipe.db.Connection, expected: inkpipe.store.Watch) -> Option<inkpipe.domain.AppConfig>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let watch = inkpipe.store.get_watch(mut db, expected.id)? ?? return .None
+    if !inkpipe.store.same_watch(expected, watch) { return .None }
+    let config = inkpipe.store.read_config(mut db)?
+    if configured(config.telegram) && digits_for_chat(config.telegram.chat_id).is_some() { .Some(config) } else { .None }
+}
+
+priv fn unread_alert(mut db: inkpipe.db.Connection, expected: inkpipe.store.Alert) -> Option<inkpipe.store.Alert>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure } {
+    let row = inkpipe.store.get_alert(mut db, expected.fields.watch_id, expected.id)? ?? return .None
+    if row.fields.acknowledged || row.fields.guid != expected.fields.guid { .None } else { .Some(row) }
+}
+
+/// Shared server and watcher dispatch. Only committed rows passed by the match
+/// service are eligible. Delivery remains best effort and leaves those rows intact.
+pub fn dispatch_matches(path: str, client: Client, watch: inkpipe.store.Watch, alerts: [inkpipe.store.Alert])
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process } {
+    if alerts.len == 0 || std.tasks.scope_cancelled() { return }
+    let (config, eligible) = try {
+        let db = inkpipe.db.Connection.open_existing(path, 250)?
+        defer inkpipe.db.Connection.close(move db)
+        db.transaction(.Deferred) { tx =>
+            let config = delivery_config(mut tx, watch)? ?? return (Option<inkpipe.domain.AppConfig>.None, Vec<inkpipe.store.Alert>.new())
+            let eligible = Vec<inkpipe.store.Alert>.new()
+            for alert in alerts {
+                if std.tasks.scope_cancelled() { break }
+                if unread_alert(mut tx, alert)? is .Some(row) { eligible.push(row.clone()) }
+            }
+            (.Some(config), move eligible)
+        }?
+    } catch { _ => return }
+    let current = config ?? return
+    let encoded = std.json.encode(current)
+    let _ = notify_matches(client, current, watch, eligible.view_of(), { index =>
+        try {
+            let db = inkpipe.db.Connection.open_existing(path, 250)?
+            defer inkpipe.db.Connection.close(move db)
+            db.transaction(.Deferred) { tx =>
+                let config = delivery_config(mut tx, watch)? ?? return false
+                if std.json.encode(config) != encoded { return false }
+                if index < MAX_BUTTONS { return unread_alert(mut tx, eligible[index])?.is_some() }
+                true
+            }?
+        } catch { _ => false }
+    })
+}

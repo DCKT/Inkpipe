@@ -141,19 +141,27 @@ priv fn match_age(matched: i64, now: i64) -> str {
     else { "${since / 1440} d ago" }
 }
 
-priv fn alert_line(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig, now: i64) -> str {
+priv fn alert_line(alert: inkpipe.store.Alert, watch: inkpipe.store.Watch, config: inkpipe.domain.ProwlarrConfig, now: i64) -> str {
     let row = alert.fields
     let title = escape(inkpipe.discovery.public_provider_text(row.title, config.api_key))
     let indexer = escape(inkpipe.discovery.public_provider_text(row.indexer, config.api_key))
     let size = if row.size > 0.0 && row.size < 9.0e18 { inkpipe.web.shell.format_size(row.size.to_i64()) } else { "0 B" }
     let seeders = if row.seeders > 0.0 && row.seeders < 9.0e18 { row.seeders.to_i64() } else { 0 }
     let tone = inkpipe.web.shell.seeder_tone(seeders)
+    let path = "/watches/${row.watch_id.value}/alerts/${alert.id.value}"
     let no_target = if alert_target(alert, config) is .None { "<p class=\"soft\">No magnet or download link for this one.</p>" } else { "" }
-    let read = if row.acknowledged { "" } else { post_button("Mark as read", "/watches/${row.watch_id.value}/alerts/${alert.id.value}/acknowledge") }
+    let read = if row.acknowledged { "" } else { post_button("Mark as read", "${path}/acknowledge") }
+    let transfer = ""
+    if !row.acknowledged && no_target == "" {
+        if (watch.fields.subfolder ?? "") != "" {
+            transfer.push("<form method=\"post\" action=\"${path}/download\"><button class=\"button small\" type=\"submit\">Download</button></form>")
+        }
+        transfer.push(post_button("Save to AllDebrid", "${path}/save"))
+    }
     """
     <li class="watch"><div><p class="title">${title}</p><p class="facts num"><span>${size}</span>
     <span>${display_number(row.seeders)} seeders<span class="level tone ${tone}" aria-hidden="true"></span></span><span>${indexer}</span><span>Matched ${match_age(row.matched_at, now)}</span></p></div>
-    <div class="actions">${no_target}${read}</div></li>
+    <div class="actions">${no_target}${transfer}${read}</div></li>
     """
 }
 
@@ -167,7 +175,7 @@ priv fn detail_page(status: u16, watch: inkpipe.store.Watch, rows: [inkpipe.stor
     let unread = 0i64
     for row in rows {
         if !row.fields.acknowledged { unread += 1 }
-        rows_html.push(alert_line(row, config, now))
+        rows_html.push(alert_line(row, watch, config, now))
     }
     let all = if unread == 0 { "" } else { "<div class=\"end\">${post_button("Mark all as read", "${path}/alerts/acknowledge-all")}</div>" }
     let listing = if rows.len == 0 { "<p class=\"soft\">No alerts yet.</p>" } else { "<ul class=\"watch-list alert-list\">${rows_html}</ul>" }

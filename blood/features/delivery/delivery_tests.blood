@@ -515,6 +515,7 @@ priv layer Owner(owned: bool): inkpipe.jobs.Jobs {
     fn claim() -> inkpipe.jobs.Ownership { if owned { .Owned } else { .Elsewhere } }
     fn create(_title: str) -> inkpipe.store.Job fails { inkpipe.jobs.JobFailure } { fail inkpipe.jobs.JobFailure.Unavailable }
     fn finish_shutdown() {}
+    fn published() {}
     fn create_many(_titles: [str]) -> Vec<inkpipe.domain.JobId> fails { inkpipe.jobs.JobFailure } { fail inkpipe.jobs.JobFailure.Unavailable }
     fn update(_id: inkpipe.domain.JobId, _change: inkpipe.store.JobUpdate) -> bool fails { inkpipe.jobs.JobFailure } { false }
     fn list() -> Vec<inkpipe.store.Job> fails { inkpipe.jobs.JobFailure } { Vec<inkpipe.store.Job>.new() }

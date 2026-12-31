@@ -16,6 +16,7 @@ pub enum ActionResult {
     AlreadyHandled { title: str },
     Unavailable,
     Failed,
+    SavedUnrecorded,
 }
 
 /// Recheck the recipient, current watch and alert before accepting an action.
@@ -82,6 +83,7 @@ priv fn handle_callback(client: Client, config: inkpipe.domain.TelegramConfig, f
         },
         .Unavailable => ("This watch action is unavailable", Option<str>.None, ""),
         .Failed => ("Could not complete the watch action", Option<str>.None, ""),
+        .SavedUnrecorded => ("AllDebrid accepted the save, but Inkpipe could not record it. Check AllDebrid before retrying.", Option<str>.None, ""),
     }
     answer(client, config, found.id, answer_text)
     if title is .Some(label) && !std.tasks.scope_cancelled() && current_recipient(config).is_some() {
