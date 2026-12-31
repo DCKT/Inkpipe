@@ -1,6 +1,6 @@
 namespace inkpipe.web.shell
 
-priv fn html_escape(value: str) -> str {
+pub fn html_escape(value: str) -> str {
     let entities = std.text.replace(value, "&", "&amp;")
     let entities = std.text.replace(entities, "<", "&lt;")
     let entities = std.text.replace(entities, ">", "&gt;")

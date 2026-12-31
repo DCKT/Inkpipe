@@ -30,19 +30,24 @@ priv const ALERT_COLUMNS: str = "id, watch_id, guid, title, magnet_url, download
 /// row should dispatch a notification. A duplicate keeps the original row.
 pub fn insert_alert(mut db: inkpipe.db.Connection, fields: AlertFields) -> AlertInsertion
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
-    db.transaction(.Immediate) { tx =>
-        let existing = alert_id(mut tx, "SELECT id FROM watch_alerts WHERE watch_id = ?1 AND guid = ?2",
-            [.Integer(fields.watch_id.value), .Text(fields.guid.clone())])?
-        if existing is .Some(id) { return AlertInsertion { id, inserted: false } }
-        let created = alert_id(mut tx, "INSERT INTO watch_alerts
-            (watch_id, guid, title, magnet_url, download_url, size, seeders, indexer, matched_at, acknowledged)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
-            [.Integer(fields.watch_id.value), .Text(fields.guid.clone()), .Text(fields.title.clone()),
-             bind_optional_text(fields.magnet_url), bind_optional_text(fields.download_url), bind_number(fields.size)?,
-             bind_number(fields.seeders)?, .Text(fields.indexer.clone()), .Integer(fields.matched_at), bind_bool(fields.acknowledged)])?
-        let .Some(id) = created else { fail RowFailure.MissingRow }
-        AlertInsertion { id, inserted: true }
-    }?
+    db.transaction(.Immediate) { tx => insert_alert_in_transaction(mut tx, fields)? }?
+}
+
+/// The caller owns an immediate write transaction. Used to commit a match batch
+/// together with its snapshot check, and by the single-alert insertion above.
+pub fn insert_alert_in_transaction(mut db: inkpipe.db.Connection, fields: AlertFields) -> AlertInsertion
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure } {
+    let existing = alert_id(mut db, "SELECT id FROM watch_alerts WHERE watch_id = ?1 AND guid = ?2",
+        [.Integer(fields.watch_id.value), .Text(fields.guid.clone())])?
+    if existing is .Some(id) { return AlertInsertion { id, inserted: false } }
+    let created = alert_id(mut db, "INSERT INTO watch_alerts
+        (watch_id, guid, title, magnet_url, download_url, size, seeders, indexer, matched_at, acknowledged)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+        [.Integer(fields.watch_id.value), .Text(fields.guid.clone()), .Text(fields.title.clone()),
+         bind_optional_text(fields.magnet_url), bind_optional_text(fields.download_url), bind_number(fields.size)?,
+         bind_number(fields.seeders)?, .Text(fields.indexer.clone()), .Integer(fields.matched_at), bind_bool(fields.acknowledged)])?
+    let .Some(id) = created else { fail RowFailure.MissingRow }
+    AlertInsertion { id, inserted: true }
 }
 
 pub fn has_alert_for_guid(mut db: inkpipe.db.Connection, watch_id: inkpipe.domain.WatchId, guid: str) -> bool

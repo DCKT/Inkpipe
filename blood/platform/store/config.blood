@@ -23,13 +23,19 @@ pub fn update_config(mut db: inkpipe.db.Connection, edit: (mut inkpipe.domain.Ap
     }?
 }
 
+/// Reads the Prowlarr settings from the caller's current SQLite snapshot.
+pub fn load_prowlarr(mut db: inkpipe.db.Connection) -> inkpipe.domain.ProwlarrConfig
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    read_section(mut db,
+        "SELECT json_object('url', url, 'apiKey', api_key) FROM prowlarr_config WHERE id = 1",
+        move inkpipe.domain.ProwlarrConfig {},
+    )?
+}
+
 priv fn read_config(mut db: inkpipe.db.Connection) -> inkpipe.domain.AppConfig
     needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
     inkpipe.domain.AppConfig {
-        prowlarr: read_section(mut db,
-            "SELECT json_object('url', url, 'apiKey', api_key) FROM prowlarr_config WHERE id = 1",
-            move inkpipe.domain.ProwlarrConfig {},
-        )?,
+        prowlarr: load_prowlarr(mut db)?,
         alldebrid: read_section(mut db,
             "SELECT json_object('apiKey', api_key) FROM alldebrid_config WHERE id = 1",
             move inkpipe.domain.AlldebridConfig {},

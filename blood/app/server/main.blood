@@ -65,12 +65,14 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
+        inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}),
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
         inkpipe.download.App(provider, move downloads),
         inkpipe.annas.App(inkpipe.annas.Provider {}, archive_intake, move archive_snapshots),
         inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
         inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
+        inkpipe.watches.Badge("${data}/inkpipe.db"),
         // Routes that wait on the network, outside the application lock. One line per feature;
         // each claims its own and passes the rest down.
         inkpipe.convert.NoUnlocked,
@@ -79,6 +81,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         inkpipe.delivery.Concurrent,
         inkpipe.annas.Concurrent,
         inkpipe.komga.Concurrent,
+        inkpipe.watches.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)

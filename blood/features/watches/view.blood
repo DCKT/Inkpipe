@@ -1,0 +1,184 @@
+namespace inkpipe.watches
+
+priv fn escape(text: str) -> str { inkpipe.web.shell.html_escape(text) }
+
+priv fn plural(count: i64, word: str) -> str {
+    if count == 1 { "1 ${word}" } else { "${count} ${word}s" }
+}
+
+priv fn cadence(seconds: f64) -> str {
+    if seconds == 3600.0 { return "every hour" }
+    if seconds == 86_400.0 { return "every day" }
+    if seconds >= 3600.0 && seconds < 9.0e18 && std.f64.floor(seconds) == seconds && seconds.to_i64() % 3600 == 0 {
+        return "every ${seconds.to_i64() / 3600} hours"
+    }
+    if seconds >= 60.0 && seconds < 9.0e18 && std.f64.floor(seconds) == seconds && seconds.to_i64() % 60 == 0 {
+        return "every ${seconds.to_i64() / 60} minutes"
+    }
+    "every ${seconds} seconds"
+}
+
+priv fn filter_pipe(groups: [inkpipe.domain.FilterGroup]) -> str {
+    if groups.len == 0 { return "<p class=\"soft\">No filter. Every result for this search matches.</p>" }
+    let spoken = "Title filter: "
+    let gates = ""
+    for i in 0..groups.len {
+        let group = groups[i]
+        if i > 0 { spoken.push(" and ") }
+        let all = group.mode is .And
+        spoken.push(if all { "all of " } else { "any of " })
+        let style = if all { " all" } else { "" }
+        let terms = ""
+        for j in 0..group.substrings.len() {
+            let text = escape(group.substrings[j])
+            if j > 0 { spoken.push(", ") }
+            spoken.push(text)
+            terms.push("<span>${text}</span>")
+        }
+        if group.substrings.len() == 0 {
+            let empty = if all { "any title" } else { "no titles" }
+            spoken.push(empty)
+            terms.push("<span>${empty}</span>")
+        }
+        gates.push("<span class=\"gate${style}\">${terms}</span>")
+    }
+    "<p class=\"vh\">${spoken}</p><div class=\"pipe\" aria-hidden=\"true\"><span class=\"word\">Title</span>${gates}<span class=\"word\">Alert</span></div>"
+}
+
+priv fn post_button(label: str, target: str, label_for: str = "") -> str {
+    let aria = if label_for == "" { "" } else { " aria-label=\"${label} ${escape(label_for)}\"" }
+    "<form method=\"post\" action=\"${target}\"><button class=\"button line small\" type=\"submit\"${aria}>${label}</button></form>"
+}
+
+priv fn watch_card(row: inkpipe.store.WatchWithUnread) -> str {
+    let watch = row.watch
+    let path = "/watches/${watch.id.value}"
+    let name = escape(watch.fields.name)
+    let query = escape(watch.fields.query)
+    let interval = if watch.fields.enabled { cadence(watch.fields.interval_seconds) } else { "Paused" }
+    let destination = if watch.fields.subfolder is .Some(folder) && folder != "" {
+        "Downloads to ${escape(folder)}"
+    } else { "Saves matches to AllDebrid" }
+    let unread = if row.unread_count > 0 { "<p><span class=\"unread rev\">${row.unread_count} unread</span></p>" } else { "" }
+    let read = if row.unread_count > 0 { "<a class=\"button small\" href=\"${path}\">Read alerts</a>" } else { "" }
+    let state = if watch.fields.enabled { "" } else { " paused" }
+    let toggle = if watch.fields.enabled { post_button("Pause", "${path}/pause", watch.fields.name) }
+        else { post_button("Resume", "${path}/resume", watch.fields.name) }
+    """
+    <article class="watch${state}"><div><h2><a href="${path}">${name}</a></h2>${unread}
+    <p class="facts"><span>Searches “${query}”</span><span>${interval}</span><span>${destination}</span></p></div>
+    <div>${filter_pipe(watch.fields.filter_groups.view_of())}</div>
+    <div class="actions">${read}${post_button("Run now", "${path}/trigger", watch.fields.name)}${toggle}
+    <a class="button line small" href="${path}#edit">Edit</a></div></article>
+    """
+}
+
+priv fn watch_list(rows: [inkpipe.store.WatchWithUnread]) -> http.Response {
+    let content = ""
+    let unread = 0i64
+    for row in rows {
+        unread += row.unread_count
+        content.push(watch_card(row))
+    }
+    if rows.len == 0 { content = "<p class=\"lede soft\">No watches yet.</p>" }
+    let watches = if rows.len == 1 { "1 watch" } else { "${rows.len} watches" }
+    inkpipe.web.shell.watches_page(200, "Watches", """
+    <div class="bar"><p><strong>${watches}</strong>, ${plural(unread, "unread alert")}</p>
+    <a class="button end" href="/watches/new">Create a watch</a></div>
+    <div class="watch-list">${content}</div>
+    """)
+}
+
+priv fn group_editor(group: inkpipe.domain.FilterGroup, number: u64) -> str {
+    let key = "g${number}"
+    let any = if group.mode is .Or { " checked" } else { "" }
+    let all = if group.mode is .And { " checked" } else { "" }
+    let terms = ""
+    for i in 0..group.substrings.len() {
+        let value = escape(group.substrings[i])
+        let input = "${key}-t${i}"
+        terms.push("""
+        <div class="term"><input type="text" name="${input}" value="${value}" aria-label="Group ${number}, text ${i + 1}">
+        <button class="button line small" type="submit" name="remove" value="${input}" formnovalidate aria-label="Remove text ${i + 1} from group ${number}">Remove</button></div>
+        """)
+    }
+    """
+    <fieldset class="group"><legend>Group ${number}</legend><div class="actions">
+    <label class="check"><input type="radio" name="${key}" value="OR"${any}> Any of these is enough</label>
+    <label class="check"><input type="radio" name="${key}" value="AND"${all}> All of these are needed</label></div>
+    ${terms}<div class="actions group-actions">
+    <button class="button line small" type="submit" name="add" value="${key}" formnovalidate>Add text</button>
+    <button class="button line small" type="submit" name="remove" value="${key}" formnovalidate>Remove group</button></div></fieldset>
+    """
+}
+
+priv fn editor(draft: Draft, path: str, caption: str) -> str {
+    let groups = ""
+    for i in 0..draft.groups.len() { groups.push(group_editor(draft.groups[i], i + 1)) }
+    """
+    <form class="watch-form" method="post" action="${path}">
+    <button type="submit" hidden>${caption}</button>
+    <div class="fields">
+    <div class="wide"><label for="wn">Name</label><input id="wn" name="name" type="text" value="${escape(draft.name)}" required></div>
+    <div class="wide"><label for="wq">Prowlarr search</label><input id="wq" name="query" type="text" value="${escape(draft.query)}" required></div>
+    <div><label for="wi">Check every (seconds)</label><input id="wi" name="interval" type="number" min="300" step="any" value="${escape(draft.interval)}" aria-describedby="wi-hint" required><p class="hint" id="wi-hint">At least 300.</p></div>
+    <div><label for="wf">Copyparty folder</label><input id="wf" name="folder" type="text" value="${escape(draft.folder)}" aria-describedby="wf-hint"><p class="hint" id="wf-hint">Leave empty to only save to AllDebrid.</p></div>
+    </div><h3>Title filters</h3>${groups}
+    <div class="actions group-actions"><button class="button line small" type="submit" name="add" value="group" formnovalidate>Add a group</button></div>
+    <div class="actions watch-save"><button class="button" type="submit">${caption}</button><a class="button line" href="/watches">Cancel</a></div></form>
+    """
+}
+
+priv fn create_page(status: u16, draft: Draft, message: str = "") -> http.Response {
+    inkpipe.web.shell.watches_page(status, "Create a watch", "<p class=\"lede\"><a href=\"/watches\">Watches</a></p>${editor(draft, "/watches/new", "Create a watch")}", message, true)
+}
+
+priv fn match_age(matched: i64, now: i64) -> str {
+    let since = if now > matched && matched >= 0 { (now - matched) / 60_000 } else { 0 }
+    if since < 1 { "just now" }
+    else if since < 60 { "${since} min ago" }
+    else if since < 1440 { "${since / 60} h ago" }
+    else { "${since / 1440} d ago" }
+}
+
+priv fn alert_line(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig, now: i64) -> str {
+    let row = alert.fields
+    let title = escape(inkpipe.discovery.public_provider_text(row.title, config.api_key))
+    let indexer = escape(inkpipe.discovery.public_provider_text(row.indexer, config.api_key))
+    let size = if row.size > 0.0 && row.size < 9.0e18 { inkpipe.web.shell.format_size(row.size.to_i64()) } else { "0 B" }
+    let seeders = if row.seeders > 0.0 && row.seeders < 9.0e18 { row.seeders.to_i64() } else { 0 }
+    let tone = inkpipe.web.shell.seeder_tone(seeders)
+    let no_target = if alert_target(alert, config) is .None { "<p class=\"soft\">No magnet or download link for this one.</p>" } else { "" }
+    let read = if row.acknowledged { "" } else { post_button("Mark as read", "/watches/${row.watch_id.value}/alerts/${alert.id.value}/acknowledge") }
+    """
+    <li class="watch"><div><p class="title">${title}</p><p class="facts num"><span>${size}</span>
+    <span>${display_number(row.seeders)} seeders<span class="level tone ${tone}" aria-hidden="true"></span></span><span>${indexer}</span><span>Matched ${match_age(row.matched_at, now)}</span></p></div>
+    <div class="actions">${no_target}${read}</div></li>
+    """
+}
+
+priv fn detail_page(status: u16, watch: inkpipe.store.Watch, rows: [inkpipe.store.Alert], config: inkpipe.domain.ProwlarrConfig,
+    now: i64, draft: Option<Draft> = .None, message: str = "") -> http.Response {
+    let path = "/watches/${watch.id.value}"
+    let query = escape(watch.fields.query)
+    let frequency = cadence(watch.fields.interval_seconds)
+    let summary = if watch.fields.enabled { "Searches “${query}” ${frequency}." } else { "Paused. Searches “${query}” ${frequency} when enabled." }
+    let rows_html = ""
+    let unread = 0i64
+    for row in rows {
+        if !row.fields.acknowledged { unread += 1 }
+        rows_html.push(alert_line(row, config, now))
+    }
+    let all = if unread == 0 { "" } else { "<div class=\"end\">${post_button("Mark all as read", "${path}/alerts/acknowledge-all")}</div>" }
+    let listing = if rows.len == 0 { "<p class=\"soft\">No alerts yet.</p>" } else { "<ul class=\"watch-list alert-list\">${rows_html}</ul>" }
+    let deletion = """
+    <details class="watch-delete"><summary>Delete watch</summary><form method="post" action="${path}/delete">
+    <p>Delete this watch and all its alerts?</p><button class="button small" type="submit">Yes, delete watch</button></form></details>
+    """
+    inkpipe.web.shell.watches_page(status, watch.fields.name, """
+    <p class="lede"><a href="/watches">Watches</a>. ${summary}</p>
+    <div class="watch-filter">${filter_pipe(watch.fields.filter_groups.view_of())}</div>
+    <div class="split"><section aria-labelledby="al"><div class="bar"><h2 id="al">${plural(unread, "unread alert")}</h2>${all}</div>${listing}</section>
+    <section id="edit" aria-labelledby="ed"><h2 id="ed">Edit this watch</h2>${editor(draft ?? draft_of(watch), "${path}#edit", "Save changes")}${deletion}</section></div>
+    """, message, true)
+}

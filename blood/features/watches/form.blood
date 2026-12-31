@@ -1,0 +1,108 @@
+namespace inkpipe.watches
+
+priv struct Draft {
+    name: str = "",
+    query: str = "",
+    interval: str = "3600",
+    folder: str = "",
+    groups: Vec<inkpipe.domain.FilterGroup> = [],
+    editing: bool = false,
+}
+
+priv fn display_number(value: f64) -> str {
+    if value > -9.0e18 && value < 9.0e18 && std.f64.floor(value) == value { "${value.to_i64()}" }
+    else { "${value}" }
+}
+
+priv fn draft_of(watch: inkpipe.store.Watch) -> Draft {
+    Draft {
+        name: watch.fields.name.clone(), query: watch.fields.query.clone(), interval: display_number(watch.fields.interval_seconds),
+        folder: watch.fields.subfolder.clone() ?? "", groups: watch.fields.filter_groups.clone(),
+    }
+}
+
+priv fn parse_form(req: http.Request) -> Draft fails { BadRequest } {
+    if !media_is(req, "application/x-www-form-urlencoded") { fail BadRequest.ContentType }
+    let body = try { std.bytes.to_str(req.body_bytes())? } catch { _ => fail BadRequest.Shape }
+    let params = Map.new<str, str>()
+    let at = 0u64
+    while at < body.len() {
+        let param = try { std.url.next_param(body, mut at)? } catch {
+            NotFound => break,
+            _ => fail BadRequest.Shape,
+        }
+        if params.contains(param.key) { fail BadRequest.Shape }
+        params.insert(param.key.clone(), param.value.clone())
+    }
+    let name = params.lookup("name") ?? fail BadRequest.Shape
+    let query = params.lookup("query") ?? fail BadRequest.Shape
+    let interval = params.lookup("interval") ?? fail BadRequest.Shape
+    let folder = params.lookup("folder") ?? fail BadRequest.Shape
+    let add = params.lookup("add") ?? ""
+    let remove = params.lookup("remove") ?? ""
+    if add != "" && remove != "" { fail BadRequest.Shape }
+    let editing = add != "" || remove != ""
+    let applied = !editing
+    let consumed = 4u64 + (if editing { 1u64 } else { 0u64 })
+    let groups = Vec<inkpipe.domain.FilterGroup>.new()
+    let number = 1u64
+    while params.lookup("g${number}") is .Some(mode) {
+        let group = "g${number}"
+        consumed += 1
+        number += 1
+        let mode = match mode {
+            "AND" => inkpipe.domain.FilterMode.And,
+            "OR" => inkpipe.domain.FilterMode.Or,
+            _ => fail BadRequest.Shape,
+        }
+        let substrings = Vec<str>.new()
+        let position = 0u64
+        while params.lookup("${group}-t${position}") is .Some(term) {
+            let key = "${group}-t${position}"
+            position += 1
+            consumed += 1
+            if remove == key { applied = true } else { substrings.push(term.clone()) }
+        }
+        if remove == group {
+            applied = true
+            continue
+        }
+        if add == group {
+            substrings.push("")
+            applied = true
+        }
+        groups.push(inkpipe.domain.FilterGroup { mode, substrings: move substrings })
+    }
+    if add == "group" {
+        groups.push(inkpipe.domain.FilterGroup { mode: .Or, substrings: [""] })
+        applied = true
+    }
+    if !applied || consumed != params.len() { fail BadRequest.Shape }
+    Draft { name: move name, query: move query, interval: move interval, folder: move folder, groups: move groups, editing }
+}
+
+struct FormFailure { message: str }
+
+priv fn watch_fields(draft: Draft) -> inkpipe.store.WatchFields fails { FormFailure } {
+    let name = draft.name.trim()
+    let query = draft.query.trim()
+    let folder = draft.folder.trim()
+    if name == "" || query == "" { fail FormFailure { message: "Enter a name and a Prowlarr search." } }
+    let interval = std.num.parse_f64(draft.interval.trim()) ?? 0.0
+    if !std.f64.is_finite(interval) || interval < MIN_INTERVAL {
+        fail FormFailure { message: "Enter an interval of at least 300 seconds." }
+    }
+    let groups = Vec<inkpipe.domain.FilterGroup>.new()
+    for group in draft.groups.view_of() {
+        let parts = Vec<str>.new()
+        for term in group.substrings.view_of() {
+            let clean = term.trim()
+            if clean != "" { parts.push(move clean) }
+        }
+        if parts.len() != 0 { groups.push(inkpipe.domain.FilterGroup { mode: group.mode, substrings: move parts }) }
+    }
+    inkpipe.store.WatchFields {
+        name: move name, query: move query, enabled: true, interval_seconds: interval,
+        subfolder: if folder == "" { .None } else { .Some(folder.clone()) }, filter_groups: move groups,
+    }
+}

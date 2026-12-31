@@ -68,7 +68,28 @@ priv fn credential_spellings(key: str) -> Vec<str> {
         std.text.ascii_lower_str(std.enc.base64_str(bytes.view_of(), .UrlNoPad))]
 }
 
-priv fn has_provider_credential(link: str, keys: [str]) -> bool {
+priv fn hex_digit(byte: u8) -> bool {
+    (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
+}
+
+/// A label can contain ordinary percent signs alongside escaped text. Escape
+/// the bare signs so one cannot prevent the decoder from checking the rest.
+priv fn escape_bare_percents(text: str) -> str {
+    let encoded = ""
+    let at = 0u64
+    while at < text.len() {
+        let percent = std.text.find_byte_in(text, at, text.len(), '%')
+        encoded.push(text[at..percent])
+        if percent == text.len() { break }
+        let valid = text.len() - percent >= 3 && hex_digit(std.text.byte(text, percent + 1))
+            && hex_digit(std.text.byte(text, percent + 2))
+        encoded.push(if valid { "%" } else { "%25" })
+        at = percent + 1
+    }
+    encoded
+}
+
+priv fn has_provider_credential(link: str, keys: [str], label: bool = false) -> bool {
     let text = link.clone()
     for _ in 0..8 {
         let lower = std.text.ascii_lower_str(text)
@@ -76,11 +97,16 @@ priv fn has_provider_credential(link: str, keys: [str]) -> bool {
         if lower.contains("apikey=") || lower.contains("api_key=") || lower.contains("x-api-key=") { return true }
         if !text.contains("%") && !text.contains("+") { return false }
         let decoded = ""
-        try { std.url.decode_component(text, mut decoded)? } catch { std.Malformed { .. } => return true }
+        let encoded = if label { escape_bare_percents(text) } else { text.clone() }
+        try { std.url.decode_component(encoded, mut decoded)? } catch { std.Malformed { .. } => return true }
         if decoded == text { return false }
         text = move decoded
     }
     true
+}
+
+priv fn same_origin(target: std.url.Url, base: std.url.Url) -> bool {
+    target.scheme == base.scheme && target.host == base.host && target.port == base.port
 }
 
 /// A credential-bearing torrent can go back only to the configured Prowlarr origin.
@@ -90,7 +116,7 @@ priv fn checked_link(link: str, origin: Option<std.url.Url>, keys: [str]) -> str
         return if has_provider_credential(link, keys) { "" } else { link.clone() }
     }
     let .Some(target) = web_target(link) else { return "" }
-    if origin is .Some(base) && target.scheme == base.scheme && target.host == base.host && target.port == base.port { return target.text.clone() }
+    if origin is .Some(base) && same_origin(target, base) { return target.text.clone() }
     if has_provider_credential(link, keys) || has_provider_credential(target.text, keys) { return "" }
     target.text.clone()
 }
@@ -209,4 +235,26 @@ pub fn result_address(list: ResultList, token: str, outcome: str) -> str {
     let location = match list.listing { .Search => "/search?", .Latest => "/latest?" }
     location.push("list=${token}&started=${outcome}")
     location
+}
+
+/// Provider labels may echo the key directly or in a URL or encoded value.
+pub fn public_provider_text(text: str, api_key: str) -> str {
+    let key = api_key.trim()
+    let label = if key == "" { text.clone() } else { text.replace(key, "…") }
+    if has_provider_credential(label, credential_spellings(key).view_of(), true) { "…" } else { label }
+}
+
+/// Legacy JSON clients can receive a usable link only if it is safe to disclose.
+pub fn public_provider_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    let keys = credential_spellings(config.api_key.trim())
+    let checked = checked_link(link, .None, keys.view_of())
+    if checked == "" { .None } else { .Some(checked) }
+}
+
+/// Watch alerts can retain a publicly usable torrent only. A Prowlarr-origin
+/// link can carry provider access in its path as well as in its query string.
+pub fn public_torrent_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    let .Some(safe) = public_provider_link(link, config) else { return .None }
+    let .Some(target) = web_target(safe) else { return .None }
+    if web_target(config.url.trim()) is .Some(base) && same_origin(target, base) { .None } else { .Some(safe.clone()) }
 }

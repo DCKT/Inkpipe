@@ -1,7 +1,7 @@
 namespace inkpipe.web.shell
 
 @derive(Copy)
-priv enum Page { Overview, Search, Latest, Convert, Library, Settings, Jobs, Missing }
+priv enum Page { Overview, Search, Latest, Convert, Library, Watches, Settings, Jobs, Missing }
 
 /// The paper and ink of a section. See docs/design/.
 priv fn stock(page: Page) -> str {
@@ -10,6 +10,7 @@ priv fn stock(page: Page) -> str {
         .Latest => "latest",
         .Convert => "convert",
         .Library => "library",
+        .Watches => "watches",
         .Settings => "settings",
         .Overview => "overview",
         .Jobs => "overview",
@@ -34,6 +35,8 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
     let latest = section_link("/latest", "latest", "Latest", "新着", page is .Latest)
     let conversion = section_link("/convert", "convert", "Convert", "変換", page is .Convert)
     let library = section_link("/komga", "library", "Library", "本棚", page is .Library)
+    let current_watch = if page is .Watches { " aria-current=\"page\"" } else { "" }
+    let watches = "<a href=\"/watches\" data-stock=\"watches\"${current_watch}><b>Watches</b><span lang=\"ja\" aria-hidden=\"true\">監視</span>${WATCH_COUNT_MARK}</a>"
     let settings = section_link("/settings", "settings", "Settings", "設定", page is .Settings)
     // Overview and the missing page draw their own heading.
     let mast = match page {
@@ -41,6 +44,7 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
         .Latest => masthead(heading, "新着"),
         .Convert => masthead(heading, "変換"),
         .Library => masthead(heading, "本棚"),
+        .Watches => masthead(heading, "監視"),
         .Settings => masthead(heading, "設定"),
         .Jobs => masthead(heading, "進行"),
         .Overview => "<h1 class=\"vh\">${heading}</h1>",
@@ -71,6 +75,7 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
         ${latest}
         ${conversion}
         ${library}
+        ${watches}
         ${settings}
       </nav>
       ${slot}

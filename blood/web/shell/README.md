@@ -117,3 +117,7 @@ JSON text. Map parse errors to `SettingsPhase.Invalid`. If import validation
 fails, set the error field to `settings-file` to render it at the upload control.
 `converter_controls` and `decode_converter_controls` share the Rust field names
 and omitted-value semantics for use in other forms.
+
+Watches uses its approved blue stock. The native list and detail use the
+prototype filter diagram and the editor submits drafts without scripts. The
+fore-edge counts unread alerts when serving a local page.

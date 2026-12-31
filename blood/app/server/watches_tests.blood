@@ -1,0 +1,315 @@
+namespace inkpipe.server
+
+priv fn watch_request(port: u16, method: str, target: str, body: str = "", media: str = "application/json") -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    text_wire(port, "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: ${media}\r\nContent-Length: ${body.len()}\r\n\r\n${body}")?
+}
+
+@inline
+priv fn with_watch_server(check: (u16, str) -> () fails E)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks }
+    fails { std.sys.IoError, E } {
+    let scratch = std.test.TempDir.new_in("/tmp", "inkpipe-watches")?
+    defer std.test.TempDir.close_quiet(move scratch)
+    let data = std.sys.Fs.resolve(std.test.TempDir.path(scratch))?
+    init_settings(data)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    provide {
+        FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser,
+        inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
+        inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive,
+        inkpipe.watches.Badge("${data}/inkpipe.db"),
+    } {
+        scope {
+            let server = fork { run_converting_server(listener, data, "") }
+            defer std.tasks.Task.join_ok(move server)
+            defer stop_server(data)
+            check(port, data)?
+        }
+    }
+}
+
+priv const WATCH_JSON: str = "{\"name\":\"A watch\",\"query\":\"new volumes\",\"intervalSeconds\":300,\"filterGroups\":[{\"mode\":\"OR\",\"substrings\":[\"v07\",\"v08\"]},{\"mode\":\"AND\",\"substrings\":[\"Digital\"]}],\"subfolder\":\"manga/new\"}"
+
+test "native watches preserve CRUD, the 300 second floor and partial nullable updates" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, _ =>
+            assert watch_request(port, "POST", "/api/watches", WATCH_JSON.replace("300", "299"))?.starts_with("HTTP/1.1 422 ")
+            let created = watch_request(port, "POST", "/api/watches", WATCH_JSON)?
+            assert created.starts_with("HTTP/1.1 201 ") && created.contains("\"enabled\":true") && !created.contains("unreadCount")
+            let detail = fetch(port, "/watches/1")?
+            assert detail.starts_with("HTTP/1.1 200 ") && detail.contains("A watch") && detail.contains("Any of these is enough")
+            let updated = watch_request(port, "PUT", "/api/watches/1", "{\"subfolder\":null,\"enabled\":false}")?
+            assert updated.starts_with("HTTP/1.1 200 ") && updated.contains("\"subfolder\":null") && updated.contains("\"enabled\":false") && updated.contains("new volumes")
+            assert fetch(port, "/api/watches")?.contains("\"unreadCount\":0")
+            assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":0")
+            assert fetch(port, "/api/watches/lost")?.starts_with("HTTP/1.1 400 ")
+            assert watch_request(port, "DELETE", "/api/watches/1")?.contains("\"success\":true")
+            assert fetch(port, "/api/watches/1")?.starts_with("HTTP/1.1 404 ")
+        })?
+    }
+}
+
+priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"}]"
+
+priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    try { socket.write_all(std.bytes.of_str(reply).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext fixture"),
+    }
+}
+
+priv fn watch_race(listener: std.os.Fd, data: str, port: u16) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer first.close()
+        let head = provider_head(mut first)?
+        assert head.contains("query=new+volumes") && head.contains("fixture-prowlarr")
+        let second = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer second.close()
+        let _ = provider_head(mut second)?
+        mark("${data}/two-triggers")
+        await_mark("${data}/answer")?
+        let protected = "http://127.0.0.1:${port}/torrent/opaque-provider-ticket"
+        let body = MATCHES.replace("http://127.0.0.1:7777/download?a=1", protected)
+        watch_reply(mut first, body)?
+        watch_reply(mut second, body)?
+    } catch { _ => assert false }
+}
+
+priv fn manual_match(port: u16) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    watch_request(port, "POST", "/api/watches/1/trigger") ?? "The fixture request failed."
+}
+
+test "racing manual watches match across AND groups, preserve link fallback and acknowledge once" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, data =>
+            assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
+            let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer std.sys.Net.close_quiet(move provider)
+            let provider_port = std.sys.Net.local_port(provider)?
+            point_at(port, provider_port)?
+            scope {
+                let fake = fork { watch_race(provider, data, provider_port) }
+                defer std.tasks.Task.join_ok(move fake)
+                let first = fork { manual_match(port) }
+                let second = fork { manual_match(port) }
+                settle("${data}/two-triggers")
+                assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+                mark("${data}/answer")
+                let a = std.tasks.Task.join_ok(move first)
+                let b = std.tasks.Task.join_ok(move second)
+                assert a.starts_with("HTTP/1.1 200 ") && b.starts_with("HTTP/1.1 200 ")
+                assert (a.contains("\"matches\":2") && b.contains("\"matches\":0")) || (a.contains("\"matches\":0") && b.contains("\"matches\":2"))
+            }
+            let alerts = fetch(port, "/api/watches/1/alerts")?
+            assert alerts.contains("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567") && alerts.contains("https://torrent.example/release.torrent")
+            assert !alerts.contains("fixture-prowlarr") && !alerts.contains("opaque-provider-ticket")
+            assert !alerts.contains("only-or") && !alerts.contains("only-and")
+            let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+            defer inkpipe.db.Connection.close(move db)
+            let config = inkpipe.store.load_prowlarr(mut db)?
+            let rows = inkpipe.store.list_alerts(mut db, inkpipe.domain.WatchId { value: 1 })?
+            assert rows.len() == 2
+            for row in rows.view_of() {
+                if row.fields.guid == "private-guid-fixture-prowlarr" {
+                    assert row.fields.download_url is .None
+                    assert inkpipe.watches.alert_target(row, config) == .Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+                } else {
+                    assert row.fields.guid == "torrent" && row.fields.magnet_url is .None
+                    assert inkpipe.watches.alert_target(row, config) == .Some("https://torrent.example/release.torrent")
+                }
+            }
+            let rotated = watch_request(port, "POST", "/api/settings/import",
+                r#"{"prowlarr":{"url":"http://127.0.0.1:7655","apiKey":"replacement-key"}}"#)?
+            assert rotated.starts_with("HTTP/1.1 200 ")
+            let after_rotation = fetch(port, "/api/watches/1/alerts")?
+            assert after_rotation.starts_with("HTTP/1.1 200 ") && !after_rotation.contains("fixture-prowlarr")
+            assert !after_rotation.contains("opaque-provider-ticket")
+            assert after_rotation.contains("https://torrent.example/release.torrent") && after_rotation.contains("\"guid\":\"alert-1\"")
+            assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":2")
+            let detail = fetch(port, "/watches/1")?
+            assert detail.contains("2 unread alerts") && detail.contains("&lt;!--inkpipe:jobs--&gt;") && !detail.contains("fixture-prowlarr")
+            assert detail.contains("&lt;!--watches-unread--&gt;") && !detail.contains("<!--watches-unread-->")
+            assert std.text.count(detail, "class=\"count watch-count\"") == 1
+            assert watch_request(port, "POST", "/api/watches/2/alerts/1/acknowledge")?.starts_with("HTTP/1.1 404 ")
+            assert watch_request(port, "POST", "/api/watches/1/alerts/1/acknowledge")?.contains("\"success\":true")
+            assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":1")
+            assert watch_request(port, "POST", "/api/watches/1/alerts/acknowledge-all")?.contains("\"success\":true")
+            assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":0")
+            assert watch_request(port, "DELETE", "/api/watches/1")?.contains("\"success\":true")
+            assert inkpipe.store.list_alerts(mut db, inkpipe.domain.WatchId { value: 1 })?.len() == 0
+        })?
+    }
+}
+
+test "native filter editing retains input and changes storage only on save" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, _ =>
+            let start = fetch(port, "/watches/new")?
+            assert start.starts_with("HTTP/1.1 200 ") && start.contains("Add a group")
+            let form = "name=%3CFirst%3E&query=title&interval=300&folder=manga"
+            let media = "application/x-www-form-urlencoded"
+            let group = watch_request(port, "POST", "/watches/new", "${form}&add=group", media)?
+            assert group.contains("Group 1") && group.contains("&lt;First&gt;")
+            let term = watch_request(port, "POST", "/watches/new", "${form}&g1=OR&g1-t0=Digital&add=g1", media)?
+            assert term.contains("value=\"Digital\"") && term.contains("name=\"g1-t1\"")
+            let removed = watch_request(port, "POST", "/watches/new", "${form}&g1=OR&g1-t0=Digital&g1-t1=v07&remove=g1-t0", media)?
+            assert !removed.contains("value=\"Digital\"") && removed.contains("value=\"v07\"")
+            assert !fetch(port, "/api/watches")?.contains("First")
+            let saved = watch_request(port, "POST", "/watches/new", "${form}&g1=OR&g1-t0=v07", media)?
+            assert saved.starts_with("HTTP/1.1 303 ") && saved.contains("Location: /watches/1")
+            assert fetch(port, "/api/watches/1")?.contains("\"substrings\":[\"v07\"]")
+            assert fetch(port, "/watches/1")?.contains("Delete watch")
+            assert fetch(port, "/watches/1")?.contains("&lt;First&gt;")
+        })?
+    }
+}
+
+priv fn held_watch_search(listener: std.os.Fd, data: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let _ = provider_head(mut socket)?
+        mark("${data}/held")
+        await_mark("${data}/reply")?
+        watch_reply(mut socket)?
+    } catch { _ => assert false }
+}
+
+test "a watch search discards obsolete work after pause or Prowlarr credential replacement" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, data =>
+            assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
+            let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer std.sys.Net.close_quiet(move provider)
+            let provider_port = std.sys.Net.local_port(provider)?
+            point_at(port, provider_port)?
+            for change in ["pause", "configuration"] {
+                let case_dir = "${data}/${change}"
+                std.sys.Fs.create_dir(case_dir)?
+                scope {
+                    let fake = fork { held_watch_search(provider, case_dir) }
+                    defer std.tasks.Task.join_ok(move fake)
+                    let trigger = fork { manual_match(port) }
+                    settle("${case_dir}/held")
+                    if change == "pause" {
+                        let pause = watch_request(port, "POST", "/watches/1/pause") ?? "The fixture request failed."
+                        assert pause.starts_with("HTTP/1.1 303 ")
+                    } else {
+                        let restore = watch_request(port, "POST", "/api/settings/import",
+                            "{\"prowlarr\":{\"url\":\"http://127.0.0.1:${provider_port}\",\"apiKey\":\"replacement-key\"}}") ?? "The fixture request failed."
+                        assert restore.starts_with("HTTP/1.1 200 ")
+                    }
+                    mark("${case_dir}/reply")
+                    let reply = std.tasks.Task.join_ok(move trigger)
+                    assert reply.starts_with("HTTP/1.1 409 ") && !reply.contains("fixture-prowlarr")
+                }
+                assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":0")
+            }
+            // Legacy manual runs may explicitly run a watch that was already paused.
+            let case_dir = "${data}/manual"
+            std.sys.Fs.create_dir(case_dir)?
+            mark("${case_dir}/reply")
+            scope {
+                let fake = fork { held_watch_search(provider, case_dir) }
+                defer std.tasks.Task.join_ok(move fake)
+                let manual = manual_match(port)
+                assert manual.contains("\"matches\":2")
+            }
+            assert fetch(port, "/api/watches/1")?.contains("\"enabled\":false")
+        })?
+    }
+}
+
+test "watches protect cross-site reads and writes and show provider failure on the native page" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, data =>
+            assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
+            let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+            defer inkpipe.db.Connection.close(move db)
+            let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+                watch_id: inkpipe.domain.WatchId { value: 1 }, guid: "test", title: "Private title", matched_at: 20,
+            })?
+            assert fetch(port, "/")?.contains("class=\"count watch-count\">1")
+            let linked = raw_reply(port, followed(port, "/watches/1", "cross-site", "navigate", "document"))
+            assert linked.starts_with("HTTP/1.1 200 ") && linked.contains("Open Watches") && !linked.contains("Private title")
+            assert !linked.contains("class=\"count watch-count\"") && !linked.contains("<script")
+            assert raw_reply(port, followed(port, "/api/watches/1", "cross-site", "navigate", "document")).starts_with("HTTP/1.1 403 ")
+            assert raw_reply(port, "HEAD /watches/1 HTTP/1.1\r\nHost: rebinding.invalid\r\n\r\n").ends_with("\r\n\r\n")
+            assert raw_reply(port, "POST /watches/1/delete HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 403 ")
+            let api = manual_match(port)
+            assert api.starts_with("HTTP/1.1 200 ") && api.contains("\"matches\":0")
+            let page = watch_request(port, "POST", "/watches/1/trigger")?
+            assert page.starts_with("HTTP/1.1 503 ") && page.contains("Prowlarr is not configured")
+            assert watch_request(port, "POST", "/watches/1/alerts/1/acknowledge")?.starts_with("HTTP/1.1 303 ")
+            assert !fetch(port, "/")?.contains("class=\"count watch-count\"")
+        })?
+    }
+}
+
+test "historical watch alert GUIDs and recognizable credential-bearing links stay private after rotation" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_watch_server({ port, data =>
+            assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
+            point_at(port, 7654)?
+            let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+            defer inkpipe.db.Connection.close(move db)
+            let watch_id = inkpipe.domain.WatchId { value: 1 }
+            let raw = "http://127.0.0.1:7654/download/fixture-prowlarr"
+            let saved = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+                watch_id, guid: raw.clone(), title: "v07 Digital", indexer: "Fixture Indexer",
+                download_url: .Some("http://127.0.0.1:7654/download?%61pi%6bey=fixture-prowlarr"), matched_at: 20,
+            })?
+            let rotated = watch_request(port, "POST", "/api/settings/import",
+                r#"{"prowlarr":{"url":"http://127.0.0.1:7655","apiKey":"replacement-key"}}"#)?
+            assert rotated.starts_with("HTTP/1.1 200 ")
+            let response = fetch(port, "/api/watches/1/alerts")?
+            assert response.starts_with("HTTP/1.1 200 ")
+            assert !response.contains("fixture-prowlarr")
+            assert response.contains("\"downloadUrl\":null") && response.contains("\"guid\":")
+            let page = fetch(port, "/watches/1")?
+            assert page.starts_with("HTTP/1.1 200 ") && !page.contains("fixture-prowlarr")
+            let row = inkpipe.store.get_alert(mut db, watch_id, saved.id)? ?? fail std.sys.io(.Invalid, "missing alert")
+            assert row.fields.guid == raw
+            assert inkpipe.watches.alert_target(row, inkpipe.store.load_prowlarr(mut db)?) is .None
+        })?
+    }
+}
+
+test "a missing or malformed watch magnet does not hide a usable torrent" {
+    let config = inkpipe.domain.ProwlarrConfig { url: "https://prowlarr.example.invalid", api_key: "fixture-key" }
+    let torrent = "https://torrent.example.invalid/fallback.torrent"
+    let row = inkpipe.store.Alert {
+        id: inkpipe.domain.AlertId { value: 1 }, fields: inkpipe.store.AlertFields {
+            watch_id: inkpipe.domain.WatchId { value: 1 }, guid: "fallback", title: "Fallback", matched_at: 20,
+            download_url: .Some(torrent.clone()),
+        },
+    }
+    for magnet in ["magnet:", "magnet:?dn=title", "magnet:?xt=urn:btih:", "magnet:?xt=urn:btih:invalid"] {
+        row.fields.magnet_url = .Some(magnet.clone())
+        assert inkpipe.watches.alert_target(row, config) == .Some(torrent.clone())
+    }
+}
+
+
+test "watch magnets accept v1 and v2 torrent topics" {
+    let config = inkpipe.domain.ProwlarrConfig { url: "https://prowlarr.example.invalid", api_key: "fixture-key" }
+    let row = inkpipe.store.Alert {
+        id: inkpipe.domain.AlertId { value: 1 }, fields: inkpipe.store.AlertFields {
+            watch_id: inkpipe.domain.WatchId { value: 1 }, guid: "magnet", title: "Magnet", matched_at: 20,
+        },
+    }
+    for magnet in [
+        "magnet:?xt=urn%3Abtih%3AABCDEFGHIJKLMNOPQRSTUVWXYZ234567&dn=Fixture",
+        "magnet:?xt=urn:btmh:12200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "magnet:?xt=urn:btih:invalid&xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+    ] {
+        row.fields.magnet_url = .Some(magnet.clone())
+        assert inkpipe.watches.alert_target(row, config) == .Some(magnet.clone())
+    }
+}

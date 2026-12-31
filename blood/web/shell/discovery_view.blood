@@ -158,7 +158,7 @@ priv fn release_table(items: [inkpipe.domain.ProwlarrResult], now_ms: i64, actio
 }
 
 /// Halftone density stands for how many seeders a release has.
-priv fn seeder_tone(seeders: i64) -> str {
+pub fn seeder_tone(seeders: i64) -> str {
     if seeders >= 100 { "t4" }
     else if seeders >= 25 { "t3" }
     else if seeders >= 5 { "t2" }
