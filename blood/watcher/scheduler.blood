@@ -1,0 +1,37 @@
+namespace inkpipe.watcher
+
+pub struct Schedule {
+    priv last_finished: std.Map<i64, f64> = std.Map.new(),
+}
+
+pub fn Schedule.new() -> Schedule { Schedule {} }
+
+/// Keep only watches still enabled, and use each watch's current interval.
+pub fn Schedule.due(mut state: Schedule, now: f64, watches: [inkpipe.store.Watch]) -> Option<inkpipe.domain.WatchId> {
+    let retained = std.Map<i64, f64>.new()
+    let oldest = now
+    let selected: Option<inkpipe.domain.WatchId> = .None
+    for watch in watches {
+        if !watch.fields.enabled { continue }
+        let id = watch.id
+        let finished = state.last_finished.get(id.value) ?? -1.0
+        if finished >= 0.0 {
+            retained.insert(id.value, finished)
+            let interval = if watch.fields.interval_seconds < inkpipe.watches.MIN_INTERVAL {
+                inkpipe.watches.MIN_INTERVAL
+            } else { watch.fields.interval_seconds }
+            if now - finished < interval || oldest < 0.0 || finished >= oldest { continue }
+            oldest = finished
+        } else {
+            if oldest < 0.0 { continue }
+            oldest = -1.0
+        }
+        selected = .Some(id)
+    }
+    state.last_finished = move retained
+    selected
+}
+
+pub fn Schedule.finished(mut state: Schedule, id: inkpipe.domain.WatchId, now: f64) {
+    state.last_finished.insert(id.value, now)
+}

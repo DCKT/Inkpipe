@@ -1,0 +1,62 @@
+namespace inkpipe.watcher
+
+/// E5 supplies the delivery layer. Only new, committed alerts cross this boundary.
+pub service Notifications {
+    fn committed(matches: inkpipe.watches.Matches)
+}
+
+priv fn roster(path: str) -> Vec<inkpipe.store.Watch>
+    needs { inkpipe.db.Native, std.Unsafe }
+    fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let db = inkpipe.db.Connection.open_existing(path)?
+    defer inkpipe.db.Connection.close(move db)
+    inkpipe.store.list_enabled_watches(mut db)?
+}
+
+priv fn seconds() -> f64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_f64() / 1_000_000_000.0
+}
+
+pub fn work(path: str)
+    needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let schedule = Schedule.new()
+    let store_unavailable = false
+    while !std.tasks.scope_cancelled() {
+        try {
+            let watches = roster(path)?
+            store_unavailable = false
+            if schedule.due(seconds(), watches.view_of()) is .Some(id) {
+                if std.tasks.scope_cancelled() { return }
+                run_scheduled(path, id)
+                schedule.finished(id, seconds())
+                continue
+            }
+        } catch {
+            _ => {
+                if !store_unavailable { std.sys.Stdio.eprintln("Inkpipe watcher: could not read enabled watches") }
+                store_unavailable = true
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+}
+
+pub fn run_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits {})
+    needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    try {
+        let committed = inkpipe.watches.run_matches(path, id, .Scheduled, limits)?
+        if committed.alerts.len() != 0 { Notifications.committed(committed) }
+    } catch {
+        inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.Failed { .. }) =>
+            std.sys.Stdio.eprintln("Inkpipe watcher: Prowlarr search failed for watch ${id.value}"),
+        inkpipe.watches.RunFailure.Busy =>
+            std.sys.Stdio.eprintln("Inkpipe watcher: database busy for watch ${id.value}"),
+        inkpipe.watches.RunFailure.Storage =>
+            std.sys.Stdio.eprintln("Inkpipe watcher: database failed for watch ${id.value}"),
+        inkpipe.watches.RunFailure.Missing => return,
+        inkpipe.watches.RunFailure.Changed => return,
+        inkpipe.watches.RunFailure.Disabled => return,
+        inkpipe.watches.RunFailure.Cancelled => return,
+        inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.NotConfigured) => return,
+    }
+}

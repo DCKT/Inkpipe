@@ -119,7 +119,6 @@ jobs:
           mkdir -p dist
           blood --frozen build inkpipe.server.main -o dist/inkpipe-server
           blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
-          test "$(./dist/inkpipe-watcher)" = 'Inkpipe watcher'
 
       - name: Smoke-test the native server on a temporary port
         run: |
@@ -139,7 +138,27 @@ jobs:
             base="http://127.0.0.1:$port"
           }
           start_server
-          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          stop_processes() {
+            if [[ -n "${watcher:-}" ]]; then
+              kill "$watcher" 2>/dev/null || true
+              wait "$watcher" 2>/dev/null || true
+            fi
+            kill "$server" 2>/dev/null || true
+            wait "$server" 2>/dev/null || true
+          }
+          trap stop_processes EXIT
+          INKPIPE_DATA_DIR="$scratch/data" ./dist/inkpipe-watcher > "$scratch/watcher" &
+          watcher=$!
+          for attempt in {1..100}; do
+            test -s "$scratch/watcher" && break
+            kill -0 "$watcher"
+            sleep 0.1
+          done
+          grep -Fxq 'Inkpipe watcher ready' "$scratch/watcher"
+          curl --noproxy '*' -fsS --max-time 10 "$base/api/watches" | jq -e '.watches == []'
+          kill "$watcher"
+          wait "$watcher"
+          watcher=
           curl --noproxy '*' -fsS --max-time 10 "$base/convert" -o "$scratch/page"
           grep -Fq 'Add your CBZ' "$scratch/page"
           id=$(curl --noproxy '*' -fsS --max-time 30 -F file=@fixtures/legacy/synthetic.cbz \
