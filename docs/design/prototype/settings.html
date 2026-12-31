@@ -1,55 +1,370 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Settings · Inkpipe</title>
-<link rel="stylesheet" href="inkpipe.css">
-</head>
-<body data-stock="settings">
-<a class="skip rev" href="#content">Skip to content</a>
-<header class="top" data-stock="overview">
-<a class="brand" href="index.html">Inkpipe</a>
-<button class="jobs-button" type="button" popovertarget="jobs">Jobs <span class="count">3</span></button>
-</header>
-<nav class="edge" aria-label="Main">
-<a href="overview.html" data-stock="overview"><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a>
-<a href="search.html" data-stock="search"><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a>
-<a href="latest.html" data-stock="latest"><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a>
-<a href="convert.html" data-stock="convert"><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a>
-<a href="library.html" data-stock="library"><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a>
-<a href="watches.html" data-stock="watches"><b>Watches</b><span lang="ja" aria-hidden="true">監視</span><span class="count">3<span class="vh"> unread alerts</span></span></a>
-<a href="settings.html" data-stock="settings" aria-current="page"><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a>
-</nav>
-<section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
-<header><h2>Jobs</h2><span lang="ja" aria-hidden="true">進行</span></header>
-<h3>Active <span class="count">3</span></h3>
-<ul>
-<li class="job"><p class="name">Midnight Tram 86 v12</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i></div><p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p></li>
-<li class="job"><p class="name">塩の台所 第4巻</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="now" style="--done:62%"></i><i></i><i></i></div><p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p></li>
-<li class="job"><p class="name">Les Cartographes du Brouillard T03</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="run"></i><i></i><i></i><i></i></div><p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p></li>
-</ul>
-<h3>Finished <span class="count">2</span></h3>
-<ul>
-<li class="job"><p class="name">Orbital Laundry v06</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i></div><p class="stage"><span>Done</span><span class="num">14:02</span></p></li>
-<li class="job"><p class="name">Gravel &amp; Honey v08</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i></div><p class="stage"><span>Failed: no comic files in the download</span><span class="num">13:40</span></p></li>
-
-</ul>
-<details><summary>Clear finished</summary><p>Remove 2 finished jobs from this list?</p><form action="jobs.html"><button class="button small">Remove 2</button></form></details>
-</section>
-<main id="content" tabindex="-1">
-<div class="mast"><h1>Settings</h1><span class="ja screen" lang="ja" aria-hidden="true">設定</span></div>
-<p class="say" role="status">Settings saved.</p>
-<div class="set"><nav aria-label="Settings sections"><a href="#general">General<span></span></a><a href="#kcc">Converter<span></span></a><a href="#prowlarr">Prowlarr<span></span></a><a href="#alldebrid">AllDebrid<span></span></a><a href="#copyparty">Copyparty<span></span></a><a href="#komga">Komga<span></span></a><a href="#annas">Anna’s Archive<span>No key</span></a><a href="#telegram">Telegram<span>Not set</span></a><a href="#backup">Import and export<span></span></a></nav>
-<div><section class="section" id="general" aria-labelledby="general-t"><h2 id="general-t">General</h2><p class="hint">Set the public address used in links to Inkpipe.</p><form action="settings.html"><div class="fields"><div><label for="pu">Public URL</label><input id="pu" type="text" value="http://inkpipe.home.arpa"><p class="hint">Leave blank to omit links when the address is unknown.</p></div></div><div class="actions"><button class="button">Save General</button></div></form></section>
-<section class="section" id="kcc" aria-labelledby="kcc-t"><h2 id="kcc-t">Converter</h2><p class="hint">Choose the defaults used by Rust KCC.</p><form action="settings.html"><div class="fields"><div class="wide note"><h3>Ready to convert</h3><p>The saved device and format are supported.</p><details><summary class="check">Older settings that are ignored</summary><p class="hint">Rust KCC ignores <code>gamma</code>, <code>hq</code>, <code>stretch</code> and <code>upscale</code>. Backups keep their values.</p></details></div><div><label for="profile">Device</label><select id="profile" name="profile"><option value="">Keep Kobo Libra Colour</option><option value="kobo-aura">Kobo Aura</option><option value="kobo-aura-hd">Kobo Aura HD</option><option value="kobo-aura-h2o">Kobo Aura H2O</option><option value="kobo-aura-one">Kobo Aura ONE</option><option value="kobo-clara">Kobo Clara</option><option value="kobo-clara-colour">Kobo Clara Colour</option><option value="kobo-elipsa">Kobo Elipsa</option><option value="kobo-glo">Kobo Glo</option><option value="kobo-glo-hd">Kobo Glo HD</option><option value="kobo-libra">Kobo Libra</option><option value="kobo-libra-colour">Kobo Libra Colour</option><option value="kobo-mini-touch">Kobo Mini / Touch</option><option value="kobo-nia">Kobo Nia</option><option value="kobo-sage">Kobo Sage</option></select></div><div><label for="format">Output format</label><select id="format" name="format"><option value="">Keep Auto</option><option>Auto</option><option>EPUB</option><option>CBZ</option></select><p class="hint">Auto and EPUB make a KEPUB. CBZ always makes a CBZ.</p></div><div><label for="cropping">Crop margins</label><select id="cropping" name="cropping"><option value="">Keep On (1)</option><option>Off</option><option>On (1)</option><option>On (2)</option></select></div><div><label for="erase-rainbow">Erase rainbow artifacts</label><select id="erase-rainbow" name="erase-rainbow"><option value="">Keep On</option><option>On</option><option>Off</option></select></div><div><label for="no-kepub">Use plain EPUB</label><select id="no-kepub" name="no-kepub"><option value="">Keep Off</option><option>On</option><option>Off</option></select><p class="hint">Applies to Auto and EPUB.</p></div></div><div class="actions"><button class="button">Save Converter</button></div></form></section>
-<section class="section" id="prowlarr" aria-labelledby="prowlarr-t"><h2 id="prowlarr-t">Prowlarr</h2><p class="hint">Connect indexers for search and watches.</p><form action="settings.html"><div class="fields"><div><label for="pr">Server URL</label><input id="pr" type="text" value="http://prowlarr.home.arpa:9696"></div><div><label for="pk">API key</label><input id="pk" type="password" autocomplete="new-password" aria-describedby="pk-h"><p class="hint" id="pk-h">A value is saved. Leave this blank to keep it.</p><label class="check"><input type="checkbox"> Remove saved value</label></div></div><div class="actions"><button class="button">Save Prowlarr</button></div></form></section>
-<section class="section" id="alldebrid" aria-labelledby="alldebrid-t"><h2 id="alldebrid-t">AllDebrid</h2><p class="hint">Connect the service used to retrieve downloads.</p><form action="settings.html"><div class="fields"><div><label for="ak">API key</label><input id="ak" type="password" autocomplete="new-password" aria-describedby="ak-h"><p class="hint" id="ak-h">A value is saved. Leave this blank to keep it.</p><label class="check"><input type="checkbox"> Remove saved value</label></div></div><div class="actions"><button class="button">Save AllDebrid</button></div></form></section>
-<section class="section" id="copyparty" aria-labelledby="copyparty-t"><h2 id="copyparty-t">Copyparty</h2><p class="hint">Choose where Inkpipe uploads finished books.</p><form action="settings.html"><div class="fields"><div><label for="cu">Server URL</label><input id="cu" type="text" value="http://files.home.arpa:3923"></div><div><label for="cp">Upload path</label><input id="cp" type="text" value="manga"></div><div><label for="ck">Password</label><input id="ck" type="password" autocomplete="new-password" aria-describedby="ck-h"><p class="hint" id="ck-h">A value is saved. Leave this blank to keep it.</p><label class="check"><input type="checkbox"> Remove saved value</label></div></div><div class="actions"><button class="button">Save Copyparty</button></div></form></section>
-<section class="section" id="komga" aria-labelledby="komga-t"><h2 id="komga-t">Komga</h2><p class="hint">Connect a library server for browsing and matching books.</p><form action="settings.html"><div class="fields"><div><label for="ku">Server URL</label><input id="ku" type="text" value="http://komga.home.arpa:25600"></div><div><label for="kk">API key</label><input id="kk" type="password" autocomplete="new-password" aria-describedby="kk-h"><p class="hint" id="kk-h">A value is saved. Leave this blank to keep it.</p><label class="check"><input type="checkbox"> Remove saved value</label></div><div><label for="kl">Default library ID</label><input id="kl" type="text" value="0K3BT7QF"></div></div><div class="actions"><button class="button">Save Komga</button></div></form></section>
-<section class="section" id="annas" aria-labelledby="annas-t"><h2 id="annas-t">Anna’s Archive</h2><p class="hint">Set the address and API key for Anna’s Archive.</p><form action="settings.html"><div class="fields"><div><label for="au">Base URL</label><input id="au" type="text" value="https://annas-archive.example"></div><div><label for="aak">API key</label><input id="aak" type="password" autocomplete="new-password" aria-describedby="aak-h"><p class="hint" id="aak-h">No value is saved.</p></div></div><div class="actions"><button class="button">Save Anna’s Archive</button></div></form></section>
-<section class="section" id="telegram" aria-labelledby="telegram-t"><h2 id="telegram-t">Telegram</h2><p class="hint">Choose which bot and chat receive notifications.</p><form action="settings.html"><div class="fields"><div><label for="tt">Bot token</label><input id="tt" type="password" autocomplete="new-password" aria-describedby="tt-h"><p class="hint" id="tt-h">No value is saved.</p></div><div><label for="tc">Chat ID</label><input id="tc" type="text" value=""></div></div><div class="actions"><button class="button">Save Telegram</button></div></form></section>
-<section class="section" id="backup" aria-labelledby="bk"><h2 id="bk">Import and export</h2><p class="hint">Importing replaces all settings. A backup includes credentials, so store the downloaded file securely.</p><form action="settings.html"><div class="fields"><div class="wide"><label for="bf">Settings JSON</label><input id="bf" type="file" accept=".json" required><p class="hint">A legacy or Inkpipe JSON backup, up to 60 KiB.</p></div></div><div class="actions"><button class="button">Import settings</button><a class="button line" href="settings.html">Download backup</a></div></form></section></div></div>
-</main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Settings · Inkpipe</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+  </head>
+  <body data-stock="settings">
+    <a class="skip rev" href="#content">Skip to content</a>
+    <header class="top" data-stock="overview">
+      <a class="brand" href="index.html">Inkpipe</a>
+      <button class="jobs-button" type="button" popovertarget="jobs">
+        Jobs <span class="count">3</span>
+      </button>
+    </header>
+    <nav class="edge" aria-label="Main">
+      <a href="overview.html" data-stock="overview"
+        ><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a
+      >
+      <a href="search.html" data-stock="search"
+        ><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a
+      >
+      <a href="latest.html" data-stock="latest"
+        ><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a
+      >
+      <a href="convert.html" data-stock="convert"
+        ><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a
+      >
+      <a href="library.html" data-stock="library"
+        ><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a
+      >
+      <a href="watches.html" data-stock="watches"
+        ><b>Watches</b><span lang="ja" aria-hidden="true">監視</span
+        ><span class="count">3<span class="vh"> unread alerts</span></span></a
+      >
+      <a href="settings.html" data-stock="settings" aria-current="page"
+        ><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a
+      >
+    </nav>
+    <section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
+      <header>
+        <h2>Jobs</h2>
+        <span lang="ja" aria-hidden="true">進行</span>
+      </header>
+      <h3>Active <span class="count">3</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Midnight Tram 86 v12</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i>
+          </div>
+          <p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">塩の台所 第4巻</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="now" style="--done: 62%"></i><i></i
+            ><i></i>
+          </div>
+          <p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Les Cartographes du Brouillard T03</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="run"></i><i></i><i></i><i></i>
+          </div>
+          <p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p>
+        </li>
+      </ul>
+      <h3>Finished <span class="count">2</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Orbital Laundry v06</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i
+            ><i class="was"></i>
+          </div>
+          <p class="stage"><span>Done</span><span class="num">14:02</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Gravel &amp; Honey v08</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i>
+          </div>
+          <p class="stage">
+            <span>Failed: no comic files in the download</span><span class="num">13:40</span>
+          </p>
+        </li>
+      </ul>
+      <details>
+        <summary>Clear finished</summary>
+        <p>Remove 2 finished jobs from this list?</p>
+        <form action="jobs.html"><button class="button small">Remove 2</button></form>
+      </details>
+    </section>
+    <main id="content" tabindex="-1">
+      <div class="mast">
+        <h1>Settings</h1>
+        <span class="ja screen" lang="ja" aria-hidden="true">設定</span>
+      </div>
+      <p class="say" role="status">Settings saved.</p>
+      <div class="set">
+        <nav aria-label="Settings sections">
+          <a href="#general">General<span></span></a><a href="#kcc">Converter<span></span></a
+          ><a href="#prowlarr">Prowlarr<span></span></a
+          ><a href="#alldebrid">AllDebrid<span></span></a
+          ><a href="#copyparty">Copyparty<span></span></a><a href="#komga">Komga<span></span></a
+          ><a href="#annas">Anna’s Archive<span>No key</span></a
+          ><a href="#telegram">Telegram<span>Not set</span></a
+          ><a href="#backup">Import and export<span></span></a>
+        </nav>
+        <div>
+          <section class="section" id="general" aria-labelledby="general-t">
+            <h2 id="general-t">General</h2>
+            <p class="hint">Set the public address used in links to Inkpipe.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="pu">Public URL</label
+                  ><input id="pu" type="text" value="http://inkpipe.home.arpa" />
+                  <p class="hint">Leave blank to omit links when the address is unknown.</p>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save General</button></div>
+            </form>
+          </section>
+          <section class="section" id="kcc" aria-labelledby="kcc-t">
+            <h2 id="kcc-t">Converter</h2>
+            <p class="hint">Choose the defaults used by Rust KCC.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div class="wide note">
+                  <h3>Ready to convert</h3>
+                  <p>The saved device and format are supported.</p>
+                  <details>
+                    <summary class="check">Older settings that are ignored</summary>
+                    <p class="hint">
+                      Rust KCC ignores <code>gamma</code>, <code>hq</code>, <code>stretch</code> and
+                      <code>upscale</code>. Backups keep their values.
+                    </p>
+                  </details>
+                </div>
+                <div>
+                  <label for="profile">Device</label
+                  ><select id="profile" name="profile">
+                    <option value="">Keep Kobo Libra Colour</option>
+                    <option value="kobo-aura">Kobo Aura</option>
+                    <option value="kobo-aura-hd">Kobo Aura HD</option>
+                    <option value="kobo-aura-h2o">Kobo Aura H2O</option>
+                    <option value="kobo-aura-one">Kobo Aura ONE</option>
+                    <option value="kobo-clara">Kobo Clara</option>
+                    <option value="kobo-clara-colour">Kobo Clara Colour</option>
+                    <option value="kobo-elipsa">Kobo Elipsa</option>
+                    <option value="kobo-glo">Kobo Glo</option>
+                    <option value="kobo-glo-hd">Kobo Glo HD</option>
+                    <option value="kobo-libra">Kobo Libra</option>
+                    <option value="kobo-libra-colour">Kobo Libra Colour</option>
+                    <option value="kobo-mini-touch">Kobo Mini / Touch</option>
+                    <option value="kobo-nia">Kobo Nia</option>
+                    <option value="kobo-sage">Kobo Sage</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="format">Output format</label
+                  ><select id="format" name="format">
+                    <option value="">Keep Auto</option>
+                    <option>Auto</option>
+                    <option>EPUB</option>
+                    <option>CBZ</option>
+                  </select>
+                  <p class="hint">Auto and EPUB make a KEPUB. CBZ always makes a CBZ.</p>
+                </div>
+                <div>
+                  <label for="cropping">Crop margins</label
+                  ><select id="cropping" name="cropping">
+                    <option value="">Keep On (1)</option>
+                    <option>Off</option>
+                    <option>On (1)</option>
+                    <option>On (2)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="erase-rainbow">Erase rainbow artifacts</label
+                  ><select id="erase-rainbow" name="erase-rainbow">
+                    <option value="">Keep On</option>
+                    <option>On</option>
+                    <option>Off</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="no-kepub">Use plain EPUB</label
+                  ><select id="no-kepub" name="no-kepub">
+                    <option value="">Keep Off</option>
+                    <option>On</option>
+                    <option>Off</option>
+                  </select>
+                  <p class="hint">Applies to Auto and EPUB.</p>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save Converter</button></div>
+            </form>
+          </section>
+          <section class="section" id="prowlarr" aria-labelledby="prowlarr-t">
+            <h2 id="prowlarr-t">Prowlarr</h2>
+            <p class="hint">Connect indexers for search and watches.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="pr">Server URL</label
+                  ><input id="pr" type="text" value="http://prowlarr.home.arpa:9696" />
+                </div>
+                <div>
+                  <label for="pk">API key</label
+                  ><input
+                    id="pk"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="pk-h"
+                  />
+                  <p class="hint" id="pk-h">A value is saved. Leave this blank to keep it.</p>
+                  <label class="check"><input type="checkbox" /> Remove saved value</label>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save Prowlarr</button></div>
+            </form>
+          </section>
+          <section class="section" id="alldebrid" aria-labelledby="alldebrid-t">
+            <h2 id="alldebrid-t">AllDebrid</h2>
+            <p class="hint">Connect the service used to retrieve downloads.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="ak">API key</label
+                  ><input
+                    id="ak"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="ak-h"
+                  />
+                  <p class="hint" id="ak-h">A value is saved. Leave this blank to keep it.</p>
+                  <label class="check"><input type="checkbox" /> Remove saved value</label>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save AllDebrid</button></div>
+            </form>
+          </section>
+          <section class="section" id="copyparty" aria-labelledby="copyparty-t">
+            <h2 id="copyparty-t">Copyparty</h2>
+            <p class="hint">Choose where Inkpipe uploads finished books.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="cu">Server URL</label
+                  ><input id="cu" type="text" value="http://files.home.arpa:3923" />
+                </div>
+                <div>
+                  <label for="cp">Upload path</label><input id="cp" type="text" value="manga" />
+                </div>
+                <div>
+                  <label for="ck">Password</label
+                  ><input
+                    id="ck"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="ck-h"
+                  />
+                  <p class="hint" id="ck-h">A value is saved. Leave this blank to keep it.</p>
+                  <label class="check"><input type="checkbox" /> Remove saved value</label>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save Copyparty</button></div>
+            </form>
+          </section>
+          <section class="section" id="komga" aria-labelledby="komga-t">
+            <h2 id="komga-t">Komga</h2>
+            <p class="hint">Connect a library server for browsing and matching books.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="ku">Server URL</label
+                  ><input id="ku" type="text" value="http://komga.home.arpa:25600" />
+                </div>
+                <div>
+                  <label for="kk">API key</label
+                  ><input
+                    id="kk"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="kk-h"
+                  />
+                  <p class="hint" id="kk-h">A value is saved. Leave this blank to keep it.</p>
+                  <label class="check"><input type="checkbox" /> Remove saved value</label>
+                </div>
+                <div>
+                  <label for="kl">Default library ID</label
+                  ><input id="kl" type="text" value="0K3BT7QF" />
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save Komga</button></div>
+            </form>
+          </section>
+          <section class="section" id="annas" aria-labelledby="annas-t">
+            <h2 id="annas-t">Anna’s Archive</h2>
+            <p class="hint">Set the address and API key for Anna’s Archive.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="au">Base URL</label
+                  ><input id="au" type="text" value="https://annas-archive.example" />
+                </div>
+                <div>
+                  <label for="aak">API key</label
+                  ><input
+                    id="aak"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="aak-h"
+                  />
+                  <p class="hint" id="aak-h">No value is saved.</p>
+                </div>
+              </div>
+              <div class="actions"><button class="button">Save Anna’s Archive</button></div>
+            </form>
+          </section>
+          <section class="section" id="telegram" aria-labelledby="telegram-t">
+            <h2 id="telegram-t">Telegram</h2>
+            <p class="hint">Choose which bot and chat receive notifications.</p>
+            <form action="settings.html">
+              <div class="fields">
+                <div>
+                  <label for="tt">Bot token</label
+                  ><input
+                    id="tt"
+                    type="password"
+                    autocomplete="new-password"
+                    aria-describedby="tt-h"
+                  />
+                  <p class="hint" id="tt-h">No value is saved.</p>
+                </div>
+                <div><label for="tc">Chat ID</label><input id="tc" type="text" value="" /></div>
+              </div>
+              <div class="actions"><button class="button">Save Telegram</button></div>
+            </form>
+          </section>
+          <section class="section" id="backup" aria-labelledby="bk">
+            <h2 id="bk">Import and export</h2>
+            <p class="hint">
+              Importing replaces all settings. A backup includes credentials, so store the
+              downloaded file securely.
+            </p>
+            <form action="settings.html">
+              <div class="fields">
+                <div class="wide">
+                  <label for="bf">Settings JSON</label
+                  ><input id="bf" type="file" accept=".json" required />
+                  <p class="hint">A legacy or Inkpipe JSON backup, up to 60 KiB.</p>
+                </div>
+              </div>
+              <div class="actions">
+                <button class="button">Import settings</button
+                ><a class="button line" href="settings.html">Download backup</a>
+              </div>
+            </form>
+          </section>
+        </div>
+      </div>
+    </main>
+  </body>
 </html>

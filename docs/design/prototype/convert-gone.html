@@ -1,45 +1,113 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Convert · Inkpipe</title>
-<link rel="stylesheet" href="inkpipe.css">
-</head>
-<body data-stock="convert">
-<a class="skip rev" href="#content">Skip to content</a>
-<header class="top" data-stock="overview">
-<a class="brand" href="index.html">Inkpipe</a>
-<button class="jobs-button" type="button" popovertarget="jobs">Jobs <span class="count">3</span></button>
-</header>
-<nav class="edge" aria-label="Main">
-<a href="overview.html" data-stock="overview"><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a>
-<a href="search.html" data-stock="search"><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a>
-<a href="latest.html" data-stock="latest"><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a>
-<a href="convert.html" data-stock="convert" aria-current="page"><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a>
-<a href="library.html" data-stock="library"><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a>
-<a href="watches.html" data-stock="watches"><b>Watches</b><span lang="ja" aria-hidden="true">監視</span><span class="count">3<span class="vh"> unread alerts</span></span></a>
-<a href="settings.html" data-stock="settings"><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a>
-</nav>
-<section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
-<header><h2>Jobs</h2><span lang="ja" aria-hidden="true">進行</span></header>
-<h3>Active <span class="count">3</span></h3>
-<ul>
-<li class="job"><p class="name">Midnight Tram 86 v12</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i></div><p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p></li>
-<li class="job"><p class="name">塩の台所 第4巻</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="now" style="--done:62%"></i><i></i><i></i></div><p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p></li>
-<li class="job"><p class="name">Les Cartographes du Brouillard T03</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="run"></i><i></i><i></i><i></i></div><p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p></li>
-</ul>
-<h3>Finished <span class="count">2</span></h3>
-<ul>
-<li class="job"><p class="name">Orbital Laundry v06</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i></div><p class="stage"><span>Done</span><span class="num">14:02</span></p></li>
-<li class="job"><p class="name">Gravel &amp; Honey v08</p><div class="line5" aria-hidden="true"><i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i></div><p class="stage"><span>Failed: no comic files in the download</span><span class="num">13:40</span></p></li>
-
-</ul>
-<details><summary>Clear finished</summary><p>Remove 2 finished jobs from this list?</p><form action="jobs.html"><button class="button small">Remove 2</button></form></details>
-</section>
-<main id="content" tabindex="-1">
-<div class="mast"><h1>Convert</h1><span class="ja screen" lang="ja" aria-hidden="true">変換</span></div>
-<div class="void"><span class="glyph screen" lang="ja" aria-hidden="true">落丁</span><h2>This conversion is no longer available</h2><p class="lede">It was downloaded, it expired, or the server restarted. Each book can be downloaded once, within ten minutes.</p><a class="button" href="convert.html">Convert a book</a></div>
-</main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Convert · Inkpipe</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+  </head>
+  <body data-stock="convert">
+    <a class="skip rev" href="#content">Skip to content</a>
+    <header class="top" data-stock="overview">
+      <a class="brand" href="index.html">Inkpipe</a>
+      <button class="jobs-button" type="button" popovertarget="jobs">
+        Jobs <span class="count">3</span>
+      </button>
+    </header>
+    <nav class="edge" aria-label="Main">
+      <a href="overview.html" data-stock="overview"
+        ><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a
+      >
+      <a href="search.html" data-stock="search"
+        ><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a
+      >
+      <a href="latest.html" data-stock="latest"
+        ><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a
+      >
+      <a href="convert.html" data-stock="convert" aria-current="page"
+        ><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a
+      >
+      <a href="library.html" data-stock="library"
+        ><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a
+      >
+      <a href="watches.html" data-stock="watches"
+        ><b>Watches</b><span lang="ja" aria-hidden="true">監視</span
+        ><span class="count">3<span class="vh"> unread alerts</span></span></a
+      >
+      <a href="settings.html" data-stock="settings"
+        ><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a
+      >
+    </nav>
+    <section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
+      <header>
+        <h2>Jobs</h2>
+        <span lang="ja" aria-hidden="true">進行</span>
+      </header>
+      <h3>Active <span class="count">3</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Midnight Tram 86 v12</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i>
+          </div>
+          <p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">塩の台所 第4巻</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="now" style="--done: 62%"></i><i></i
+            ><i></i>
+          </div>
+          <p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Les Cartographes du Brouillard T03</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="run"></i><i></i><i></i><i></i>
+          </div>
+          <p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p>
+        </li>
+      </ul>
+      <h3>Finished <span class="count">2</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Orbital Laundry v06</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i
+            ><i class="was"></i>
+          </div>
+          <p class="stage"><span>Done</span><span class="num">14:02</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Gravel &amp; Honey v08</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i>
+          </div>
+          <p class="stage">
+            <span>Failed: no comic files in the download</span><span class="num">13:40</span>
+          </p>
+        </li>
+      </ul>
+      <details>
+        <summary>Clear finished</summary>
+        <p>Remove 2 finished jobs from this list?</p>
+        <form action="jobs.html"><button class="button small">Remove 2</button></form>
+      </details>
+    </section>
+    <main id="content" tabindex="-1">
+      <div class="mast">
+        <h1>Convert</h1>
+        <span class="ja screen" lang="ja" aria-hidden="true">変換</span>
+      </div>
+      <div class="void">
+        <span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
+        <h2>This conversion is no longer available</h2>
+        <p class="lede">
+          It was downloaded, it expired, or the server restarted. Each book can be downloaded once,
+          within ten minutes.
+        </p>
+        <a class="button" href="convert.html">Convert a book</a>
+      </div>
+    </main>
+  </body>
 </html>

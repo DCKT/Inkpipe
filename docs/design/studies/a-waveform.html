@@ -1,16 +1,147 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Study A: Waveform</title><style>@font-face{font-family:A;src:url(../prototype/fonts/archivo.woff2);font-weight:400 900;font-stretch:62% 125%}*{box-sizing:border-box}h1,h2,p,ul,ol{margin:0;padding:0}ul,ol{list-style:none}body{margin:0;min-height:100vh;font:500 16px/1.4 A,system-ui,sans-serif}
-/* The app is an e-ink panel: 16 greys, dither instead of colour, ghosts of the last page. */
-body{background:#d9dbd7;color:#1b1c1b;padding:clamp(16px,4vw,56px)}
-.panel{position:relative;max-width:1180px;margin:auto;background:#e6e8e4;border:14px solid #1b1c1b;border-radius:18px;padding:clamp(20px,4vw,48px);overflow:hidden}
-h1{font-size:clamp(44px,9vw,120px);line-height:.85;font-weight:800;font-stretch:70%;letter-spacing:-.02em}
-.ghost{position:absolute;right:3%;top:2%;font:800 clamp(80px,22vw,300px)/.8 A;font-stretch:62%;color:#dadcd8;z-index:0;white-space:nowrap}
-.panel>*:not(.ghost){position:relative}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:40px;margin-top:48px}
-h2{font-size:18px;font-weight:700;border-bottom:1px solid;padding-bottom:8px}li{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid #a9aca8}
-.dither{height:120px;margin-top:16px;background:conic-gradient(#1b1c1b 25%,#0000 0 50%,#1b1c1b 0 75%,#0000 0) 0 0/4px 4px;-webkit-mask:linear-gradient(90deg,#000,#0002)}
-.steps{display:grid;grid-template-columns:repeat(16,1fr);margin-top:48px;height:44px;border:1px solid}
-</style></head><body><main class="panel"><div class="ghost" aria-hidden="true">Library</div><h1>Overview</h1>
-<div class="cols"><section><h2>Latest</h2><ul><li>Orbital Laundry v06<span>40 min</span></li><li>狸の休日 第05巻<span>2 h</span></li><li>Île Zéro<span>6 h</span></li></ul></section>
-<section><h2>Converting</h2><div class="dither"></div><p style="margin-top:12px">Midnight Tram 86 v12. The panel shimmers until the converter reports.</p></section>
-<section><h2>Watches</h2><ul><li>Lighthouse Keeper<span>2 unread</span></li><li>Tsubame releases<span>1 unread</span></li></ul></section></div>
-<div class="steps" aria-hidden="true"><i style="background:hsl(100 3% 10%)"></i><i style="background:hsl(100 3% 15%)"></i><i style="background:hsl(100 3% 20%)"></i><i style="background:hsl(100 3% 26%)"></i><i style="background:hsl(100 3% 31%)"></i><i style="background:hsl(100 3% 36%)"></i><i style="background:hsl(100 3% 42%)"></i><i style="background:hsl(100 3% 47%)"></i><i style="background:hsl(100 3% 52%)"></i><i style="background:hsl(100 3% 58%)"></i><i style="background:hsl(100 3% 63%)"></i><i style="background:hsl(100 3% 68%)"></i><i style="background:hsl(100 3% 74%)"></i><i style="background:hsl(100 3% 79%)"></i><i style="background:hsl(100 3% 84%)"></i><i style="background:hsl(100 3% 90%)"></i></div></main></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Study A: Waveform</title>
+    <style>
+      @font-face {
+        font-family: A;
+        src: url(../prototype/fonts/archivo.woff2);
+        font-weight: 400 900;
+        font-stretch: 62% 125%;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      h1,
+      h2,
+      p,
+      ul,
+      ol {
+        margin: 0;
+        padding: 0;
+      }
+      ul,
+      ol {
+        list-style: none;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font:
+          500 16px/1.4 A,
+          system-ui,
+          sans-serif;
+      }
+      /* The app is an e-ink panel: 16 greys, dither instead of colour, ghosts of the last page. */
+      body {
+        background: #d9dbd7;
+        color: #1b1c1b;
+        padding: clamp(16px, 4vw, 56px);
+      }
+      .panel {
+        position: relative;
+        max-width: 1180px;
+        margin: auto;
+        background: #e6e8e4;
+        border: 14px solid #1b1c1b;
+        border-radius: 18px;
+        padding: clamp(20px, 4vw, 48px);
+        overflow: hidden;
+      }
+      h1 {
+        font-size: clamp(44px, 9vw, 120px);
+        line-height: 0.85;
+        font-weight: 800;
+        font-stretch: 70%;
+        letter-spacing: -0.02em;
+      }
+      .ghost {
+        position: absolute;
+        right: 3%;
+        top: 2%;
+        font: 800 clamp(80px, 22vw, 300px)/0.8 A;
+        font-stretch: 62%;
+        color: #dadcd8;
+        z-index: 0;
+        white-space: nowrap;
+      }
+      .panel > *:not(.ghost) {
+        position: relative;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+        gap: 40px;
+        margin-top: 48px;
+      }
+      h2 {
+        font-size: 18px;
+        font-weight: 700;
+        border-bottom: 1px solid;
+        padding-bottom: 8px;
+      }
+      li {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 11px 0;
+        border-bottom: 1px solid #a9aca8;
+      }
+      .dither {
+        height: 120px;
+        margin-top: 16px;
+        background: conic-gradient(#1b1c1b 25%, #0000 0 50%, #1b1c1b 0 75%, #0000 0) 0 0/4px 4px;
+        -webkit-mask: linear-gradient(90deg, #000, #0002);
+      }
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(16, 1fr);
+        margin-top: 48px;
+        height: 44px;
+        border: 1px solid;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="panel">
+      <div class="ghost" aria-hidden="true">Library</div>
+      <h1>Overview</h1>
+      <div class="cols">
+        <section>
+          <h2>Latest</h2>
+          <ul>
+            <li>Orbital Laundry v06<span>40 min</span></li>
+            <li>狸の休日 第05巻<span>2 h</span></li>
+            <li>Île Zéro<span>6 h</span></li>
+          </ul>
+        </section>
+        <section>
+          <h2>Converting</h2>
+          <div class="dither"></div>
+          <p style="margin-top: 12px">
+            Midnight Tram 86 v12. The panel shimmers until the converter reports.
+          </p>
+        </section>
+        <section>
+          <h2>Watches</h2>
+          <ul>
+            <li>Lighthouse Keeper<span>2 unread</span></li>
+            <li>Tsubame releases<span>1 unread</span></li>
+          </ul>
+        </section>
+      </div>
+      <div class="steps" aria-hidden="true">
+        <i style="background: hsl(100 3% 10%)"></i><i style="background: hsl(100 3% 15%)"></i
+        ><i style="background: hsl(100 3% 20%)"></i><i style="background: hsl(100 3% 26%)"></i
+        ><i style="background: hsl(100 3% 31%)"></i><i style="background: hsl(100 3% 36%)"></i
+        ><i style="background: hsl(100 3% 42%)"></i><i style="background: hsl(100 3% 47%)"></i
+        ><i style="background: hsl(100 3% 52%)"></i><i style="background: hsl(100 3% 58%)"></i
+        ><i style="background: hsl(100 3% 63%)"></i><i style="background: hsl(100 3% 68%)"></i
+        ><i style="background: hsl(100 3% 74%)"></i><i style="background: hsl(100 3% 79%)"></i
+        ><i style="background: hsl(100 3% 84%)"></i><i style="background: hsl(100 3% 90%)"></i>
+      </div>
+    </main>
+  </body>
+</html>

@@ -1,36 +1,149 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Inkpipe design prototype</title><link rel="stylesheet" href="inkpipe.css">
-<style>
-body{display:block}main{padding:0;view-transition-name:none}
-.cov{padding:var(--gap);display:grid;align-content:space-between;gap:2rem;position:relative;isolation:isolate;overflow:hidden}
-.cov h1{font:900 clamp(4rem,21.5cqi,22rem)/.78 var(--display);letter-spacing:-.05em;margin-inline-start:-.05em}
-.cov .screen{position:absolute;z-index:-1;right:-.04em;bottom:-.08em;font:900 clamp(9rem,40cqi,36rem)/.8 var(--kanji);--ink:color-mix(in oklab,var(--i0) 38%,var(--p0))}
-.cov .lede{background:var(--paper);width:fit-content}
-.toc a{display:grid;grid-template-columns:3.5rem minmax(0,1fr) auto;align-items:center;gap:1rem;min-height:3.5rem;padding:.4rem var(--gap);text-decoration:none;transition:padding var(--quick)}
-.toc a:hover{padding-inline-start:calc(var(--gap) + 1.5rem)}
-.toc b{font:900 1.35rem/1.1 var(--display)}.toc span:first-child{font:900 1.35rem/1 var(--display)}
-.toc a:focus-visible{outline-offset:-5px}
-@container page (max-width:40rem){.toc a{grid-template-columns:2.5rem 1fr}.toc a span:last-child{grid-column:2;margin-top:-1rem;padding-bottom:.4rem}}
-</style></head>
-<body data-stock="search"><main>
-<header class="cov"><h1>Inkpipe</h1><p class="lede" style="font-weight:700">Koguchi, a design direction. Every section is printed on its own paper, and the fore-edge on the left is how you find your place. Click any line to open that screen.</p><span class="screen" lang="ja" aria-hidden="true">小口</span></header>
-<nav class="toc" aria-label="Screens"><a href="overview.html" data-stock="overview"><span class="num">1</span><b>Overview</b><span>The manga page</span></a>
-<a href="search.html" data-stock="search"><span class="num">2</span><b>Search</b><span>Two results selected</span></a>
-<a href="search-empty.html" data-stock="search"><span class="num">3</span><b>Search, empty</b><span>No results</span></a>
-<a href="latest.html" data-stock="latest"><span class="num">4</span><b>Latest</b><span>Grouped by day</span></a>
-<a href="convert.html" data-stock="convert"><span class="num">5</span><b>Convert</b><span>Upload form</span></a>
-<a href="convert-error.html" data-stock="convert"><span class="num">6</span><b>Convert, error</b><span>Wrong file type</span></a>
-<a href="convert-queued.html" data-stock="convert"><span class="num">7</span><b>Convert, queued</b><span>Waiting for the converter</span></a>
-<a href="convert-running.html" data-stock="convert"><span class="num">8</span><b>Convert, running</b><span>The press</span></a>
-<a href="convert-done.html" data-stock="convert"><span class="num">9</span><b>Convert, done</b><span>The colour drains out</span></a>
-<a href="convert-failed.html" data-stock="convert"><span class="num">10</span><b>Convert, failed</b><span>A paper jam</span></a>
-<a href="convert-gone.html" data-stock="convert"><span class="num">11</span><b>Convert, expired</b><span>Downloaded or too old</span></a>
-<a href="library.html" data-stock="library"><span class="num">12</span><b>Library</b><span>Covers</span></a>
-<a href="series.html" data-stock="library"><span class="num">13</span><b>A series</b><span>Spines by page count</span></a>
-<a href="watches.html" data-stock="watches"><span class="num">14</span><b>Watches</b><span>Filters as pipes</span></a>
-<a href="watch.html" data-stock="watches"><span class="num">15</span><b>One watch</b><span>Alerts and filter groups</span></a>
-<a href="settings.html" data-stock="settings"><span class="num">16</span><b>Settings</b><span>All sections</span></a>
-<a href="jobs.html" data-stock="overview"><span class="num">17</span><b>Jobs panel</b><span>Active, empty, disconnected</span></a>
-<a href="404.html" data-stock="overview"><span class="num">18</span><b>Not found</b><span>A missing page</span></a></nav>
-<p class="also">Rejected directions: <a href="../studies/a-waveform.html">Waveform</a>, <a href="../studies/b-genko.html">Genkō</a>, <a href="../studies/c-mimic.html">Mimic panel</a>.</p>
-</main></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Inkpipe design prototype</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+    <style>
+      body {
+        display: block;
+      }
+      main {
+        padding: 0;
+        view-transition-name: none;
+      }
+      .cov {
+        padding: var(--gap);
+        display: grid;
+        align-content: space-between;
+        gap: 2rem;
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+      }
+      .cov h1 {
+        font: 900 clamp(4rem, 21.5cqi, 22rem)/0.78 var(--display);
+        letter-spacing: -0.05em;
+        margin-inline-start: -0.05em;
+      }
+      .cov .screen {
+        position: absolute;
+        z-index: -1;
+        right: -0.04em;
+        bottom: -0.08em;
+        font: 900 clamp(9rem, 40cqi, 36rem)/0.8 var(--kanji);
+        --ink: color-mix(in oklab, var(--i0) 38%, var(--p0));
+      }
+      .cov .lede {
+        background: var(--paper);
+        width: fit-content;
+      }
+      .toc a {
+        display: grid;
+        grid-template-columns: 3.5rem minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 1rem;
+        min-height: 3.5rem;
+        padding: 0.4rem var(--gap);
+        text-decoration: none;
+        transition: padding var(--quick);
+      }
+      .toc a:hover {
+        padding-inline-start: calc(var(--gap) + 1.5rem);
+      }
+      .toc b {
+        font: 900 1.35rem/1.1 var(--display);
+      }
+      .toc span:first-child {
+        font: 900 1.35rem/1 var(--display);
+      }
+      .toc a:focus-visible {
+        outline-offset: -5px;
+      }
+      @container page (max-width:40rem) {
+        .toc a {
+          grid-template-columns: 2.5rem 1fr;
+        }
+        .toc a span:last-child {
+          grid-column: 2;
+          margin-top: -1rem;
+          padding-bottom: 0.4rem;
+        }
+      }
+    </style>
+  </head>
+  <body data-stock="search">
+    <main>
+      <header class="cov">
+        <h1>Inkpipe</h1>
+        <p class="lede" style="font-weight: 700">
+          Koguchi, a design direction. Every section is printed on its own paper, and the fore-edge
+          on the left is how you find your place. Click any line to open that screen.
+        </p>
+        <span class="screen" lang="ja" aria-hidden="true">小口</span>
+      </header>
+      <nav class="toc" aria-label="Screens">
+        <a href="overview.html" data-stock="overview"
+          ><span class="num">1</span><b>Overview</b><span>The manga page</span></a
+        >
+        <a href="search.html" data-stock="search"
+          ><span class="num">2</span><b>Search</b><span>Two results selected</span></a
+        >
+        <a href="search-empty.html" data-stock="search"
+          ><span class="num">3</span><b>Search, empty</b><span>No results</span></a
+        >
+        <a href="latest.html" data-stock="latest"
+          ><span class="num">4</span><b>Latest</b><span>Grouped by day</span></a
+        >
+        <a href="convert.html" data-stock="convert"
+          ><span class="num">5</span><b>Convert</b><span>Upload form</span></a
+        >
+        <a href="convert-error.html" data-stock="convert"
+          ><span class="num">6</span><b>Convert, error</b><span>Wrong file type</span></a
+        >
+        <a href="convert-queued.html" data-stock="convert"
+          ><span class="num">7</span><b>Convert, queued</b><span>Waiting for the converter</span></a
+        >
+        <a href="convert-running.html" data-stock="convert"
+          ><span class="num">8</span><b>Convert, running</b><span>The press</span></a
+        >
+        <a href="convert-done.html" data-stock="convert"
+          ><span class="num">9</span><b>Convert, done</b><span>The colour drains out</span></a
+        >
+        <a href="convert-failed.html" data-stock="convert"
+          ><span class="num">10</span><b>Convert, failed</b><span>A paper jam</span></a
+        >
+        <a href="convert-gone.html" data-stock="convert"
+          ><span class="num">11</span><b>Convert, expired</b><span>Downloaded or too old</span></a
+        >
+        <a href="library.html" data-stock="library"
+          ><span class="num">12</span><b>Library</b><span>Covers</span></a
+        >
+        <a href="series.html" data-stock="library"
+          ><span class="num">13</span><b>A series</b><span>Spines by page count</span></a
+        >
+        <a href="watches.html" data-stock="watches"
+          ><span class="num">14</span><b>Watches</b><span>Filters as pipes</span></a
+        >
+        <a href="watch.html" data-stock="watches"
+          ><span class="num">15</span><b>One watch</b><span>Alerts and filter groups</span></a
+        >
+        <a href="settings.html" data-stock="settings"
+          ><span class="num">16</span><b>Settings</b><span>All sections</span></a
+        >
+        <a href="jobs.html" data-stock="overview"
+          ><span class="num">17</span><b>Jobs panel</b><span>Active, empty, disconnected</span></a
+        >
+        <a href="404.html" data-stock="overview"
+          ><span class="num">18</span><b>Not found</b><span>A missing page</span></a
+        >
+      </nav>
+      <p class="also">
+        Rejected directions: <a href="../studies/a-waveform.html">Waveform</a>,
+        <a href="../studies/b-genko.html">Genkō</a>,
+        <a href="../studies/c-mimic.html">Mimic panel</a>.
+      </p>
+    </main>
+  </body>
+</html>
