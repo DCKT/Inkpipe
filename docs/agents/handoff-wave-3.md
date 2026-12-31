@@ -290,6 +290,10 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `blood/f1` in `../inkpipe-blood-f1` from
   `d47362825e66fbfaed4804026272f59370f53129`. The next Wave 5 rows still
   require separate owner approval.
+- For F1 the owner approved direct-URL `/docs` and development-only `/debug`
+  in the existing shell, with no navigation changes. The debug page can run
+  a fixed set of read-only requests that expose no credentials and contact
+  no providers.
 
 ## D3 resolution
 
