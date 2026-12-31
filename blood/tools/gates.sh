@@ -2,7 +2,9 @@
 # Usage: tools/gates.sh quick|full [LOG_DIR]
 #
 # quick: checks, lint, one suite (cached verdicts allowed) and the Bun checks. A dirty tree is
-# fine. full: the evidence for a commit, on a clean tree, with five uncached suites, every
+# fine, and the last line says so. Either mode fails if HEAD or the tree changes during the run.
+# HUP, INT and TERM stop every step's process group before the suite lock is released.
+# full: the evidence for a commit, on a clean tree, with five uncached suites, every
 # build, probe, smoke and guard.
 #
 # Outside the repository it uses the Blood, Rust and Bun toolchains, and for full:
@@ -70,6 +72,19 @@ tree_state() {
   changed=$(git -C "$repo" status --porcelain)
   if [[ -z $changed ]]; then echo clean; else echo "dirty ($(printf '%s\n' "$changed" | wc -l | tr -d ' ') paths)"; fi
 }
+# Everything a commit or an edit would change, so that a second edit of a dirty file shows.
+fingerprint() (
+  cd "$repo"
+  {
+    git rev-parse HEAD
+    git status --porcelain
+    git diff --binary HEAD
+    git ls-files --others --exclude-standard -z | xargs -0 shasum 2>&1
+  } | shasum -a 256
+)
+started_as=$(fingerprint)
+subject=$head
+[[ $(tree_state) = clean ]] || subject="$head with uncommitted changes"
 kcc_before=$(shasum -a 256 "$blood/dist/bin/kcc-rust")
 
 if [[ $mode = full ]]; then
@@ -89,34 +104,85 @@ note "tree $(tree_state)"
 note "logs $logs"
 
 failed=0
+# Step jobs not yet waited for, as "pid:name". Each leads its own process group.
+running=
+owned=
+
+alive() {
+  local entry
+  for entry in $running; do
+    kill -0 -- "-${entry%%:*}" 2>/dev/null && return 0
+  done
+  return 1
+}
+# Only groups this script started. Fails if one outlives SIGKILL.
+stop_steps() {
+  local signal entry attempt
+  for signal in TERM KILL; do
+    for entry in $running; do kill "-$signal" -- "-${entry%%:*}" 2>/dev/null; done
+    for ((attempt = 0; attempt < 100; attempt++)); do
+      alive || return 0
+      sleep 0.1
+    done
+  done
+  return 1
+}
+release_lock() {
+  [[ -z $owned ]] || rmdir "$lock"
+  owned=
+}
+
 summary() {
-  local name running
-  running=$(jobs -p)
-  [[ -z $running ]] || kill $running 2>/dev/null
+  local name
+  # A second signal, or a terminal that has gone, must not cut the clean-up short.
+  trap '' HUP INT TERM PIPE
+  if stop_steps; then
+    release_lock
+  else
+    failed=1
+    note "still running, so $lock is kept:$running"
+  fi
   for name in $planned; do
     grep -q "^$name exit=" "$logs/status.txt" || { note "$name not-run"; failed=1; }
   done
   note "tree-at-end $(tree_state)"
+  if [[ $(fingerprint) != "$started_as" ]]; then
+    note 'HEAD or the tree changed during the run'
+    failed=1
+  fi
   if [[ $failed = 0 ]]; then
-    note "PASS $mode $head"
+    note "PASS $mode $subject"
     exit 0
   fi
-  note "FAIL $mode $head"
+  note "FAIL $mode $subject"
   exit 1
 }
 trap summary EXIT
-trap 'failed=1; exit 1' INT TERM
+trap 'failed=1; exit 1' HUP INT TERM
 
-# Run one step into its own log. Never call these from a condition: that would switch off
+# Start one step into its own log. Never call these from a condition: that would switch off
 # `set -e` inside the step.
-run() {
+start() {
   local name=$1
   shift
+  # Job control only here, so that the step and all it starts share one new process group.
+  set -m
   (
+    set +m
     set -eo pipefail
     "$@"
-  ) >"$logs/$name.log" 2>&1
-  echo $? >"$logs/$name.exit"
+  ) </dev/null >"$logs/$name.log" 2>&1 &
+  running="$running $!:$name"
+  set +m
+}
+# Wait for every started step. A signal interrupts the wait.
+finish() {
+  local entry
+  for entry in $running; do
+    wait "${entry%%:*}"
+    echo $? >"$logs/${entry#*:}.exit"
+    running=${running/ $entry/}
+  done
 }
 report() {
   local name status
@@ -127,26 +193,38 @@ report() {
   done
 }
 step() {
-  run "$@"
+  start "$@"
+  finish
   report "$1"
   [[ $failed = 0 ]] || exit 1
 }
 # Stop after a group of parallel steps if any of them failed.
 join() {
-  wait
+  finish
   report "$@"
   [[ $failed = 0 ]] || exit 1
+}
+# A step that runs while holding the suite lock.
+locked_step() {
+  local interrupted=
+  # Held back so that no signal can part taking the lock from recording that it is ours.
+  trap 'interrupted=1' HUP INT TERM
+  until mkdir "$lock" 2>/dev/null; do
+    [[ -z $interrupted ]] || break
+    echo "waiting for $lock"
+    sleep 2
+  done
+  [[ -n $interrupted ]] || owned=1
+  trap 'failed=1; exit 1' HUP INT TERM
+  [[ -z $interrupted ]] || { failed=1; exit 1; }
+  step "$@"
+  release_lock
 }
 
 in_blood() { cd "$blood" && "$@"; }
 in_repo() { cd "$repo" && "$@"; }
 
 suite() { # extra environment assignments
-  owned=
-  trap '[[ -z $owned ]] || rmdir "$lock"' EXIT
-  echo "waiting for $lock"
-  until mkdir "$lock" 2>/dev/null; do sleep 2; done
-  owned=1
   cd "$blood"
   env INKPIPE_KCC_TEST_BINARY="$kcc" "$@" blood --frozen test
 }
@@ -247,11 +325,11 @@ step pkg-fetch in_blood blood pkg fetch
 step lockfile in_blood git diff --exit-code -- package.lock
 step bun-install in_repo bun install --frozen-lockfile
 
-run check in_blood blood --frozen check &
-run format-check in_repo bun run format:check &
-run bun-lint in_repo bun run lint &
-run bun-typecheck in_repo bun run typecheck &
-run diff-check in_repo git diff --check HEAD &
+start check in_blood blood --frozen check
+start format-check in_repo bun run format:check
+start bun-lint in_repo bun run lint
+start bun-typecheck in_repo bun run typecheck
+start diff-check in_repo git diff --check HEAD
 join check format-check bun-lint bun-typecheck diff-check
 
 mkdir -p "$blood/dist"
@@ -260,9 +338,9 @@ step lint in_blood blood --frozen lint
 
 # Timing-sensitive: nothing runs beside the suites.
 if [[ $mode = full ]]; then
-  for pass in 1 2 3 4 5; do step "suite-$pass" suite BLOOD_NO_VERDICT_CACHE=1; done
+  for pass in 1 2 3 4 5; do locked_step "suite-$pass" suite BLOOD_NO_VERDICT_CACHE=1; done
 else
-  step suite suite
+  locked_step suite suite
 fi
 step bun-test in_repo bun run test
 
