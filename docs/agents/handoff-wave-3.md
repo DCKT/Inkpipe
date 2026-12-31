@@ -213,6 +213,27 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   post-merge 287/287 suites, builds, SQLite probes, CI smoke and Bun gates.
   The merged E1 worktree was removed and its branch retained. E2 and E4
   are active in `../inkpipe-blood-e2` and `../inkpipe-blood-e4`.
+- E2 Sol's final candidate `dcdc73c07fc3e3fe3bc8e37986d720bc783cfa85`
+  passed five 289/289 uncached suites and all local gates. A fresh
+  `gpt-6.3-astra` at medium effort approved that exact SHA after checking
+  lint, races with manual triggers and native watcher shutdown. The
+  earlier `be827a766fb7391c3ff6ca7d6dbd1d71da422954` needed lint fixes.
+  E2 merged as `44dc7ad1850dfd19692eae11f07a6fc8d777c510`; integration
+  checks passed, including five uncached suites at 289/289, both Wasm
+  builds, SQLite probes, CI smoke, 1,132 Bun tests and typecheck. The
+  merged worktree was removed and the E2 branch retained.
+- E4 `06801ed1436f9eff4fef2b646468653f5aaaa15b` passed the independent
+  focused tests and process lock probe. The `gpt-6.3-astra` review at
+  medium effort requested changes after confirming Send test message
+  reloads Settings and clears unsaved edits with scripts disabled. The
+  owner chose to keep the result in Settings and accept this behavior.
+  Sol also adjusted the CI fixture to keep the poller off external
+  Telegram during smoke. A fresh `gpt-6.3-astra` at medium effort
+  approved exact `d1d98fdb7e55f224e1340f396befd80fceb65817` after 6/6
+  focused tests and a synthetic smoke run. The interrupted fifth full
+  suite, CI smoke and Bun gates passed on resumption. All five full
+  runs passed 293/293. The interrupted runner left an empty suite lock,
+  which was removed after an approved check found no active runner.
 - For E5 the owner approved refreshing the watch's Prowlarr results and
   requiring the same release with a current usable link before acting
   on an alert. Use the private deduplication identity to match, and keep

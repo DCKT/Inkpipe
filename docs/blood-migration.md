@@ -16,7 +16,7 @@ at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 that database before accepting connections. Use the Bun app for normal work. The
 native watcher still prints its name.
 
-C5, D1–D7 and E1 are merged into `blood/wave-2`. E2 and E4 are next in the
+C5, D1–D7, E1 and E2 are merged into `blood/wave-2`. E4 is next in the
 dispatch order. See the [Codex handoff](agents/handoff-wave-3.md) for the active
 worktrees, review history and owner decisions.
 
@@ -296,6 +296,13 @@ frozen check, lint, test child, HTTP proof, server, watcher, both Wasm
 builds, both SQLite probes and native CI smoke passed. All 1,132 Bun tests
 and typecheck passed with installed dependencies. Linux and hosted CI
 remain unverified.
+
+On the E2 merge `44dc7ad1850dfd19692eae11f07a6fc8d777c510`
+on arm64 macOS, five locked uncached suites passed 289/289. Pinned fetch,
+frozen check, lint, test child, HTTP proof, server, watcher, both Wasm
+builds, both SQLite probes and native server/watcher smoke passed. All
+1,132 Bun tests and typecheck passed with installed dependencies.
+Linux and hosted CI remain unverified.
 
 ### Wave 0 baseline
 
