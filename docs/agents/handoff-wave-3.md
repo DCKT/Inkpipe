@@ -8,7 +8,7 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 
 | Branch         | Worktree              | State                                                                                                          |
 | -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `blood/wave-2` | the main checkout     | C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are integrated. F2 is approved at `c25db9401d`, with hosted Linux CI pending. E3 browser push remains pending. |
+| `blood/wave-2` | the main checkout     | C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are integrated. F2 is approved at `ee9a44f723`, with hosted Linux CI pending. E3 browser push remains pending. |
 | `blood/d3`     | Removed after merge  | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`. |
 | `blood/d4`     | Removed after merge  | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`. |
 | `blood/e5`     | Removed after merge  | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed. |
@@ -361,8 +361,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
 - Next: the owner decides on a push or PR to run hosted Linux CI, and on LAN
   or public exposure. F3, F4 and E3 have not started and need approval.
 - With the owner's approval, Claude Sonnet 5.6 fixed the six findings of the
-  `c25db9401d` review. The plan lists each one. The fix commit's review and
-  hosted Linux CI are pending. Decide the restart policy before F4 cutover.
+  `c25db9401d` review. The plan lists each one. A second
+  fresh Claude Opus at medium effort approved exactly
+  `ee9a44f723a48ad09aa319b2aba34a4a054c2526` after its own 306/306 suite,
+  native builds, probes, both smokes, runbook failure cases and Bun gates.
+  Its five non-blocking findings are in the plan. Hosted Linux CI is pending.
+  Decide the restart policy before F4 cutover.
+- The owner approved pushing `blood/wave-2` and opening a pull request to run
+  hosted CI. Merging, deployment, F3, F4 and E3 still need approval.
 
 ## D3 resolution
 

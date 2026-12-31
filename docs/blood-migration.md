@@ -351,7 +351,7 @@ unverified.
 
 | Assignment | Evidence | Review |
 | ---------- | -------- | ------ |
-| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. The follow-up fix commit's review is pending. |
+| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. A second fresh Claude Opus at medium effort approved the fixes at `ee9a44f723a48ad09aa319b2aba34a4a054c2526` with five non-blocking findings, on the same terms. |
 
 F2 was committed directly on `blood/wave-2`. On arm64 macOS at `c25db9401d`,
 five locked, uncached suites passed 306/306. Pinned fetch, frozen check and
@@ -363,8 +363,8 @@ rerun the Wasm or HTTP proof builds. Broken bundles, bad ports, corrupt
 databases, foreign Hosts and Origins and a truncated backup all failed as
 they should.
 
-The owner approved fixing the six findings of that review. The fixes, made
-after the approval and not yet reviewed:
+The owner approved fixing the six findings of that review. The fixes, approved
+at `ee9a44f723`:
 
 1. Backup runbook: fixed. Backups go to a private directory under the operator's
    home, a failed step leaves none, and a failed checksum stops the restore. The
@@ -385,6 +385,22 @@ after the approval and not yet reviewed:
    minutes, an estimate. None of it has run.
 6. Exact revision: pull request jobs check out and name the branch head SHA. Not
    run.
+
+At `ee9a44f723` the implementer and the reviewer each passed an uncached
+306/306 suite, frozen check and lint, native builds, SQLite probes, both
+smokes, 1,132 Bun tests and typecheck. The Wasm builds were not repeated,
+since no Blood source changed. The reviewer's open findings:
+
+1. `format:check` failed on 26 migration docs, which would have stopped the
+   Tests workflow before its Bun tests. Fixed by a separate formatting commit.
+2. `DynamicUser=yes` on `inkpipe-blood.service` resolves to the static
+   `inkpipe-blood` account, so the proxy can read the data directory. Give it a
+   distinct `User=` before F4. From reading the systemd source.
+3. Interrupting the backup block in zsh leaves a private `.partial.` directory.
+   Bash cleans it up. Reproduced.
+4. `wait_closed` in the CI lifecycle check passes if `ss` itself fails.
+5. `systemd-analyze verify` can exit 0 despite warnings. The real start and
+   restart checks carry the proof.
 
 Still unverified: Linux amd64 and arm64 builds and smokes, the 3001 to 3000
 proxy, the systemd lifecycle, the runbook on a real Ubuntu host and a real
