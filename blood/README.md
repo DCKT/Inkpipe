@@ -21,7 +21,7 @@ For live status updates, also set `INKPIPE_ASSET_DIR` to a directory holding the
 two htmx files described in [book conversion](features/convert/README.md#progress).
 
 Set `PORT=0` to let the OS choose a free port. The server prints the port on
-standard output. It writes JSON request logs to standard error. Use Ctrl-C to
+standard output. It writes JSON request and job logs to standard error. Use Ctrl-C to
 stop it. Reuse the same directory to check persistence after restarting.
 Startup runs the SQLite migrations before opening the listener. Keep this
 development database separate from your regular Inkpipe data. The physical
@@ -37,6 +37,7 @@ buffers untouched.
 
 | Area                                          | What to exercise                                                                        |
 | --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Operations](app/ops/) | API documentation, the local development explorer, structured events and optional OTLP for both processes |
 | [HTTP](platform/http/README.md)               | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
 | [Browser](web/host/README.md)                 | Browser integration and limits of the unmodified host                                   |
 | [SQLite](platform/db/README.md)               | Prepared statements, transactions and two native processes sharing one WAL database     |
@@ -138,6 +139,7 @@ bun run typecheck
 | `domain/`                                                                                          | Shared types, validation and contracts                        | Add pure modules under `inkpipe.domain`. Coordinate shared contract changes with the integrator.                   |
 | `platform/`                                                                                        | HTTP, SQLite, KCC and other platform boundaries               | Add an explicit workspace package for each boundary as it lands. Declare host capabilities in that package.        |
 | `features/`                                                                                        | Feature contracts, handlers, services, UI and feature tests   | Add explicit feature packages as they land. Register routes and dependencies through the application entry points. |
+| `app/ops/` | Operational HTTP routes and telemetry | Composition belongs to the native entry points. |
 | `app/server/`                                                                                      | Native server entry point and application composition         | Integrator wires services and route registration here.                                                             |
 | `web/`                                                                                             | Browser entry point, host and shell                           | B2 owns `web/host/`. The integrator wires the shell and browser route registration here.                           |
 | `watcher/`                                                                                         | Separate native watcher entry point and scheduler composition | E2 owns scheduler implementation. The integrator wires shared services here.                                       |

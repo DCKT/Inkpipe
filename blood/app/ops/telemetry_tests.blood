@@ -1,0 +1,121 @@
+namespace inkpipe.ops
+
+test "collector URL keeps the base path and rejects unsafe endpoint configuration" {
+    assert collector_base("http://127.0.0.1:4318") == .Some("http://127.0.0.1:4318")
+    assert collector_base("https://collector.invalid/inkpipe///") == .Some("https://collector.invalid/inkpipe")
+    for value in ["", "http:///", "http://", "ftp://localhost", "http://secret@localhost", "http://localhost/?secret", "http://host/#secret", "http://host/ a", "http://host/\npath"] {
+        assert collector_base(value) is .None
+    }
+}
+
+test "disabled telemetry queues nothing and fixed counters survive event saturation" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let disabled = Telemetry.new(.Server, false)
+        defer Telemetry.close(move disabled)
+        request(disabled, "", 404, 5)
+        assert take(disabled) is .None
+
+        let telemetry = Telemetry.new(.Server, true)
+        defer Telemetry.close(move telemetry)
+        for _ in 0..MAX_BATCH + 1 { request(telemetry, "/api/watches/{id}", 404, 2_000_000) }
+        let .Some(batch) = take(telemetry) else { assert false; return }
+        assert batch.samples.len() == MAX_BATCH
+        assert batch.counters.requests == MAX_BATCH + 1 && batch.counters.request_errors == MAX_BATCH + 1
+        assert batch.counters.dropped == 1
+        let logs = std.json.Value.parse(log_json(.Server, batch))?
+        let records = logs.get("resourceLogs")?.at(0)?.get("scopeLogs")?.at(0)?.get("logRecords")?
+        let record = records.at(0)?
+        assert records.len() == MAX_BATCH
+        assert record.get("severityNumber")?.as_u64() == .Some(17)
+        assert record.get("timeUnixNano")?.as_str().is_some()
+        assert record.get("attributes")?.at(0)?.get("value")?.get("stringValue")?.as_str() == .Some("/api/watches/{id}")
+
+        let metrics = std.json.Value.parse(metrics_json(telemetry, batch.counters, std.sys.Clock.wall().ns))?
+        let sums = metrics.get("resourceMetrics")?.at(0)?.get("scopeMetrics")?.at(0)?.get("metrics")?
+        assert sums.len() == 5
+        let requests = sums.at(0)?.get("sum")?
+        assert requests.get("aggregationTemporality")?.as_u64() == .Some(2)
+        assert requests.get("isMonotonic")?.as_bool() == .Some(true)
+        let point = requests.get("dataPoints")?.at(0)?
+        assert point.get("asInt")?.as_str() == .Some("33")
+        assert point.get_view("attributes") is .None
+
+        let traces = std.json.Value.parse(trace_json(.Server, batch) ?? "")?
+        let exported = traces.get("resourceSpans")?.at(0)?.get("scopeSpans")?.at(0)?.get("spans")?
+        let span = exported.at(0)?
+        assert (span.get("traceId")?.as_str() ?? "").len() == 32
+        assert (span.get("spanId")?.as_str() ?? "").len() == 16
+        assert span.get("kind")?.as_u64() == .Some(2)
+        assert span.get("status")?.get("code")?.as_u64() == .Some(2)
+        assert take(telemetry) is .None
+
+        job(telemetry, inkpipe.domain.JobId { value: 42 }, .Failed)
+        let .Some(next) = take(telemetry) else { assert false; return }
+        assert next.counters.requests == MAX_BATCH + 1 && next.counters.job_failures == 1
+        assert next.samples[0].event.job_id == .Some("42")
+        assert trace_json(.Server, next) is .None
+    }
+}
+
+fn receive_export(listener: std.os.Fd, route: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let bytes = std.bytes.Bytes.new()
+    let scan = 0u64
+    let until = std.sys.Clock.now() + 2_000_000_000
+    try {
+        loop {
+            match http.next_request(bytes.view_of(), mut scan, 32 * 1024) {
+                .Whole { req } => {
+                    let request = http.Request.from_wire(req, move bytes)
+                    assert request.method() is .Post
+                    assert request.path() == std.bytes.of_str(route).view_of()
+                    assert request.header("Content-Type") == .Some("application/json")
+                    assert request.header("Authorization") is .None
+                    let body = std.json.Value.parse_bytes(request.body_bytes())?
+                    // An operator sink can fail without reflecting a receiver's reply into logs.
+                    socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 13\r\nConnection: close\r\n\r\nreceiver-only", until)?
+                    return body
+                },
+                .More => (),
+                .Refused { .. } => fail std.sys.io(.Invalid, "invalid telemetry request"),
+            }
+            if socket.read(mut bytes, 4096, until)? == 0 { fail std.sys.io(.Invalid, "missing telemetry request") }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected cleartext telemetry request"),
+    }
+}
+
+test "OTLP uses a loopback base path for all signals and receiver errors do not stop later signals" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess,
+        std.sys.SystemStdio, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/telemetry"
+        let telemetry = Telemetry.new(.Watcher, true)
+        defer Telemetry.close(move telemetry)
+        watch(telemetry, .Matched, 1, 200_000)
+        let .Some(batch) = take(telemetry) else { assert false; return }
+        scope {
+            let collector = fork {
+                try {
+                    let logs = receive_export(listener, "/telemetry/v1/logs")?
+                    let resource = logs.get("resourceLogs")?.at(0)?.get("resource")?
+                    assert resource.get("attributes")?.at(0)?.get("value")?.get("stringValue")?.as_str() == .Some("inkpipe-watcher")
+                    let metrics = receive_export(listener, "/telemetry/v1/metrics")?
+                    let scopes = metrics.get("resourceMetrics")?.at(0)?.get("scopeMetrics")?.at(0)?.get("metrics")?
+                    assert scopes.at(2)?.get("name")?.as_str() == .Some("inkpipe.watch.alerts")
+                    let traces = receive_export(listener, "/telemetry/v1/traces")?
+                    let span = traces.get("resourceSpans")?.at(0)?.get("scopeSpans")?.at(0)?.get("spans")?.at(0)?
+                    assert span.get("name")?.as_str() == .Some("watch.run")
+                } catch { _ => assert false }
+            }
+            send_batch(telemetry, base, batch)
+            std.tasks.Task.join_ok(move collector)
+        }
+    }
+}

@@ -283,6 +283,10 @@ both SQLite probes and native CI smoke passed. All 1,132 Bun tests and
 typecheck passed with installed dependencies. Linux and hosted CI remain
 unverified.
 
+| Assignment | Evidence | Review |
+| --- | --- | --- |
+| F1 | [Operations](../blood/app/ops/) serves local API documentation, a guarded development explorer, structured job events and bounded optional OTLP for both native processes. The [A1 matrix](../blood/fixtures/legacy/compatibility.md) records 34 callable operations and three deferred browser-push operations. | Pending independent review. |
+
 ### Wave 4 progress
 
 | Assignment | Evidence | Review |

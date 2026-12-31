@@ -86,11 +86,11 @@ pub fn sweep_job_dirs(data_dir: str) -> u64 needs { inkpipe.jobs.Jobs, std.sys.F
                 std.sys.Fs.remove_tree(stale)?
                 removed += 1
             } catch {
-                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("delivery: could not remove ${stale}: ${kind}"),
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("delivery: could not remove a stale job directory: ${kind}"),
             }
         }
     } catch {
-        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("delivery: job storage was not swept: ${path}: ${kind}"),
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("delivery: job storage was not swept: ${kind}"),
     }
     removed
 }

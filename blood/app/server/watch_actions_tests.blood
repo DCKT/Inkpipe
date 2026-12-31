@@ -83,7 +83,7 @@ priv fn with_action_server(fixture: WatchFixture)
         Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive } {
         scope {
             let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
-            let server = fork { try { serve_downloads(listener, config, holder, providers.debrid)? } catch { _ => assert false } }
+            let server = fork { try { test_serve_downloads(listener, config, holder, providers.debrid)? } catch { _ => assert false } }
             defer std.tasks.Task.join_ok(move server)
             defer stop_server(data)
             let settings = """

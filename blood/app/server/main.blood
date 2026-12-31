@@ -37,6 +37,29 @@ pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
 
 pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provider) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
+    // Opened before any thread starts, so every thread leaves these signals to the watcher.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let endpoint = inkpipe.ops.endpoint(std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT"))
+    let telemetry = inkpipe.ops.Telemetry.new(.Server, endpoint.is_some())
+    defer inkpipe.ops.Telemetry.close(move telemetry)
+    if endpoint is .Some(base) {
+        scope {
+            let stop = std.tasks.scope_token()
+            let exporter = fork { inkpipe.ops.export(telemetry, base) }
+            defer std.tasks.Task.join_ok(move exporter)
+            defer stop.cancel()
+            run_server(telegram, provider, signals, telemetry)?
+        }
+    } else {
+        run_server(telegram, provider, signals, telemetry)?
+    }
+}
+
+priv fn run_server(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provider, signals: std.sys.SignalWatcher,
+    telemetry: inkpipe.ops.Telemetry)
+    needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
     let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
@@ -44,9 +67,6 @@ pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provide
     }
     // Operator configuration only. Saved settings and requests never name a program.
     let converter = std.sys.Env.var("INKPIPE_KCC_BINARY") ?? ""
-    // Opened before any thread starts, so every thread leaves these signals to the watcher.
-    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
-    defer { std.sys.Signals.close(move signals) ?? () }
     init_settings(data)?
     // Held while running: only one server at a time changes the jobs.
     let lock = inkpipe.jobs.open_lock(data)?
@@ -70,6 +90,7 @@ pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provide
     let archive_snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+        inkpipe.jobs.ObservedJobs(telemetry),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
         inkpipe.telegram.App(telegram), TelegramWatchActions(database, watch_providers, transfers),
         WatchDelivery(database, watch_providers, transfers),
@@ -78,7 +99,10 @@ pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provide
         inkpipe.download.App(provider, move downloads),
         inkpipe.annas.App(inkpipe.annas.Provider {}, archive_intake, move archive_snapshots),
         inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
-        inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(root.clone(), false),
+        inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}),
+        inkpipe.ops.Routes(std.sys.Env.var("INKPIPE_DEVELOPMENT") == .Some("1")
+            && std.sys.Env.var("NODE_ENV") != .Some("production")),
+        ShellBrowser, Site(root.clone(), false), Observed(telemetry),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
         inkpipe.watches.Badge("${data}/inkpipe.db"),
         // Routes that wait on the network, outside the application lock. One line per feature;
@@ -113,7 +137,7 @@ pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provide
                 let poller = fork { inkpipe.telegram.work(data, telegram) }
                 defer std.tasks.Task.join_ok(move poller)
                 defer stop_workers.cancel()
-                serve_downloads(listener, config, holder, provider)?
+                serve_observed_downloads(listener, config, holder, provider, telemetry)?
             }
         }
     }
@@ -124,8 +148,8 @@ priv fn close_intake(move holder: std.sync.Shared<std.sync.Mutex<inkpipe.downloa
 }
 
 /// The provider worker joins before its routes, converter queue and job lock are released.
-priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>,
-    provider: inkpipe.download.Provider)
+priv fn serve_observed_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>,
+    provider: inkpipe.download.Provider, telemetry: inkpipe.ops.Telemetry)
     needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings,
         inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
         std.sys.Stdio, std.tasks.Tasks }
@@ -142,6 +166,6 @@ priv fn serve_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, hol
         defer std.tasks.Task.join_ok(move worker)
         defer cancel.cancel()
         defer intake.stop()
-        inkpipe.convert.serve_with_queue(listener, config, { move queue => intake.set_queue(move queue) })?
+        inkpipe.convert.serve_observed(listener, config, { move queue => intake.set_queue(move queue) }, telemetry)?
     }
 }

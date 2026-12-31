@@ -1,7 +1,7 @@
 namespace inkpipe.web.shell
 
 @derive(Copy)
-priv enum Page { Overview, Search, Latest, Convert, Library, Watches, Settings, Jobs, Missing }
+priv enum Page { Overview, Search, Latest, Convert, Library, Watches, Settings, Jobs, Missing, Operations }
 
 /// The paper and ink of a section. See docs/design/.
 priv fn stock(page: Page) -> str {
@@ -14,7 +14,7 @@ priv fn stock(page: Page) -> str {
         .Settings => "settings",
         .Overview => "overview",
         .Jobs => "overview",
-        .Missing => "overview",
+        .Missing | .Operations => "overview",
     }
 }
 
@@ -36,7 +36,8 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
     let conversion = section_link("/convert", "convert", "Convert", "変換", page is .Convert)
     let library = section_link("/komga", "library", "Library", "本棚", page is .Library)
     let current_watch = if page is .Watches { " aria-current=\"page\"" } else { "" }
-    let watches = "<a href=\"/watches\" data-stock=\"watches\"${current_watch}><b>Watches</b><span lang=\"ja\" aria-hidden=\"true\">監視</span>${WATCH_COUNT_MARK}</a>"
+    let badge = if page is .Operations { "" } else { WATCH_COUNT_MARK.clone() }
+    let watches = "<a href=\"/watches\" data-stock=\"watches\"${current_watch}><b>Watches</b><span lang=\"ja\" aria-hidden=\"true\">監視</span>${badge}</a>"
     let settings = section_link("/settings", "settings", "Settings", "設定", page is .Settings)
     // Overview and the missing page draw their own heading.
     let mast = match page {
@@ -49,9 +50,10 @@ priv fn document(page: Page, heading: str, move content: str, move status: str =
         .Jobs => masthead(heading, "進行"),
         .Overview => "<h1 class=\"vh\">${heading}</h1>",
         .Missing => "",
+        .Operations => "<div class=\"mast\"><h1>${heading}</h1></div>",
     }
     // Overview and the jobs page carry the panel in their main column instead.
-    let slot = if page is .Overview || page is .Jobs { "<div class=\"edge-tail\" aria-hidden=\"true\"></div>" } else { SIDEBAR_MARK.clone() }
+    let slot = if page is .Overview || page is .Jobs || page is .Operations { "<div class=\"edge-tail\" aria-hidden=\"true\"></div>" } else { SIDEBAR_MARK.clone() }
     let paper = stock(page)
     let shape = if long { " class=\"long\"" } else { "" }
     """
@@ -132,4 +134,9 @@ priv fn missing() -> str {
       <a class="button" href="/">Go to the overview</a>
     </div>
     """)
+}
+
+/// Operational pages use the shell without reading or displaying private sidebar state.
+pub fn operations_page(status: u16, title: str, move content: str) -> http.Response {
+    page_response(status, document(.Operations, html_escape(title), move content, "", "", true))
 }

@@ -1,0 +1,98 @@
+namespace inkpipe.ops
+
+const OPENAPI: u32 = 9900
+const DOCS: u32 = 9901
+const DEBUG: u32 = 9902
+const UNREAD: str = "/api/watches/unread-count"
+
+@derive(std.Json)
+struct Unread { count: u64 }
+
+pub layer Routes(development: bool): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/openapi.json", OPENAPI)?
+        b.add(.Get, "/docs", DOCS)?
+        if development { b.add(.Get, "/debug", DEBUG)? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let id = req.route_id()
+        if id != OPENAPI && id != DOCS && !(development && id == DEBUG) { return http.App.handle(mut req) }
+        if !inkpipe.settings.local_request(req) { return private_response(http.Response.status(403)) }
+        match id {
+            OPENAPI => private_response(http.Response.text(200, openapi()).with_content_type("application/json")),
+            DOCS => inkpipe.web.shell.operations_page(200, "API Documentation", api_docs()),
+            _ => debug(req),
+        }
+    }
+}
+
+fn private_response(move response: http.Response) -> http.Response {
+    response.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+}
+
+fn api_docs() -> str {
+    let html = """
+    <p><a class="button line" href="/openapi.json">OpenAPI JSON</a></p>
+    <section class="section">
+      <h2>Operations</h2>
+      <dl>
+    """
+    for op in operations() {
+        let method = op.method.upper()
+        let path = inkpipe.web.shell.html_escape(op.path).replace("/", "/<wbr>")
+        html.push("<dt><code>${method} ${path}</code></dt><dd>${inkpipe.web.shell.html_escape(op.summary)}</dd>")
+    }
+    html.push("""
+      </dl>
+    </section>
+    <section class="section">
+      <h2>Streams and browser push</h2>
+      <p>The jobs WebSocket is at <code>/api/jobs/ws</code>. Conversion progress uses server-sent events.</p>
+      <p>Browser push identity, subscription and worker routes are deferred.</p>
+    </section>
+    """)
+    html
+}
+
+fn debug(req: http.Request) -> http.Response needs { http.App } {
+    let form = """
+    <section class="section">
+      <h2>Run a request</h2>
+      <form method="get" action="/debug">
+        <label class="field" for="operation">Operation</label>
+        <select id="operation" name="operation">
+          <option value="unread">GET /api/watches/unread-count</option>
+        </select>
+        <div class="actions"><button class="button" type="submit">Run request</button></div>
+      </form>
+    </section>
+    <p><a class="button line" href="/docs">API documentation</a></p>
+    """
+    let status: u16 = 200
+    let query = req.query()
+    if !(req.method() is .Head) && query.len > 0 {
+        if query != b"operation=unread" {
+            status = 400
+            form.push("<p class=\"say\" role=\"alert\">Select an available operation.</p>")
+        } else {
+            // Call the inner router in memory. Only the fixed read-only operation and
+            // its numeric result cross this boundary, so errors cannot reveal internals.
+            let reply = http.call(.Get, UNREAD)
+            let count = try { std.json.decode_bytes<Unread>(reply.body.as_bytes())? } catch { std.json.Bad { .. } => return debug_unavailable(form) }
+            if reply.status != 200 {
+                return debug_unavailable(form)
+            } else {
+                form.push("<p class=\"say\" role=\"status\">200 OK</p><pre><code>${std.json.encode(count)}</code></pre>")
+            }
+        }
+    }
+    inkpipe.web.shell.operations_page(status, "Debug", form)
+}
+
+fn debug_unavailable(move form: str) -> http.Response {
+    form.push("<p class=\"say\" role=\"alert\">The unread count is unavailable.</p>")
+    inkpipe.web.shell.operations_page(503, "Debug", move form)
+}

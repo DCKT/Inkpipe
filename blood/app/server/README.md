@@ -10,9 +10,9 @@ INKPIPE_DATA_DIR="$scratch" PORT=0 ./dist/inkpipe-server
 
 The server listens on IPv4 loopback. `PORT` defaults to 3000. Use `PORT=0` for a
 kernel-assigned port. The first stdout line is the decimal listening port. HTTP
-request logs go to stderr. They include the matched route template, status and
-elapsed time, with no request target, body or headers. Feature logs can attach a
-typed `JobId` to `LogContext`.
+request and job events go to stderr as JSON. Request events carry the route
+template, response status and elapsed time. Job events carry a typed ID and stage.
+See [operations](../ops/) for API documentation, the development explorer and OTLP.
 
 The optional `INKPIPE_ASSET_DIR` contains packaged, operator-controlled assets. The
 server recognizes the B2 host filenames, `app.css` and `index.html`. It serves
@@ -50,7 +50,7 @@ to the shell. It owns browser method, content negotiation and HTML 404 handling.
 [main.blood](main.blood) stops the server on SIGINT and SIGTERM.
 
 `Site` gives registered routes priority and keeps API and operational paths
-(`/api`, `/ws`, `/docs`, `/openapi.json` and their descendants) out of the
+(`/api`, `/ws`, `/docs`, `/openapi.json`, `/debug` and their descendants) out of the
 browser layer. Known asset paths also bypass the browser. Startup compiles
 the routing table. [Jobs](../../features/jobs/README.md) adds its API, its
 WebSockets and the panel on every page, and fails interrupted jobs at startup.

@@ -1,0 +1,116 @@
+namespace inkpipe.server
+
+test "native operational API serves the OpenAPI contract" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, EmptyApi, inkpipe.ops.Routes(false), StaticBrowser(.None), Site(.None, false) } {
+        let response = http.call(.Get, "/openapi.json", "Host: 127.0.0.1:3000")
+        assert response.status == 200
+        let document = std.json.decode_bytes<std.json.Value>(response.body.as_bytes())?
+        assert document.get("openapi")?.as_str() == .Some("3.1.0")
+    }
+}
+
+test "operational inventory reconciles every captured A1 operation and defers exactly the push operations" {
+    provide { std.sys.SystemFs, EmptyApi, inkpipe.ops.Routes(false), StaticBrowser(.None), Site(.None, false) } {
+        let response = http.call(.Get, "/openapi.json")
+        let doc = std.json.Value.parse_bytes(response.body.as_bytes())?
+        let paths = doc.get("paths")?
+        let deferred = doc.get("x-inkpipe-deferred")?.get("browserPush")?
+        assert deferred.len() == 3
+        let cases = fixture_cases()?
+        let accounted: u64 = 0
+        for exchange in cases {
+            if exchange.id != "probe.openapi" { continue }
+            let operations = exchange.response.body.get("operations")?
+            for i in 0..operations.len() {
+                let op = operations.at(i)?
+                let id = op.get("id")?.as_str() ?? ""
+                let path = op.get("path")?.as_str() ?? ""
+                let method = std.text.ascii_lower_str(op.get("method")?.as_str() ?? "")
+                if path.starts_with("/api/push/") {
+                    assert paths.get_view(path) is .None
+                    let matches = 0u64
+                    for j in 0..deferred.len() {
+                        let item = deferred.at(j)?
+                        if item.get("operationId")?.as_str() == .Some(id.clone()) && item.get("path")?.as_str() == .Some(path.clone())
+                            && item.get("method")?.as_str() == .Some(method.clone()) { matches += 1 }
+                    }
+                    assert matches == 1
+                } else {
+                    let actual = paths.get(path)?.get(method)?
+                    assert actual.get("operationId")?.as_str() == .Some(id.clone())
+                }
+                accounted += 1
+            }
+        }
+        let .Object { values, .. } = paths else { assert false; return }
+        let callable: u64 = 0
+        for i in 0..values.len() { callable += values[i].len() }
+        assert accounted == 37 && callable == 34
+        let schemas = doc.get("components")?.get("schemas")?
+        for name in ["TorrentBatch", "ArchiveBatch"] {
+            let folder = schemas.get(name)?.get("properties")?.get("newFolder")?.get("type")?
+            assert folder.at(0)?.as_str() == .Some("boolean")
+        }
+        let upload = paths.get("/api/convert/start")?.get("post")?.get("requestBody")?.get("content")?
+        assert upload.get("multipart/form-data")?.get("schema")?.get("required")?.at(0)?.as_str() == .Some("file")
+        let stream = paths.get("/api/convert/progress")?.get("get")?.get("responses")?.get("200")?.get("content")?
+        assert stream.get_view("text/event-stream").is_some()
+        let binary = paths.get("/api/convert/download")?.get("get")?.get("responses")?.get("200")?.get("content")?
+        assert binary.get_view("application/epub+zip").is_some() && binary.get_view("application/vnd.comicbook+zip").is_some()
+        let ids = paths.get("/api/watches/{id}/alerts/{alertId}/acknowledge")?.get("post")?.get("parameters")?
+        assert ids.at(0)?.get("name")?.as_str() == .Some("id")
+        assert ids.at(1)?.get("name")?.as_str() == .Some("alertId")
+        assert paths.get_view("/api/jobs/ws") is .None
+    }
+}
+
+priv layer DebugFixture(marker: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/watches/unread-count", 1u32)?
+        b.add(.Get, "/api/settings", 2u32)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        std.sys.Fs.write(marker, b"called") ?? ()
+        if req.route_id() == 1 { return http.Response.text(200, r#"{"count":7,"secret":"fixture-only-secret"}"#) }
+        http.Response.text(200, "fixture-only-secret")
+    }
+}
+
+test "debug is opt-in and its one local read projects only the unread count" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let dir = std.test.TempDir.new_in("/tmp", "inkpipe-debug")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let marker = "${std.test.TempDir.path(dir)}/call"
+        provide { DebugFixture(marker), inkpipe.ops.Routes(false), BrowserMarker, Site(.None, false) } {
+            for path in ["/debug", "/debug/", "/debug?operation=unread", "/DEBUG"] {
+                assert http.call(.Get, path, "Accept: text/html").status == 404
+            }
+            assert http.call(.Head, "/debug").status == 404
+            assert http.call(.Get, "/docs").status == 200
+        }
+        provide { DebugFixture(marker), inkpipe.ops.Routes(true), BrowserMarker, Site(.None, false) } {
+            let page = http.call(.Get, "/debug")
+            assert page.status == 200
+            let markup = std.bytes.to_str(page.body.as_bytes()) ?? ""
+            assert markup.contains("<select")
+            assert !markup.contains("fixture-only-secret") && !markup.contains("<!--inkpipe:jobs-->")
+            assert http.call(.Head, "/debug?operation=unread").status == 200
+            assert http.call(.Post, "/debug?operation=unread").status == 405
+            for path in ["/docs", "/openapi.json", "/debug?operation=unread"] {
+                assert http.call(.Get, path, "Host: evil.invalid").status == 403
+                assert http.call(.Get, path, "Origin: http://evil.invalid").status == 403
+                assert http.call(.Get, path, "Sec-Fetch-Site: cross-site").status == 403
+            }
+            assert http.call(.Get, "/debug?operation=/api/settings").status == 400
+            assert http.call(.Get, "/debug?operation=unread&operation=/api/settings").status == 400
+            assert !std.sys.Fs.exists(marker)?
+            let answer = http.call(.Get, "/debug?operation=unread", "Host: localhost:3000\r\nOrigin: http://localhost:3000")
+            assert answer.status == 200
+            let result = std.bytes.to_str(answer.body.as_bytes()) ?? ""
+            assert result.contains("200 OK") && result.contains(r#"{"count":7}"#)
+            assert !result.contains("fixture-only-secret")
+            assert answer.header("Cache-Control") == .Some("no-store")
+            assert std.sys.Fs.exists(marker)?
+        }
+    }
+}

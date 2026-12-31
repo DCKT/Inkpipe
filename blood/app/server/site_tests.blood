@@ -175,6 +175,4 @@ test "nominal IDs retain their integer shape and full SQLite range" {
     let alert = std.json.decode<inkpipe.domain.AlertId>("-17")?
     assert std.json.encode(job) == "9223372036854775807"
     assert std.json.encode(watch) == "17" && std.json.encode(alert) == "-17"
-    let context = LogContext { subsystem: "jobs", job_id: .Some(job) }
-    assert std.json.encode(context) == r#"{"subsystem":"jobs","jobId":9223372036854775807}"#
 }

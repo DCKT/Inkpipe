@@ -23,7 +23,7 @@ priv fn reserved_api_path(path: str) -> bool {
     let slash = std.text.find_byte_in(path, 1, path.len(), '/')
     let prefix = path[0..slash]
     prefix.eq_ignore_ascii_case("/api") || prefix.eq_ignore_ascii_case("/ws")
-        || prefix.eq_ignore_ascii_case("/docs") || prefix.eq_ignore_ascii_case("/openapi.json")
+        || prefix.eq_ignore_ascii_case("/debug") || prefix.eq_ignore_ascii_case("/docs") || prefix.eq_ignore_ascii_case("/openapi.json")
 }
 
 priv fn browser_path(path: str) -> bool {
@@ -36,22 +36,25 @@ priv fn legacy_headers(move response: http.Response) -> http.Response {
 }
 
 /// The outer HTTP app. Inner routes take precedence; reserved paths never reach Browser.
-/// Wildcard legacy CORS is opt-in for fixture replay.
-pub layer Site(root: Option<str>, legacy_cors: bool): http.App
-    needs { http.App, Browser, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub layer Site(root: Option<str>, legacy_cors: bool): http.App needs { http.App, Browser, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let start = std.sys.Clock.now()
-        let response = site_response(root, legacy_cors, mut req)
-        let route = match req.route_pattern() {
-            .Some(value) => value.to_owned(),
-            .None => "",
-        }
-        let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000
-        log(LogContext { subsystem: "http" }, RequestLog { route, status: response.status, elapsed_ms })
+        site_response(root, legacy_cors, mut req)
+    }
+}
+
+/// Records responses using the router's registered pattern, independent of the request target.
+pub layer Observed(telemetry: inkpipe.ops.Telemetry): http.App
+    needs { http.App, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let start = std.time.Timer.start()
+        let response = http.App.handle(mut req)
+        inkpipe.ops.request(telemetry, req.route_pattern() ?? "", response.status, start.elapsed_ns())
         response
     }
 }

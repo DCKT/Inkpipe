@@ -119,7 +119,7 @@ fn read_form(
 
 fn unstorable(kind: std.sys.IoKind) -> Refusal needs { std.sys.Stdio } {
     let problem = storage_refusal(kind)
-    log_event("storage", problem.status, "", "${kind}")
+    log_fault("storage", problem.status, kind)
     move problem
 }
 
@@ -201,6 +201,7 @@ fn stage_upload(
                 .Err(reason) => staged.problem = .Some(move reason),
                 .Ok(options) => {
                     hub.registry.with { mut registry => registry.queued(number, retry) }
+                    inkpipe.ops.conversion(hub.telemetry, number, .Queued)
                     let job = inkpipe.kcc.Request { id: number, input: "${dir}/${form.filename}", options }
                     if hub.queue.submit(move job) is .Err(_) {
                         staged.problem = .Some(refusal(503, "The conversion queue is unavailable. Try again shortly."))
@@ -209,6 +210,9 @@ fn stage_upload(
             },
         }
     }
-    if staged.problem is .Some(_) { discard_upload(hub, number, dir) }
+    if staged.problem is .Some(_) {
+        discard_upload(hub, number, dir)
+        inkpipe.ops.conversion(hub.telemetry, number, .Failed)
+    }
     move staged
 }

@@ -1,0 +1,108 @@
+namespace inkpipe.ops
+
+const API_SCHEMAS: str = r##"
+{
+  "Settings": {
+    "type": "object",
+    "properties": {
+      "prowlarr": {"type": "object"}, "alldebrid": {"type": "object"},
+      "kcc": {"type": "object"}, "copyparty": {"type": "object"},
+      "komga": {"type": "object"}, "annasArchive": {"type": "object"},
+      "telegram": {"type": "object"}, "general": {"type": "object"}
+    }
+  },
+  "SourceLink": {
+    "type": "object",
+    "properties": {
+      "magnetUrl": {"type": ["string", "null"]},
+      "downloadUrl": {"type": ["string", "null"]}
+    }
+  },
+  "TorrentBatch": {
+    "type": "object", "required": ["items"],
+    "properties": {
+      "items": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+        "type": "object", "required": ["title"],
+        "properties": {"title": {"type": "string"}, "magnetUrl": {"type": ["string","null"]}, "downloadUrl": {"type": ["string","null"]}}
+      }},
+      "subfolder": {"type": "string"},
+      "newFolder": {"type": ["boolean", "null"]}
+    }
+  },
+  "ArchiveBatch": {
+    "type": "object", "required": ["items"],
+    "properties": {
+      "items": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+        "type": "object", "required": ["md5", "title"],
+        "properties": {"md5": {"type":"string","pattern":"^[a-fA-F0-9]{32}$"}, "title":{"type":"string"}, "extension":{"type":["string","null"]}}
+      }},
+      "subfolder": {"type": ["string", "null"]},
+      "newFolder": {"type": ["boolean", "null"]}
+    }
+  },
+  "FilterGroup": {
+    "type": "object", "required": ["mode", "substrings"],
+    "properties": {
+      "mode": {"enum": ["AND", "OR"]},
+      "substrings": {"type": "array", "items": {"type": "string"}}
+    }
+  },
+  "WatchFields": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string"}, "query": {"type": "string"},
+      "intervalSeconds": {"type": "number", "minimum": 300},
+      "filterGroups": {"type":"array", "items": {"$ref": "#/components/schemas/FilterGroup"}},
+      "subfolder": {"type": ["string", "null"]}
+    }
+  },
+  "WatchDraft": {
+    "allOf": [
+      {"$ref": "#/components/schemas/WatchFields"},
+      {"required": ["name", "query", "intervalSeconds", "filterGroups"]}
+    ]
+  },
+  "WatchEdit": {
+    "allOf": [
+      {"$ref": "#/components/schemas/WatchFields"},
+      {"properties": {"enabled": {"type":"boolean"}}}
+    ]
+  },
+  "Library": {"type": "object", "properties": {"libraryId": {"type": "string"}}},
+  "Series": {"type": "object", "required": ["seriesId"], "properties": {"seriesId": {"type": "string"}}},
+  "Folder": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+  "Started": {"type": "object", "required": ["started"], "properties": {"started": {"type": "integer", "minimum": 1}}},
+  "ConversionId": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "format": "uuid"}}},
+  "Unread": {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer", "minimum": 0}}}
+}
+"##
+
+fn body_schema(id: str) -> str {
+    match id {
+        "download.download" => "TorrentBatch",
+        "annasArchive.download" => "ArchiveBatch",
+        "alldebrid.saveMagnet" => "SourceLink",
+        "settings.update" | "settings.import" => "Settings",
+        "komga.series" => "Library",
+        "komga.books" => "Series",
+        "copyparty.createFolder" | "copyparty.deleteFolder" => "Folder",
+        "watches.create" => "WatchDraft",
+        "watches.update" => "WatchEdit",
+        _ => "",
+    }
+}
+
+fn result_schema(id: str) -> str {
+    match id {
+        "download.download" | "annasArchive.download" => "Started",
+        "settings.get" | "settings.export" => "Settings",
+        "convert.start" => "ConversionId",
+        "watches.unreadCount" => "Unread",
+        "copyparty.createFolder" | "copyparty.deleteFolder" => "Folder",
+        _ => "",
+    }
+}
+
+fn schema_ref(name: str) -> str {
+    "{\"schema\":{\"$$ref\":\"#/components/schemas/${name}\"}}"
+}

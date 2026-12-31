@@ -1,0 +1,126 @@
+namespace inkpipe.ops
+
+struct Operation {
+    path: str,
+    method: str,
+    id: str,
+    summary: str,
+    success: u16,
+    errors: Vec<u16>,
+    media: str = "application/json",
+    payload: str = "",
+}
+
+fn operations() -> Vec<Operation> {
+    [
+        Operation { path: "/api/search", method: "get", id: "search.search", summary: "Search Prowlarr releases", success: 200, errors: [403, 502, 503] },
+        Operation { path: "/api/latest", method: "get", id: "latest.latest", summary: "List recent Prowlarr releases", success: 200, errors: [403, 502, 503] },
+        Operation { path: "/api/download", method: "post", id: "download.download", summary: "Queue an AllDebrid download batch", success: 200, errors: [400, 403, 413, 415, 500, 502, 503], payload: "items: array; subfolder: optional string; newFolder: optional boolean" },
+        Operation { path: "/api/alldebrid/save-magnet", method: "post", id: "alldebrid.saveMagnet", summary: "Save a magnet or torrent to AllDebrid", success: 200, errors: [400, 403, 413, 415, 422, 502, 503], payload: "magnetUrl, downloadUrl: optional nullable strings" },
+        Operation { path: "/api/annas-archive/search", method: "get", id: "annasArchive.search", summary: "Search Anna’s Archive", success: 200, errors: [403, 502, 503] },
+        Operation { path: "/api/annas-archive/download", method: "post", id: "annasArchive.download", summary: "Queue a direct download batch", success: 200, errors: [400, 403, 413, 415, 500, 502, 503], payload: "items: array; subfolder: optional string; newFolder: optional boolean" },
+        Operation { path: "/api/jobs", method: "get", id: "jobs.list", summary: "List jobs, newest first", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/jobs", method: "delete", id: "jobs.clear", summary: "Clear completed and failed job records", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/jobs/active", method: "delete", id: "jobs.forceClearActive", summary: "Clear active job records", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/settings", method: "get", id: "settings.get", summary: "Read local settings, including credentials", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/settings", method: "post", id: "settings.update", summary: "Update local settings", success: 200, errors: [400, 403, 413, 415, 500, 503], payload: "Inkpipe settings document" },
+        Operation { path: "/api/settings/export", method: "get", id: "settings.export", summary: "Download local settings, including credentials", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/settings/import", method: "post", id: "settings.import", summary: "Replace local settings from a backup", success: 200, errors: [403, 413, 415, 422, 500, 503], payload: "Inkpipe settings backup" },
+        Operation { path: "/api/convert/start", method: "post", id: "convert.start", summary: "Start a CBZ conversion", success: 200, errors: [400, 403, 413, 415, 500, 503, 507], payload: "file: CBZ archive; options: optional converter options as a JSON string" },
+        Operation { path: "/api/convert/progress", method: "get", id: "convert.progress", summary: "Stream conversion progress and a terminal event", success: 200, errors: [403, 404, 503], media: "text/event-stream" },
+        Operation { path: "/api/convert/download", method: "get", id: "convert.download", summary: "Download the converted book once", success: 200, errors: [400, 403, 404, 503], media: "application/epub+zip" },
+        Operation { path: "/api/komga/libraries", method: "get", id: "komga.libraries", summary: "List Komga libraries", success: 200, errors: [403, 502, 503] },
+        Operation { path: "/api/komga/series", method: "post", id: "komga.series", summary: "List Komga series", success: 200, errors: [400, 403, 502, 503], payload: "libraryId: optional string" },
+        Operation { path: "/api/komga/thumbnail", method: "get", id: "komga.thumbnail", summary: "Read one Komga series thumbnail", success: 200, errors: [400, 403, 502, 503] },
+        Operation { path: "/api/komga/books", method: "post", id: "komga.books", summary: "List books in one Komga series", success: 200, errors: [400, 403, 502, 503], payload: "seriesId: string" },
+        Operation { path: "/api/copyparty/folders", method: "get", id: "copyparty.listFolders", summary: "List Copyparty folders", success: 200, errors: [403, 502, 503] },
+        Operation { path: "/api/copyparty/folders", method: "post", id: "copyparty.createFolder", summary: "Create a Copyparty folder", success: 200, errors: [400, 403, 413, 415, 502, 503], payload: "name: string" },
+        Operation { path: "/api/copyparty/folders", method: "delete", id: "copyparty.deleteFolder", summary: "Delete a listed Copyparty folder", success: 200, errors: [400, 403, 413, 415, 502, 503], payload: "name: string" },
+        Operation { path: "/api/watches", method: "get", id: "watches.list", summary: "List saved watches", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/watches", method: "post", id: "watches.create", summary: "Create a watch", success: 201, errors: [400, 403, 413, 415, 422, 500, 503], payload: "Watch definition with filterGroups and intervalSeconds" },
+        Operation { path: "/api/watches/unread-count", method: "get", id: "watches.unreadCount", summary: "Count unread watch alerts", success: 200, errors: [403, 500, 503] },
+        Operation { path: "/api/watches/{id}", method: "get", id: "watches.get", summary: "Read a watch", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}", method: "put", id: "watches.update", summary: "Update a watch", success: 200, errors: [400, 403, 413, 415, 404, 422, 500, 503], payload: "Partial watch definition; omit fields to retain their values" },
+        Operation { path: "/api/watches/{id}", method: "delete", id: "watches.delete", summary: "Delete a watch and its alerts", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}/alerts", method: "get", id: "watches.listAlerts", summary: "List watch alerts", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}/alerts/{alertId}/acknowledge", method: "post", id: "watches.acknowledgeAlert", summary: "Acknowledge one alert", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}/alerts/acknowledge-all", method: "post", id: "watches.acknowledgeAllAlerts", summary: "Acknowledge all alerts for a watch", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}/trigger", method: "post", id: "watches.trigger", summary: "Run a watch immediately", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/telegram/test", method: "post", id: "telegram.test", summary: "Send a test message with saved Telegram settings", success: 200, errors: [403, 502, 503] },
+    ]
+}
+
+const PUSH: str = r#"[{"method":"get","path":"/api/push/vapid-public-key","operationId":"push.vapidPublicKey"},{"method":"post","path":"/api/push/subscribe","operationId":"push.subscribe"},{"method":"delete","path":"/api/push/subscribe","operationId":"push.unsubscribe"}]"#
+
+fn parameters(op: Operation) -> str {
+    if op.id == "search.search" || op.id == "annasArchive.search" {
+        return r#","parameters":[{"name":"q","in":"query","schema":{"type":"string","default":""}}]"#
+    }
+    if op.id == "komga.thumbnail" {
+        return r#","parameters":[{"name":"seriesId","in":"query","required":true,"schema":{"type":"string"}}]"#
+    }
+    if op.id == "convert.progress" || op.id == "convert.download" {
+        return r#","parameters":[{"name":"id","in":"query","required":true,"schema":{"type":"string","format":"uuid"}}]"#
+    }
+    if !op.path.contains("{id}") { return "" }
+    let params = r#","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}"#.clone()
+    if op.path.contains("{alertId}") {
+        params.push(r#",{"name":"alertId","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}"#)
+    }
+    params.push("]")
+    params
+}
+
+fn request_body(op: Operation) -> str {
+    if op.payload == "" { return "" }
+    if op.id == "convert.start" {
+        return r#","requestBody":{"required":true,"content":{"multipart/form-data":{"schema":{"type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"},"options":{"type":"string"}}}}}}"#
+    }
+    let description = std.json.encode(op.payload)
+    let schema = schema_ref(body_schema(op.id))
+    ",\"requestBody\":{\"description\":${description},\"required\":true,\"content\":{\"application/json\":${schema}}}"
+}
+
+fn error_description(status: u16) -> str {
+    match status {
+        400 => "Invalid request or job not ready",
+        403 => "Local, same-origin request required",
+        404 => "Resource not found",
+        413 => "Request too large",
+        415 => "Unsupported request media type",
+        422 => "Request failed domain validation",
+        502 => "Provider request failed",
+        503 => "Feature unavailable or busy",
+        507 => "Insufficient storage",
+        _ => "Internal storage or processing failure",
+    }
+}
+
+fn operation_json(op: Operation) -> str {
+    let summary = std.json.encode(op.summary)
+    let name = result_schema(op.id)
+    let schema = if name == "" { "{}" } else { schema_ref(name) }
+    let media = "\"${op.media}\":${schema}"
+    if op.id == "convert.download" { media.push(r#","application/vnd.comicbook+zip":{}"#) }
+    let out = "{\"operationId\":\"${op.id}\",\"summary\":${summary}${parameters(op)}${request_body(op)},\"responses\":{\"${op.success}\":{\"description\":\"Successful response\",\"content\":{${media}}}"
+    for status in op.errors {
+        out.push(",\"${status}\":{\"description\":\"${error_description(status)}\"}")
+    }
+    out.push("}}")
+    out
+}
+
+fn openapi() -> str {
+    let out = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Api\",\"version\":\"1\"},\"components\":{\"schemas\":${API_SCHEMAS}},\"x-inkpipe-deferred\":{\"browserPush\":${PUSH}},\"paths\":{"
+    let previous = ""
+    for op in operations() {
+        if op.path != previous {
+            if previous != "" { out.push("},") }
+            out.push("\"${op.path}\":{")
+            previous = op.path.clone()
+        } else { out.push(",") }
+        out.push("\"${op.method}\":${operation_json(op)}")
+    }
+    out.push("}}}")
+    out
+}
