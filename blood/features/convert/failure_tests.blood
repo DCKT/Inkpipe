@@ -257,12 +257,11 @@ test "idle, partial and stalled connections delay ordinary requests only briefly
 }
 
 /// Runs the accept loop's step until `count` connections are queued or turned away.
-fn accept_all(listener: std.os.Fd, pending: std.sync.Channel<std.os.Fd>, mut shed: Shed,
-    open: std.sync.Atomic<u64>, count: u64)
+fn accept_all(listener: std.os.Fd, door: Door, mut shed: Shed, count: u64)
     needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } {
     let until = soon()
-    while std.sync.Channel.len(pending) + shed.newer.len() < count && std.sys.Clock.now() < until {
-        accept_ready(listener, pending, mut shed, open, 64)
+    while std.sync.Channel.len(door.pending) + shed.newer.len() < count && std.sys.Clock.now() < until {
+        accept_ready(listener, door, mut shed)
     }
 }
 
@@ -273,36 +272,35 @@ test "a connection is refused only when every place is taken, and a freed place 
         std.sys.Net.set_nonblocking(listener, true)?
         let port = std.sys.Net.local_port(listener)?
         // No handler runs, so every admitted connection stays queued.
-        let pending = pending_channel()
-        defer std.sync.Channel.close_drain(move pending) { move peer => drop_pending(move peer) }
-        let open = std.sync.Atomic.new(0u64)
+        // The server's own door for its shipped limits: 48 handlers and 16 waiting.
+        let door = Door.new(handler_count(Limits {}))
+        defer Door.close(move door)
         let shed = Shed { older: Vec.new_linear<std.os.Fd>(), newer: Vec.new_linear<std.os.Fd>() }
         defer {
             let Shed { older, newer, .. } = move shed
             close_all(move older)
             close_all(move newer)
         }
-        // The shipped limits: 48 handlers and 16 waiting.
         let waiting = idle_crowd(port, 64, "")?
         defer leave(move waiting)
         let refused = idle_crowd(port, 1, "")?
         defer leave(move refused)
-        accept_all(listener, pending, mut shed, open, 65)
-        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 1
+        accept_all(listener, door, mut shed, 65)
+        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 1
         for fd in refused { assert answer_of(fd)?.starts_with("HTTP/1.1 503 ") }
 
         // What a handler does when it has finished with a connection.
-        let served = try { pending.recv()? } catch { std.sync.ChannelClosed {} => { assert false; return } }
+        let served = try { door.pending.recv()? } catch { std.sync.ChannelClosed {} => { assert false; return } }
         std.sys.Net.close_quiet(move served)
-        free_slot(open)
+        free_slot(door.open)
         let next = idle_crowd(port, 1, "")?
         defer leave(move next)
-        accept_all(listener, pending, mut shed, open, 65)
-        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 1
+        accept_all(listener, door, mut shed, 65)
+        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 1
         let last = idle_crowd(port, 1, "")?
         defer leave(move last)
-        accept_all(listener, pending, mut shed, open, 66)
-        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 2
+        accept_all(listener, door, mut shed, 66)
+        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 2
     }
 }
 
@@ -340,6 +338,56 @@ test "crowds that leave while the next one arrives take no place with them" {
                     }
                     assert answers_again(port)
                 }
+            }
+        }
+    }
+}
+
+/// A log that takes as long as `<data>/held` exists to write a connection fault.
+priv layer SlowLog(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    fn eprintln(line: str) {
+        if line.contains("\"operation\":\"connection\"") {
+            try {
+                std.sys.write_text("${data}/logging", "")?
+                let until = soon()
+                while std.sys.Fs.exists("${data}/held")? && std.sys.Clock.now() < until {
+                    std.sys.Clock.sleep(std.time.millis(5))
+                }
+            } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("the log could not be held") }
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+    ..
+}
+
+test "a closed connection frees its place before its fault is logged" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = test_limits()
+        // One handler, so 17 places.
+        limits.workers = 1
+        std.sys.write_text("${data}/held", "")?
+        provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
+            scope {
+                let server = fork { provide { SlowLog(data) } { run_server(listener, data, "", limits, "") } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                defer try { std.sys.Fs.remove("${data}/held")? } catch { std.sys.IoError { .. } => assert false }
+                await_ready(port)?
+                leave(idle_crowd(port, 1, "")?)
+                await_file("${data}/logging")?
+                // The handler is still writing, so these all wait.
+                let admitted = idle_crowd(port, 17, "")?
+                defer leave(move admitted)
+                let refused = idle_crowd(port, 1, "")?
+                defer leave(move refused)
+                for fd in refused { assert answer_of(fd)?.starts_with("HTTP/1.1 503 ") }
+                // Accepted in order, so each of the others has been admitted or refused.
+                for fd in admitted { assert std.sys.Net.readable(fd)? == 0 }
             }
         }
     }
