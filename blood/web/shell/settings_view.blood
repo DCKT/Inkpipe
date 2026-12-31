@@ -78,7 +78,7 @@ priv struct SettingsPanel {
     description: str,
 }
 
-priv fn settings_panel(move panel: SettingsPanel, move fields: str) -> str {
+priv fn settings_panel(move panel: SettingsPanel, move fields: str, action: str = "", after: str = "") -> str {
     let SettingsPanel { id, title, description } = move panel
     """
     <section class="section" id="${id}" aria-labelledby="${id}-title">
@@ -87,15 +87,16 @@ priv fn settings_panel(move panel: SettingsPanel, move fields: str) -> str {
       <form method="post" action="/settings">
         <input type="hidden" name="section" value="${id}">
         <div class="fields">${fields}</div>
-        <div class="actions"><button class="button" type="submit">Save ${title}</button></div>
+        <div class="actions"><button class="button" type="submit">Save ${title}</button>${action}</div>
       </form>
+      ${after}
     </section>
     """
 }
 
 priv fn settings_status(phase: SettingsPhase) -> str {
     match phase {
-        .Idle => "",
+        .Idle | .TelegramTest { .. } => "",
         .Saved => "<p class=\"say\" role=\"status\">Settings saved.</p>",
         .KomgaNeeded => "<div class=\"shout rev\" role=\"alert\"><p>Komga is not configured. Add its address and API key in the <a href=\"#komga\">Komga section</a> to open your library.</p></div>",
         .Imported => "<p class=\"say\" role=\"status\">Settings imported. Review converter compatibility below.</p>",
@@ -162,9 +163,24 @@ priv fn settings_view(config: inkpipe.domain.AppConfig, phase: SettingsPhase) ->
     let annas = settings_panel(SettingsPanel { id: "annas-archive", title: "Anna’s Archive", description: "Set the address and API key for Anna’s Archive." },
         "${url_field("annas-archive-url", "Base URL", config.annas_archive.base_url, phase)}
          ${secret_field("annas-archive-key", "API key", config.annas_archive.api_key != "", phase)}")
+    let telegram_result = if phase is .TelegramTest { status, message } {
+        if status == 200 {
+            "<p class=\"say\" role=\"status\" tabindex=\"-1\" autofocus>${html_escape(message)}</p>"
+        } else {
+            "<p class=\"form-error\" role=\"alert\" tabindex=\"-1\" autofocus>${html_escape(message)}</p>"
+        }
+    } else { "" }
+    let test_button = """
+    <button class="button line" type="submit" form="telegram-test">Send test message</button>
+    """
+    let test_form = """
+    <form id="telegram-test" method="post" action="/settings/telegram/test#telegram"></form>
+    ${telegram_result}
+    """
     let telegram = settings_panel(SettingsPanel { id: "telegram", title: "Telegram", description: "Choose which bot and chat receive notifications." },
         "${secret_field("telegram-token", "Bot token", config.telegram.bot_token != "", phase)}
-         ${text_field("telegram-chat", "Chat ID", config.telegram.chat_id, phase)}")
+         ${text_field("telegram-chat", "Chat ID", config.telegram.chat_id, phase)}",
+        test_button, test_form)
     let converter = if inkpipe.settings.compatibility(config.kcc).supported { "" } else { "Check" }
     let entries: Vec<str> = [
         index_entry("general", "General"),
@@ -197,6 +213,10 @@ priv fn settings_view(config: inkpipe.domain.AppConfig, phase: SettingsPhase) ->
 }
 
 pub fn settings_page(config: inkpipe.domain.AppConfig, phase: SettingsPhase) -> http.Response {
-    let status: u16 = if phase is .Invalid(error) { error.status } else { 200 }
+    let status: u16 = match phase {
+        .Invalid(error) => error.status,
+        .TelegramTest { status, .. } => status,
+        _ => 200,
+    }
     page_response(status, settings_view(config, phase))
 }

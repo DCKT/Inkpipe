@@ -181,6 +181,8 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
 - The owner approved a Delete watch control with inline confirmation in
   the existing style for E1, and a Send test message button in Telegram
   Settings for E4.
+- The owner accepted keeping the Telegram test result in Settings. The
+  response reloads the saved settings and clears unsaved form edits.
 - D7 Sol's first candidate `43401f035fa34924de10af400cbc0b925056c54f`
   passed five 277/277 suites and the D7 browser, live Jobs and stress
   checks. A fresh `gpt-6.3-astra` at medium effort requested changes

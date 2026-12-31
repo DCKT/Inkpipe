@@ -170,7 +170,8 @@ jobs:
           test "$status" = 422
           curl --noproxy '*' -fsS --max-time 10 "$base/api/settings" -o "$scratch/after"
           cmp "$scratch/before" "$scratch/after"
-          jq -c '.[] | select(.id == "settings.update") | .request.json' \
+          # Keep the Telegram poller idle. Its loopback fixture runs in the Blood suite.
+          jq -c '.[] | select(.id == "settings.update") | .request.json | .telegram.chatId = ""' \
             fixtures/legacy/http.json > "$scratch/backup.json"
           curl --noproxy '*' -fsS --max-time 10 -H "Origin: $base" \
             -F "file=@$scratch/backup.json" "$base/settings" -o "$scratch/imported"

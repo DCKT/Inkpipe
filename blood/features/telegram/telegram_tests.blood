@@ -1,0 +1,89 @@
+namespace inkpipe.telegram
+
+priv fn watch_fixture(folder: Option<str> = .Some("Comics")) -> inkpipe.store.Watch {
+    inkpipe.store.Watch {
+        id: inkpipe.domain.WatchId { value: 17 },
+        fields: inkpipe.store.WatchFields {
+            name: "Books <b>x</b> & \"quote\"", enabled: true, query: "books",
+            interval_seconds: 300.0, filter_groups: [], subfolder: folder.clone(),
+        },
+        created_at: "", updated_at: "",
+    }
+}
+
+priv fn alerts_fixture(count: i64) -> Vec<inkpipe.store.Alert> {
+    let alerts = Vec<inkpipe.store.Alert>.new()
+    for i in 1..count + 1 {
+        alerts.push(inkpipe.store.Alert {
+            id: inkpipe.domain.AlertId { value: i },
+            fields: inkpipe.store.AlertFields {
+                watch_id: inkpipe.domain.WatchId { value: 17 },
+                guid: "private-guid", title: "Issue <!--inkpipe:jobs--> fixture-secret", indexer: "<indexer>",
+                seeders: 42.0, matched_at: 0, download_url: .Some("https://private.invalid/archive"),
+            },
+        })
+    }
+    alerts
+}
+
+test "Telegram formats five actionable messages and one escaped overflow with an optional public URL" {
+    let config = inkpipe.domain.AppConfig {
+        prowlarr: inkpipe.domain.ProwlarrConfig { api_key: "fixture-secret" },
+        general: inkpipe.domain.GeneralConfig { public_url: "https://books.invalid/a&b///" },
+    }
+    let alerts = alerts_fixture(7)
+    let watch = watch_fixture()
+    let messages = notifications(config, watch, alerts.view_of())
+    assert messages.len() == 6
+    for i in 0..5 {
+        let msg = messages[i]
+        let .Some(keys) = msg.keyboard else { assert false; return }
+        assert keys.inline_keyboard.len() == 1 && keys.inline_keyboard[0].len() == 1
+        assert keys.inline_keyboard[0][0].text == "⬇️ Download"
+        assert keys.inline_keyboard[0][0].callback_data == "dl:17:${i + 1}"
+        assert msg.text.starts_with("➖") == (i == 0)
+        assert msg.text.contains("<b>Watch: Books &lt;b&gt;x&lt;/b&gt; &amp; &quot;quote&quot;</b>")
+        assert msg.text.contains("Issue &lt;!--inkpipe:jobs--&gt; …")
+        assert msg.text.contains("&lt;indexer&gt; · 42")
+        for secret in ["fixture-secret", "private-guid", "private.invalid", "<!--inkpipe:jobs-->"] {
+            assert !msg.text.contains(secret)
+        }
+    }
+    let summary = messages[5]
+    assert summary.keyboard.is_none()
+    assert summary.text.starts_with("+2 more matches")
+    assert summary.text.contains("<a href=\"https://books.invalid/a&amp;b/watches/17\">see the web UI</a>")
+    for invalid in ["", "javascript:alert(1)", "https://user:pass@books.invalid", "https://books.invalid?key=x",
+                    "https://books.invalid/fixture%2Dsecret", "https://books.invalid/#x"] {
+        config.general.public_url = invalid.clone()
+        let plain = notifications(config, watch_fixture(.Some("")), alerts_fixture(6).view_of())
+        assert plain[0].keyboard.clone().get()?.inline_keyboard[0][0].callback_data == "sm:17:1"
+        assert plain[0].keyboard.clone().get()?.inline_keyboard[0][0].text == "💾 Save to Magnet"
+        assert plain[5].text.starts_with("+1 more match for")
+        assert !plain[5].text.contains("<a ")
+    }
+    assert notifications(config, watch, []).len() == 0
+    assert notifications(config, watch, alerts_fixture(5).view_of()).len() == 5
+    let repeated = "${std.text.repeat("あ", 253)}fixture-secret-end"
+    let limited = escaped_label(repeated, config)
+    assert limited.ends_with("…-end")
+    assert !limited.contains("fixture")
+}
+
+test "Telegram strictly parses callback IDs and discards malformed or oversized replies" {
+    let valid = parse_target("dl:1:9223372036854775807").get()?
+    assert valid.action is .Download && valid.watch_id.value == 1 && valid.alert_id.value == 9_223_372_036_854_775_807i64
+    assert parse_target("sm:2:3").get()?.action is .SaveMagnet
+    for invalid in ["", "dl:1", "dl:1:2:3", "dl:1:+2", "dl:01:2", "dl:1:0", "dl:1:-1",
+                    "sm:1:9223372036854775808", "DL:1:2", "sm: 1:2", "sm:1:2\n"] {
+        assert parse_target(invalid).is_none()
+    }
+    let multiple = std.text.repeat("{},", 1_300)
+    let deep = std.text.repeat("[", 33)
+    assert decode_reply(std.bytes.of_str("[${multiple}{}]").view_of()).is_none()
+    assert decode_reply(std.bytes.of_str("${deep}0${std.text.repeat("]", 33)}").view_of()).is_none()
+    assert decode_reply(b"{]") is .None
+    assert update(decode_reply(b"{\"update_id\":4,\"update_id\":5}").get()?).is_none()
+    assert update(decode_reply(b"{\"update_id\":9223372036854775807}").get()?).is_none()
+    assert update(decode_reply(b"{\"update_id\":42,\"callback_query\":{\"id\":\"inline\",\"data\":\"sm:1:2\"}}").get()?).get()?.callback.is_none()
+}
