@@ -30,15 +30,26 @@ fn leave(move crowd: Vec<std.os.Fd>) needs { std.sys.Net } {
 }
 
 /// Everything a connection is sent until the server closes it.
-fn answer_of(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+fn answer_of(fd: std.os.Fd) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
     let rx = std.bytes.Bytes.new()
-    while std.sys.Net.recv_upto(fd, mut rx, 4096)? != 0 {}
+    let until = soon()
+    loop {
+        if !(http.poll.wait_until(mut poll, mut events, .Some(until))? is .Ready) {
+            std.test.fail_msg("the server neither answered nor closed a connection")
+        }
+        if std.sys.Net.recv_upto(fd, mut rx, 4096)? == 0 { break }
+    }
     std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
 }
 
 /// Ends the crowd's requests and waits until the server has closed every connection, so
 /// none of them still counts against what it can hold.
-fn release(crowd: Vec<std.os.Fd>) needs { std.sys.Net } {
+fn release(crowd: Vec<std.os.Fd>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     for fd in crowd { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { kind, .. } => { let _ = dbg("already closed: ${kind}") } } }
     for fd in crowd { try { let _ = answer_of(fd)? } catch { std.sys.IoError { kind, .. } => { let _ = dbg("closed with a reset: ${kind}") } } }
 }
@@ -245,7 +256,68 @@ test "idle, partial and stalled connections delay ordinary requests only briefly
     }
 }
 
-test "a burst the handlers and backlog can hold is never turned away" {
+/// Runs the accept loop's step until `count` connections are queued or turned away.
+fn accept_all(listener: std.os.Fd, pending: std.sync.Channel<std.os.Fd>, mut shed: Shed,
+    open: std.sync.Atomic<u64>, count: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } {
+    let until = soon()
+    while std.sync.Channel.len(pending) + shed.newer.len() < count && std.sys.Clock.now() < until {
+        accept_ready(listener, pending, mut shed, open, 64)
+    }
+}
+
+test "a connection is refused only when every place is taken, and a freed place admits the next" {
+    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 128 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+        // No handler runs, so every admitted connection stays queued.
+        let pending = pending_channel()
+        defer std.sync.Channel.close_drain(move pending) { move peer => drop_pending(move peer) }
+        let open = std.sync.Atomic.new(0u64)
+        let shed = Shed { older: Vec.new_linear<std.os.Fd>(), newer: Vec.new_linear<std.os.Fd>() }
+        defer {
+            let Shed { older, newer, .. } = move shed
+            close_all(move older)
+            close_all(move newer)
+        }
+        // The shipped limits: 48 handlers and 16 waiting.
+        let waiting = idle_crowd(port, 64, "")?
+        defer leave(move waiting)
+        let refused = idle_crowd(port, 1, "")?
+        defer leave(move refused)
+        accept_all(listener, pending, mut shed, open, 65)
+        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 1
+        for fd in refused { assert answer_of(fd)?.starts_with("HTTP/1.1 503 ") }
+
+        // What a handler does when it has finished with a connection.
+        let served = try { pending.recv()? } catch { std.sync.ChannelClosed {} => { assert false; return } }
+        std.sys.Net.close_quiet(move served)
+        free_slot(open)
+        let next = idle_crowd(port, 1, "")?
+        defer leave(move next)
+        accept_all(listener, pending, mut shed, open, 65)
+        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 1
+        let last = idle_crowd(port, 1, "")?
+        defer leave(move last)
+        accept_all(listener, pending, mut shed, open, 66)
+        assert std.sync.Channel.len(pending) == 64 && shed.newer.len() == 2
+    }
+}
+
+/// Asks until the server answers, for as long as it may take to notice who has left.
+fn answers_again(port: u16) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let until = soon()
+    while std.sys.Clock.now() < until {
+        let answered = try { get(port, "/")?.status == 200 } catch { std.sys.IoError { .. } => false }
+        if answered { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "crowds that leave while the next one arrives take no place with them" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
@@ -253,16 +325,21 @@ test "a burst the handlers and backlog can hold is never turned away" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 128 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        // All waiting before the server first looks, so it accepts them faster than any handler
-        // can take one up: 48 handlers and 16 waiting, the shipped limits.
-        let burst = idle_crowd(port, 64, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
-        defer leave(move burst)
         provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
             scope {
                 let server = fork { run_server(listener, data, child, Limits {}, "") }
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
-                for fd in burst { assert answer_of(fd)?.starts_with("HTTP/1.1 200 ") }
+                await_ready(port)?
+                let stalled = "POST /api/settings HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx"
+                // Hundreds of departures against 64 places: losing one now and then would
+                // soon leave none.
+                for _ in 0..4 {
+                    for sent in ["", "GET / HT", stalled.clone()] {
+                        leave(idle_crowd(port, 56, sent)?)
+                    }
+                    assert answers_again(port)
+                }
             }
         }
     }
