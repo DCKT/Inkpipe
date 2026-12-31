@@ -35,6 +35,7 @@ kcc_version=$(env -i PATH= "$stage/bin/kcc-rust" --version)
 test "$kcc_version" = 'kcc-cli 0.1.0'
 {
   printf 'Inkpipe revision: %s\nTarget: %s\n' "$revision" "$target"
+  printf 'Blood CPU: %s\n' "${BLOOD_CPU:-toolchain default}"
   printf 'KCC revision: %s\nKCC tree: %s\nKCC version: %s\n' \
     785c992d2ac32bd581e1d2e6c72bf36b0149c95c "$kcc_tree" "$kcc_version"
   for name in inkpipe-server inkpipe-watcher kcc-rust; do

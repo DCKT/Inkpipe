@@ -6,6 +6,11 @@ runners. Download the matching workflow artifact and its SHA-256 file from a
 successful run on the intended commit. These are CI artifacts for rehearsals.
 Use a dedicated Ubuntu 24.04 rehearsal host and synthetic data.
 
+The Linux artifacts are built with `BLOOD_CPU=generic`, so they need only the
+baseline x86-64 or Armv8-A instruction set. `BUILD.txt` records the setting.
+An executable you build without it needs x86-64-v3 (AVX2) on amd64, or
+Armv8.2-A with dotprod and LSE on arm64.
+
 ## Verify and start
 
 As a prerequisite, install Ubuntu's systemd, libc6, libgcc-s1, libstdc++6,
@@ -62,6 +67,18 @@ watcher or exposes port 3001. Stop the target to close the ingress socket and
 send SIGTERM to the watcher before the server. Review shutdown status and
 logs before changing the data directory.
 
+The rehearsal units have no automatic restart. If the server dies, systemd
+closes port 3001 and stops the watcher, and everything stays down for you to
+inspect. After reading the journal, recover with:
+
+```sh
+sudo systemctl restart inkpipe-blood.target
+```
+
+A crashed watcher also stays down, while the server keeps serving; the same
+command brings it back. The restart policy for real use is still to be decided
+before F4 cutover (the legacy Compose file uses `unless-stopped`).
+
 ```sh
 sudo systemctl stop inkpipe-blood.target
 sudo systemctl is-active inkpipe-blood-server.service inkpipe-blood-watcher.service inkpipe-blood.socket
@@ -76,34 +93,57 @@ systemd can kill the service's remaining processes.
 ## Back up and restore synthetic data
 
 Stop the target and confirm both processes are inactive before taking a backup.
-Use an absolute, operator-owned backup directory outside the data tree. Keep
-the archive and its checksum private. They may contain provider credentials
-and notification settings. The archive captures the whole stopped tree,
-including any remaining SQLite WAL sidecars and adjacent files.
+Backups go in a private directory under your home, which persists across
+reboots and is outside the data tree. Keep them private: they may contain
+provider credentials and notification settings. The archive captures the whole
+stopped tree, including any remaining SQLite WAL sidecars and adjacent files.
+If `/etc/inkpipe/blood.env` sets `INKPIPE_DATA_DIR`, use that path for
+`data_dir`.
 
 ```sh
-umask 077
-backup_dir=$(mktemp -d)
-sudo tar -czf - -C /data . > "$backup_dir/data.tar.gz"
-(cd "$backup_dir" && sha256sum data.tar.gz > data.tar.gz.sha256)
+data_dir=/data
+backup_dir="$HOME/inkpipe-blood-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+(
+  set -e
+  umask 077
+  mkdir -p "$HOME/inkpipe-blood-backups"
+  staging=$(mktemp -d "$backup_dir.partial.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  cd "$staging"
+  sudo test -f "$data_dir/inkpipe.db"
+  sudo tar -czf - -C "$data_dir" . > data.tar.gz
+  sha256sum data.tar.gz > data.tar.gz.sha256
+  mv "$staging" "$backup_dir"
+  printf 'Backup written to %s\n' "$backup_dir"
+)
 ```
 
-Restore into a new empty directory while the target remains stopped. Keep the
-original data directory intact. Verify the archive before extraction, and use
-backups from a trusted source. Set `backup_dir` to its absolute path.
+Only a backup that prints `Backup written to` exists; a failed step removes its
+partial directory. Restore into a new empty directory while the target remains
+stopped. Keep the original data directory intact and use backups from a trusted
+source. Set `backup_dir` to the printed backup directory.
 
 ```sh
-(cd "$backup_dir" && sha256sum --check data.tar.gz.sha256)
-restored=$(sudo mktemp -d /var/lib/inkpipe-blood-restore.XXXXXX)
-sudo tar -xzf "$backup_dir/data.tar.gz" -C "$restored"
-sudo chown -R inkpipe-blood:inkpipe-blood "$restored"
-sudo chmod 0700 "$restored"
-sudo -u inkpipe-blood sqlite3 -readonly "$restored/inkpipe.db" \
-  'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+backup_dir="$HOME/inkpipe-blood-backups/TIMESTAMP"
+(
+  set -e
+  cd "$backup_dir"
+  sha256sum --check data.tar.gz.sha256
+  restored=$(sudo mktemp -d /var/lib/inkpipe-blood-restore.XXXXXX)
+  sudo tar -xzf data.tar.gz -C "$restored"
+  sudo chown -R inkpipe-blood:inkpipe-blood "$restored"
+  sudo chmod 0700 "$restored"
+  result=$(sudo -u inkpipe-blood sqlite3 -readonly "$restored/inkpipe.db" \
+    'PRAGMA integrity_check; PRAGMA foreign_key_check;')
+  printf '%s\n' "$result"
+  test "$result" = ok
+  printf 'Restored to %s\n' "$restored"
+)
 ```
 
-Expect a single `ok` line. Set `INKPIPE_DATA_DIR` in
-`/etc/inkpipe/blood.env` to the printed restore directory (use
-`printf '%s\n' "$restored"`), then start the target and confirm both services
-are active and the expected synthetic settings are present at port 3001.
+Expect `ok` and then `Restored to`. Without that last line the restore failed:
+do not use the directory. Otherwise set `INKPIPE_DATA_DIR` in
+`/etc/inkpipe/blood.env` to the printed restore directory, then start the target
+and confirm both services are active and the expected synthetic settings are
+present at port 3001.
 The archived synthetic fixture check is part of the CI smoke test.

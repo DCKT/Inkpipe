@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The branch commit on pull requests, not GitHub's merge commit.
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   build:
     strategy:
@@ -21,6 +25,8 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    # A cold runner tests and builds KCC, then two Blood executables. An estimate until CI runs.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -29,10 +35,13 @@ jobs:
       BLOOD_VERSION: "0.0.25"
       BLOOD_TOOLCHAIN_AUTO: "0"
       BLOOD_CC: /usr/bin/clang-18
+      # Baseline instruction sets, not Blood's x86-64-v3 and armv8.2-a defaults.
+      BLOOD_CPU: generic
       RUSTUP_TOOLCHAIN: "1.93.0"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
       - name: Install pinned toolchains and native build dependencies
@@ -49,6 +58,7 @@ jobs:
 
       - name: Build native executables and checksum the archive
         run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD:blood/vendor/kcc)" = 77b112511468d9ecb893412fa3ea38ac88a8f2f3
           make kcc
           blood --version
@@ -80,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -96,11 +107,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libc6 libgcc-s1 libstdc++6 libsqlite3-0 ca-certificates curl openssl sqlite3 jq unzip systemd
           cd "$RUNNER_TEMP/artifacts"
-          archive="inkpipe-blood-${GITHUB_SHA:0:12}-linux-$ARTIFACT_ARCH.tar.gz"
+          archive="inkpipe-blood-${SOURCE_SHA:0:12}-linux-$ARTIFACT_ARCH.tar.gz"
           sha256sum --check "$archive.sha256"
           tar -xzf "$archive"
           bundle="$PWD/${archive%.tar.gz}"
           (cd "$bundle" && sha256sum --check SHA256SUMS)
+          grep -Fx "Inkpipe revision: $SOURCE_SHA" "$bundle/BUILD.txt"
           "$GITHUB_WORKSPACE/blood/release/smoke.sh" "$bundle"
 
       - name: Verify the packaged service lifecycle on the runner
@@ -108,10 +120,66 @@ jobs:
         env:
           ARTIFACT_ARCH: ${{ matrix.arch }}
         run: |
-          bundle="$RUNNER_TEMP/artifacts/inkpipe-blood-${GITHUB_SHA:0:12}-linux-$ARTIFACT_ARCH"
+          bundle="$RUNNER_TEMP/artifacts/inkpipe-blood-${SOURCE_SHA:0:12}-linux-$ARTIFACT_ARCH"
+          server=inkpipe-blood-server.service
+          watcher=inkpipe-blood-watcher.service
+          proxy=inkpipe-blood.service
+          socket=inkpipe-blood.socket
+          units=(inkpipe-blood.target "$socket" "$proxy" "$server" "$watcher")
           # Not under /tmp: PrivateTmp gives each service its own.
           scratch=$(sudo mktemp -d /var/lib/inkpipe-blood-ci.XXXXXX)
-          trap 'sudo systemctl stop inkpipe-blood.target; sudo rm -rf "$scratch"' EXIT
+          finish() {
+            status=$?
+            if [[ $status != 0 ]]; then
+              sudo systemctl status --no-pager --full "${units[@]}" || true
+              sudo journalctl --no-pager "${units[@]/#/--unit=}" || true
+              sudo ss -Htlnp || true
+            fi
+            sudo systemctl stop inkpipe-blood.target || true
+            sudo rm -rf "$scratch"
+          }
+          trap finish EXIT
+
+          wait_state() {
+            for attempt in {1..350}; do
+              if [[ $(systemctl show -p ActiveState --value "$1") = "$2" ]]; then return; fi
+              sleep 0.1
+            done
+            echo "$1 did not become $2" >&2
+            return 1
+          }
+          wait_closed() {
+            for attempt in {1..350}; do
+              if [[ -z $(ss -Htln "sport = :$1") ]]; then return; fi
+              sleep 0.1
+            done
+            echo "Port $1 stayed open" >&2
+            return 1
+          }
+          invocation() {
+            systemctl show -p InvocationID --value "$1"
+          }
+          # Type=exec is active before the watcher handles SIGTERM. Its ready line follows that.
+          watcher_ready() {
+            for attempt in {1..100}; do
+              if sudo journalctl "_SYSTEMD_INVOCATION_ID=$(invocation "$watcher")" -o cat --no-pager |
+                grep -Fx 'Inkpipe watcher ready' > /dev/null; then return; fi
+              sleep 0.1
+            done
+            echo 'The watcher did not report ready' >&2
+            return 1
+          }
+          check_running() {
+            for unit in "$server" "$watcher" "$socket"; do
+              wait_state "$unit" active
+            done
+            watcher_ready
+            curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:3001/api/watches |
+              jq -e '.watches == []'
+            curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$1/api/watches" |
+              jq -e '.watches == []'
+          }
+
           sudo useradd --system --user-group --home-dir "$scratch" --shell /usr/sbin/nologin inkpipe-blood
           sudo chown inkpipe-blood:inkpipe-blood "$scratch"
           sudo install -d /opt/inkpipe-blood/current/bin /etc/inkpipe
@@ -121,32 +189,37 @@ jobs:
           sudo systemd-analyze verify /etc/systemd/system/inkpipe-blood.target
           sudo systemctl daemon-reload
           sudo systemctl start inkpipe-blood.target
-          for unit in inkpipe-blood-server.service inkpipe-blood-watcher.service inkpipe-blood.socket; do
-            systemctl is-active --quiet "$unit"
+          check_running 3000
+
+          # A PORT override must reach the server, its readiness check and the proxy.
+          first_server=$(invocation "$server")
+          first_watcher=$(invocation "$watcher")
+          printf 'PORT=3002\n' | sudo tee -a /etc/inkpipe/blood.env >/dev/null
+          sudo systemctl restart inkpipe-blood.target
+          check_running 3002
+          test "$(invocation "$server")" != "$first_server"
+          test "$(invocation "$watcher")" != "$first_watcher"
+          wait_closed 3000
+
+          # A crashed server closes the ingress and stops the watcher, and stays down.
+          sudo kill -KILL "$(systemctl show -p MainPID --value "$server")"
+          wait_state "$server" failed
+          for unit in "$watcher" "$socket" "$proxy"; do
+            wait_state "$unit" inactive
           done
-          # Type=exec is active before the watcher handles SIGTERM. Its ready line follows that.
-          watcher_ready() {
-            sudo journalctl -u inkpipe-blood-watcher.service -o cat --no-pager |
-              grep -Fx 'Inkpipe watcher ready' > /dev/null
-          }
-          for attempt in {1..100}; do
-            if watcher_ready; then break; fi
-            sleep 0.1
-          done
-          watcher_ready
-          curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:3001/api/watches | jq -e '.watches == []'
+          wait_closed 3001
+          test "$(systemctl show -p Result --value "$server")" = signal
+          test "$(systemctl show -p NRestarts --value "$server")" = 0
+          sudo systemctl restart inkpipe-blood.target
+          check_running 3002
+
           sudo systemctl stop inkpipe-blood.target
           # The target's stop job can finish before its services have stopped.
-          for unit in inkpipe-blood-server.service inkpipe-blood-watcher.service inkpipe-blood.socket; do
-            for attempt in {1..350}; do
-              state=$(systemctl show -p ActiveState --value "$unit")
-              if [[ "$state" = inactive || "$state" = failed ]]; then break; fi
-              sleep 0.1
-            done
+          for unit in "$server" "$watcher" "$socket" "$proxy"; do
+            wait_state "$unit" inactive
           done
-          for unit in inkpipe-blood-server.service inkpipe-blood-watcher.service; do
-            test "$(systemctl show -p ActiveState --value "$unit")" = inactive
+          wait_closed 3001
+          for unit in "$server" "$watcher"; do
             test "$(systemctl show -p Result --value "$unit")" = success
             test "$(systemctl show -p ExecMainStatus --value "$unit")" = 0
           done
-          test "$(systemctl show -p ActiveState --value inkpipe-blood.socket)" = inactive

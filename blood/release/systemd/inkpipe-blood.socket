@@ -1,6 +1,6 @@
 [Unit]
 Description=Inkpipe Blood host loopback port
-Requisite=inkpipe-blood-server.service
+BindsTo=inkpipe-blood-server.service
 After=inkpipe-blood-server.service inkpipe-blood-watcher.service
 PartOf=inkpipe-blood.target
 # The default ordering before sockets.target would cycle with After= on services.

@@ -17,8 +17,9 @@ that database before accepting connections. The native watcher uses the same
 database to schedule enabled watches. Use the Bun app for normal work.
 
 C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
-[F2 packaging](../blood/release/README.md) is approved for its code and local macOS
-evidence. Its Linux acceptance in hosted CI is pending, so F2 is not yet complete.
+[F2 packaging](../blood/release/README.md) was approved at `c25db9401d` for its
+code and local macOS evidence. The later fixes for that review's findings await
+review. Linux acceptance in hosted CI is pending, so F2 is not yet complete.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -350,7 +351,7 @@ unverified.
 
 | Assignment | Evidence | Review |
 | ---------- | -------- | ------ |
-| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. |
+| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. The follow-up fix commit's review is pending. |
 
 F2 was committed directly on `blood/wave-2`. On arm64 macOS at `c25db9401d`,
 five locked, uncached suites passed 306/306. Pinned fetch, frozen check and
@@ -362,22 +363,28 @@ rerun the Wasm or HTTP proof builds. Broken bundles, bad ports, corrupt
 databases, foreign Hosts and Origins and a truncated backup all failed as
 they should.
 
-Open F2 findings, none fixed yet:
+The owner approved fixing the six findings of that review. The fixes, made
+after the approval and not yet reviewed:
 
-1. The backup runbook writes to `mktemp -d`, normally under `/tmp`, and
-   checksums the archive even if `tar` failed. The reviewer reproduced an
-   incomplete backup that passed its checksum. Fix before F3 uses the runbook.
-2. After a server crash the socket on 3001 stays open and nothing restarts
-   the server. Use `BindsTo=` or document it, and choose a restart policy
-   before F3 or F4. From reading the systemd source.
-3. The default Blood CPU targets are `x86-64-v3` on amd64 and `armv8.2-a`
-   with extensions on arm64. State the requirement or build for generic CPUs.
-4. The target lacks `After=inkpipe-blood.socket`, so starting it can succeed
-   even if port 3001 fails to bind. The CI `is-active` check covers this case.
-5. The CI lifecycle check omits a `PORT` override, a restart and a crash.
-   The build job has no timeout.
-6. Pull request artifacts carry the merge commit's SHA. Evidence for an exact
-   branch SHA needs a manual dispatch.
+1. Backup runbook: fixed. Backups go to a private directory under the operator's
+   home, a failed step leaves none, and a failed checksum stops the restore. The
+   README blocks passed success, tar, checksum and damaged-archive cases pasted
+   into interactive bash and zsh on macOS, with `sudo` and `chown` shimmed. GNU
+   tar and a real Ubuntu host are untried.
+2. Crash behaviour: the socket and proxy now use `BindsTo=`. No automatic
+   restart; the runbook gives the recovery command. The restart policy is to be
+   decided before F4 cutover (legacy Compose uses `unless-stopped`). The systemd
+   behaviour has not run.
+3. CPU baseline: Linux artifacts build with `BLOOD_CPU=generic`, and the runbook
+   states the requirement. Cross compiles on macOS passed no `-march` with it;
+   no Linux binary has been linked or run.
+4. Target ordering: added `After=inkpipe-blood.socket`. The missing ordering came
+   from the socket's `DefaultDependencies=no`. No cycle found by reading.
+5. CI lifecycle: now covers a `PORT` override, a target restart, a server crash
+   and recovery, with diagnostics on failure. The build job stops after 45
+   minutes, an estimate. None of it has run.
+6. Exact revision: pull request jobs check out and name the branch head SHA. Not
+   run.
 
 Still unverified: Linux amd64 and arm64 builds and smokes, the 3001 to 3000
 proxy, the systemd lifecycle, the runbook on a real Ubuntu host and a real

@@ -360,6 +360,9 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   runbook before F3 uses it.
 - Next: the owner decides on a push or PR to run hosted Linux CI, and on LAN
   or public exposure. F3, F4 and E3 have not started and need approval.
+- With the owner's approval, Claude Sonnet 5.6 fixed the six findings of the
+  `c25db9401d` review. The plan lists each one. The fix commit's review and
+  hosted Linux CI are pending. Decide the restart policy before F4 cutover.
 
 ## D3 resolution
 
