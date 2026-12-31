@@ -557,10 +557,13 @@ fn answer_claimed(hub: Hub, client: i32, start: RequestStart, body: [u8], router
     }
 }
 
-fn buffered_reply(gate: view std.sync.Mutex<u64>, stopping: std.sync.Atomic<bool>, router: http.Router, mut request: http.Request)
-    -> http.Response needs { http.App } {
-    gate.with { _ =>
-        if stopping.load(.SeqCst) { http.Response.text(503, "Inkpipe is shutting down.") }
+fn buffered_reply(hub: Hub, router: http.Router, mut request: http.Request, timer: std.time.Timer)
+    -> http.Response needs { http.App, std.sys.Clock, std.sys.Stdio } {
+    hub.gate.with { _ =>
+        if hub.stopping.load(.SeqCst) {
+            inkpipe.ops.request(hub.telemetry, "shutdown", 503, timer.elapsed_ns())
+            http.Response.text(503, "Inkpipe is shutting down.")
+        }
         else { http.dispatch(router, mut request) }
     }
 }
@@ -583,12 +586,13 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
     }
     let request = request_of(start, body.view_of())
     let response = match Unlocked.lane(start.head.method, path) {
-        .None => buffered_reply(hub.gate, hub.stopping, router, mut request),
+        .None => buffered_reply(hub, router, mut request, timer),
         .Some(lane) => match move answer_claimed(hub, client, start, body.view_of(), router, lane) {
             .Some(answered) => answered,
             .None => {
-                inkpipe.ops.request(hub.telemetry, "lane_busy", 503, timer.elapsed_ns())
-                Unlocked.busy(request)
+                let refusal = Unlocked.busy(request)
+                inkpipe.ops.request(hub.telemetry, "lane_busy", refusal.status, timer.elapsed_ns())
+                move refusal
             },
         },
     }

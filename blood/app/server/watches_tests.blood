@@ -17,7 +17,7 @@ priv fn with_watch_server(check: (u16, str) -> () fails E)
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
     provide {
-        FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser,
+        FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, LaneEvents(data),
         inkpipe.watches.NoDelivery, inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
         inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive,
         inkpipe.watches.Badge("${data}/inkpipe.db"),
@@ -84,6 +84,17 @@ priv fn manual_match(port: u16) -> str needs { std.sys.Clock, std.sys.Net, std.s
     watch_request(port, "POST", "/api/watches/1/trigger") ?? "The fixture request failed."
 }
 
+priv layer LaneEvents(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn eprintln(line: str) {
+        if line.contains("\"route\":\"lane_busy\"") {
+            if line.contains("\"status\":403") { mark("${data}/foreign-refused") }
+            if line.contains("\"status\":503") { mark("${data}/local-refused") }
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+    ..
+}
+
 test "racing manual watches match across AND groups, preserve link fallback and acknowledge once" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
@@ -98,6 +109,12 @@ test "racing manual watches match across AND groups, preserve link fallback and 
                 let first = fork { manual_match(port) }
                 let second = fork { manual_match(port) }
                 settle("${data}/two-triggers")
+                let foreign = raw_reply(port, "POST /api/watches/1/trigger HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://foreign.invalid\r\nContent-Length: 0\r\n\r\n")
+                assert foreign.starts_with("HTTP/1.1 403 ")
+                assert std.sys.Fs.exists("${data}/foreign-refused") ?? false
+                assert !(std.sys.Fs.exists("${data}/local-refused") ?? true)
+                assert manual_match(port).starts_with("HTTP/1.1 503 ")
+                assert std.sys.Fs.exists("${data}/local-refused") ?? false
                 assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
                 mark("${data}/answer")
                 let a = std.tasks.Task.join_ok(move first)
