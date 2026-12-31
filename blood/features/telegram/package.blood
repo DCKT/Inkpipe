@@ -1,7 +1,9 @@
 Package {
     name: "inkpipe.telegram"
     caps: [.Clock, .Fs, .Process, .Net, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
+        Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
         Dep { name: "inkpipe.domain", caps: [] }
         Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
         Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

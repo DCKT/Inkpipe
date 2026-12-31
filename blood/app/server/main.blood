@@ -25,7 +25,7 @@ layer SignalStop(signals: std.sys.SignalWatcher): inkpipe.convert.Stop needs { s
 pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { http.RouteConflict } {
     provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
-        try { run()? } catch {
+        try { run(inkpipe.telegram.Client {}, inkpipe.download.Provider {})? } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln(startup_line(std.sys.io(kind, path)))
                 std.sys.Process.exit(1)
@@ -35,7 +35,7 @@ pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
     }
 }
 
-priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provider) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
     let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
@@ -52,12 +52,17 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     let lock = inkpipe.jobs.open_lock(data)?
     defer inkpipe.jobs.close_lock(lock)
     let live = inkpipe.jobs.live_assets(root.clone())
-    let provider = inkpipe.download.Provider {}
-    let telegram = inkpipe.telegram.Client {}
     let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
     defer inkpipe.discovery.Snapshots.close(move snapshots)
     let intake = inkpipe.download.Intake.new()
     defer inkpipe.download.Intake.release(move intake)
+    let transfers = std.sync.Shared.new_mutex(WatchTransfers { intake: intake.share() })
+    defer std.sync.Shared.release_mutex_with(move transfers) { move state =>
+        let WatchTransfers { intake: handle, active: _ } = move state
+        inkpipe.download.Intake.release(move handle)
+    }
+    let watch_providers = WatchActionProviders { debrid: provider.clone(), telegram: telegram.clone() }
+    let database = "${data}/inkpipe.db"
     let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
     let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
     let archive_intake = inkpipe.annas.Intake.new()
@@ -66,7 +71,8 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
-        inkpipe.telegram.App(telegram), inkpipe.telegram.NoActions,
+        inkpipe.telegram.App(telegram), TelegramWatchActions(database, watch_providers, transfers),
+        WatchDelivery(database, watch_providers, transfers),
         inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}),
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
         inkpipe.download.App(provider, move downloads),

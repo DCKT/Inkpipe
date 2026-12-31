@@ -151,11 +151,18 @@ priv fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: 
     }
     let registered = Vec<(inkpipe.domain.JobId, str)>.new()
     for i in 0..items.len { registered.push((ids[i], items[i].link.clone())) }
-    intake.commit(Batch { items: move registered, key: config.alldebrid.api_key.clone(), copyparty: config.copyparty.clone(),
-        destination: destination.clone(), converter: inkpipe.settings.converter_options(config.kcc), secrets: secret_values(config),
-    })
+    intake.commit(new_batch(config, destination, move registered))
     true
 }
+
+pub fn new_batch(config: inkpipe.domain.AppConfig, destination: inkpipe.delivery.Destination,
+    move items: Vec<(inkpipe.domain.JobId, str)>, completion: Option<Completion> = .None) -> Batch {
+    Batch { items: move items, key: config.alldebrid.api_key.clone(), copyparty: config.copyparty.clone(),
+        destination: destination.clone(), converter: inkpipe.settings.converter_options(config.kcc), secrets: secret_values(config), completion: completion.clone(),
+    }
+}
+
+pub fn job_title(raw: str, config: inkpipe.domain.AppConfig) -> str { title(raw, secret_values(config).view_of()) }
 
 priv fn title(raw: str, secrets: [str]) -> str {
     let visible = redact(raw, secrets)

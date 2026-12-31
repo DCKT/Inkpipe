@@ -21,11 +21,23 @@ priv const PAGE_DELETE: u32 = 717
 priv const PAGE_ACK: u32 = 718
 priv const PAGE_ACK_ALL: u32 = 719
 priv const PAGE_TRIGGER: u32 = 720
+priv const PAGE_DOWNLOAD: u32 = 721
+priv const PAGE_SAVE: u32 = 722
 priv const SHORT_BUSY_MS: i32 = 50
 priv const TRIGGER_BUSY: str = "Too many watches are running. Try again shortly."
 
+pub service Delivery {
+    fn committed(matches: Matches)
+    fn act(target: inkpipe.telegram.Target) -> inkpipe.telegram.ActionResult
+}
+
+pub layer NoDelivery: Delivery {
+    fn committed(_matches: Matches) {}
+    fn act(_target: inkpipe.telegram.Target) -> inkpipe.telegram.ActionResult { .Unavailable }
+}
+
 pub layer App(path: str, limits: inkpipe.discovery.ProviderLimits): http.App
-    needs { http.App, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    needs { http.App, Delivery, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(.Get, "/api/watches", API_LIST)?
@@ -49,14 +61,19 @@ pub layer App(path: str, limits: inkpipe.discovery.ProviderLimits): http.App
         b.add(.Post, "/watches/{id}/alerts/{alertId}/acknowledge", PAGE_ACK)?
         b.add(.Post, "/watches/{id}/alerts/acknowledge-all", PAGE_ACK_ALL)?
         b.add(.Post, "/watches/{id}/trigger", PAGE_TRIGGER)?
+        b.add(.Post, "/watches/{id}/alerts/{alertId}/download", PAGE_DOWNLOAD)?
+        b.add(.Post, "/watches/{id}/alerts/{alertId}/save", PAGE_SAVE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         let route = req.route_id()
-        if route < API_LIST || route > PAGE_TRIGGER { return http.App.handle(mut req) }
+        if route < API_LIST || route > PAGE_SAVE { return http.App.handle(mut req) }
         let browser = route >= PAGE_LIST
         if !allowed(req, browser) { return outside(req, browser) }
         if (route == PAGE_TRIGGER || route == API_TRIGGER) && !trigger_path(std.bytes.to_str(req.path()) ?? "") {
+            return inkpipe.settings.no_store(http.Response.status(404))
+        }
+        if (route == PAGE_DOWNLOAD || route == PAGE_SAVE) && !transfer_path(std.bytes.to_str(req.path()) ?? "") {
             return inkpipe.settings.no_store(http.Response.status(404))
         }
         let reply = if browser { browser_route(path, limits, req) } else { api_route(path, limits, req) }
@@ -87,18 +104,26 @@ priv fn trigger_path(path: str) -> bool {
     !path[prefix.len()..path.len() - suffix.len()].contains("/")
 }
 
+priv fn transfer_path(path: str) -> bool {
+    if !path.starts_with("/watches/") { return false }
+    let segments = std.text.split(path, "/")
+    segments.len() == 6 && segments[2] != "" && segments[3] == "alerts" && segments[4] != ""
+        && (segments[5] == "download" || segments[5] == "save")
+}
+
 pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
     fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
         if method is .Post && trigger_path(path) { return .Some(inkpipe.convert.Lane { name: "watches", running: 2 }) }
+        if method is .Post && transfer_path(path) { return .Some(inkpipe.convert.Lane { name: "watch-actions", running: 2 }) }
         inkpipe.convert.Unlocked.lane(method, path)
     }
 
     fn busy(req: http.Request) -> http.Response {
         let path = std.bytes.to_str(req.path()) ?? ""
-        if !(req.method() is .Post) || !trigger_path(path) { return inkpipe.convert.Unlocked.busy(req) }
+        if !(req.method() is .Post) || !(trigger_path(path) || transfer_path(path)) { return inkpipe.convert.Unlocked.busy(req) }
         let browser = !path.starts_with("/api/")
         if !allowed(req, browser) { return outside(req, browser) }
-        if browser { return browser_problem(503, TRIGGER_BUSY) }
+        if browser { return browser_problem(503, if transfer_path(path) { "Too many watch actions are running. Try again shortly." } else { TRIGGER_BUSY }) }
         api_problem(503, inkpipe.domain.ApiError.WatchStoreError { message: TRIGGER_BUSY })
     }
 }
@@ -178,11 +203,11 @@ priv fn change_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, 
 }
 
 priv fn api_route(path: str, limits: inkpipe.discovery.ProviderLimits, req: http.Request) -> http.Response
-    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    needs { Delivery, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let route = req.route_id()
     if route == API_TRIGGER {
         let id = try { watch_id(req)? } catch { error => return api_problem(400, error) }
-        let count = try { run_matches(path, id, .Manual, limits)?.alerts.len() } catch {
+        let count = try { manual_matches(path, id, limits)? } catch {
             RunFailure.Provider(_) => 0,
             error => return api_failure(error),
         }
@@ -246,13 +271,38 @@ priv fn api_storage(mut db: inkpipe.db.Connection, req: http.Request) -> http.Re
     }
 }
 
+priv fn manual_matches(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits) -> u64
+    needs { Delivery, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process } fails { RunFailure } {
+    let committed = run_matches(path, id, .Manual, limits)?
+    let count = committed.alerts.len()
+    if count > 0 { Delivery.committed(committed) }
+    count
+}
+
+priv fn browser_action(req: http.Request) -> http.Response needs { Delivery } {
+    let id = inkpipe.domain.WatchId.parse(req.param(0) ?? "") ?? return browser_problem(400, "Invalid watch address.")
+    let alert = alert_id_of(req) ?? return browser_problem(400, "Invalid alert address.")
+    let action = if req.route_id() == PAGE_DOWNLOAD { inkpipe.telegram.Action.Download } else { inkpipe.telegram.Action.SaveMagnet }
+    let path = "/watches/${id.value}"
+    match Delivery.act(inkpipe.telegram.Target { action, watch_id: id, alert_id: alert }) {
+        .Queued { .. } => redirect("${path}?action=queued"),
+        .Saved { .. } => redirect("${path}?action=saved"),
+        .AlreadyHandled { .. } => redirect("${path}?action=handled"),
+        .Unavailable => browser_problem(409, "This watch action is unavailable. The release or watch may have changed."),
+        .Failed => browser_problem(502, "Could not complete the watch action."),
+        .BadFolder => browser_problem(422, "The saved Copyparty folder is ambiguous. Choose a different folder, or clear it and save the watch before entering it again."),
+        .SavedUnrecorded => browser_problem(503, "AllDebrid accepted the save, but Inkpipe could not record it. Check AllDebrid before retrying."),
+    }
+}
+
 priv fn browser_route(path: str, limits: inkpipe.discovery.ProviderLimits, req: http.Request) -> http.Response
-    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    needs { Delivery, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let route = req.route_id()
     if route == PAGE_NEW { return create_page(200, Draft {}) }
+    if route == PAGE_DOWNLOAD || route == PAGE_SAVE { return browser_action(req) }
     if route == PAGE_TRIGGER {
         let id = inkpipe.domain.WatchId.parse(req.param(0) ?? "") ?? return browser_problem(400, "Invalid watch address.")
-        let count = try { run_matches(path, id, .Manual, limits)?.alerts.len() } catch { failure => return browser_failure(failure) }
+        let count = try { manual_matches(path, id, limits)? } catch { failure => return browser_failure(failure) }
         return redirect("/watches/${id.value}?matches=${count}")
     }
     try {
@@ -292,7 +342,8 @@ priv fn browser_storage(mut db: inkpipe.db.Connection, req: http.Request) -> htt
         PAGE_EDIT => {
             let draft = parse_form(req)?
             if draft.editing { return detail(mut db, id, 200, .Some(draft), "")? }
-            let fields = try { watch_fields(draft)? } catch { FormFailure { message } => return detail(mut db, id, 422, .Some(draft), message)? }
+            let existing = need_watch(mut db, id)?
+            let fields = try { watch_fields(draft, existing.fields.subfolder)? } catch { FormFailure { message } => return detail(mut db, id, 422, .Some(draft), message)? }
             let _ = change_watch(mut db, id, inkpipe.store.WatchUpdate {
                 name: .Some(fields.name.clone()), query: .Some(fields.query.clone()), interval_seconds: .Some(fields.interval_seconds),
                 filter_groups: .Some(fields.filter_groups.clone()), subfolder: .Some(fields.subfolder.clone()),
@@ -321,6 +372,12 @@ priv fn browser_storage(mut db: inkpipe.db.Connection, req: http.Request) -> htt
 
 priv fn run_notice(req: http.Request) -> str {
     let query = std.bytes.to_str(req.query()) ?? ""
+    match std.url.query_param(query, "action") ?? "" {
+        "queued" => return "Download request sent. Check Jobs for progress.",
+        "saved" => return "Saved to AllDebrid.",
+        "handled" => return "This alert has already been handled.",
+        _ => (),
+    }
     let raw = std.url.query_param(query, "matches") ?? ""
     let count = std.text.parse_i64(raw) ?? return ""
     if count < 0 { return "" }

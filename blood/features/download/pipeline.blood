@@ -6,6 +6,12 @@ priv const MAX_JOB_BYTES: u64 = 4_294_967_296
 
 pub struct Item { pub title: str, pub link: str }
 
+pub struct Completion {
+    pub client: inkpipe.telegram.Client,
+    pub recipient: inkpipe.domain.TelegramConfig,
+    pub title: str,
+}
+
 pub struct Batch {
     pub items: Vec<(inkpipe.domain.JobId, str)>,
     pub key: str,
@@ -13,6 +19,7 @@ pub struct Batch {
     pub destination: inkpipe.delivery.Destination,
     pub converter: Option<inkpipe.kcc.Options>,
     pub secrets: Vec<str> = [],
+    pub completion: Option<Completion> = .None,
 }
 
 priv struct Work {
@@ -86,7 +93,7 @@ pub fn Intake.cleanup(intake: Intake, provider: Provider) needs { std.sys.Proces
 }
 
 pub fn work(intake: Intake, data: str, provider: Provider)
-    needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     while !std.tasks.scope_cancelled() {
         let batch = intake.work.with_mutex { mut work =>
             if work.stopped { return Option<Batch>.None }
@@ -129,7 +136,7 @@ priv fn skip_message(count: u64) -> str {
 }
 
 priv fn run_batch(intake: Intake, data: str, provider: Provider, batch: Batch)
-    needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if std.tasks.scope_cancelled() { return }
     let problem = try {
         inkpipe.delivery.prepare_destination(batch.copyparty, batch.destination, provider.delivery)?
@@ -137,12 +144,20 @@ priv fn run_batch(intake: Intake, data: str, provider: Provider, batch: Batch)
     } catch { error => .Some(inkpipe.delivery.delivery_message(error)) }
     for (id, link) in batch.items.view_of() {
         if std.tasks.scope_cancelled() { return }
-        if problem is .Some(reason) { mark_failed(id, reason); continue }
-        try {
-            let skipped = run_release(intake, data, provider, batch, id, link)?
-            let warning: Option<str> = if skipped > 0 { .Some(skip_message(skipped)) } else { .None }
-            advance(id, .Done, 100, warning)?
-        } catch { error => mark_failed(id, message(error)) }
+        let success = if problem is .Some(reason) {
+            mark_failed(id, reason)
+            false
+        } else {
+            try {
+                let skipped = run_release(intake, data, provider, batch, id, link)?
+                let warning: Option<str> = if skipped > 0 { .Some(skip_message(skipped)) } else { .None }
+                advance(id, .Done, 100, warning)?
+                true
+            } catch { error => { mark_failed(id, message(error)); false } }
+        }
+        if !std.tasks.scope_cancelled() && batch.completion is .Some(outcome) {
+            inkpipe.telegram.send_download_outcome(outcome.client, outcome.recipient, outcome.title, success) ?? ()
+        }
     }
 }
 

@@ -14,10 +14,16 @@ priv fn display_number(value: f64) -> str {
     else { "${value}" }
 }
 
+priv fn watch_folder_label(value: str) -> str {
+    if value == "" { return "" }
+    let _ = inkpipe.delivery.Folder.saved_watch(value) ?? return value.clone()
+    std.bytes.to_str(inkpipe.web.shell.folder_bytes(value).view_of()) ?? value.clone()
+}
+
 priv fn draft_of(watch: inkpipe.store.Watch) -> Draft {
     Draft {
         name: watch.fields.name.clone(), query: watch.fields.query.clone(), interval: display_number(watch.fields.interval_seconds),
-        folder: watch.fields.subfolder.clone() ?? "", groups: watch.fields.filter_groups.clone(),
+        folder: watch_folder_label(watch.fields.subfolder ?? ""), groups: watch.fields.filter_groups.clone(),
     }
 }
 
@@ -83,10 +89,9 @@ priv fn parse_form(req: http.Request) -> Draft fails { BadRequest } {
 
 struct FormFailure { message: str }
 
-priv fn watch_fields(draft: Draft) -> inkpipe.store.WatchFields fails { FormFailure } {
+priv fn watch_fields(draft: Draft, existing_folder: Option<str> = .None) -> inkpipe.store.WatchFields fails { FormFailure } {
     let name = draft.name.trim()
     let query = draft.query.trim()
-    let folder = draft.folder.trim()
     if name == "" || query == "" { fail FormFailure { message: "Enter a name and a Prowlarr search." } }
     let interval = std.num.parse_f64(draft.interval.trim()) ?? 0.0
     if !std.f64.is_finite(interval) || interval < MIN_INTERVAL {
@@ -103,6 +108,16 @@ priv fn watch_fields(draft: Draft) -> inkpipe.store.WatchFields fails { FormFail
     }
     inkpipe.store.WatchFields {
         name: move name, query: move query, enabled: true, interval_seconds: interval,
-        subfolder: if folder == "" { .None } else { .Some(folder.clone()) }, filter_groups: move groups,
+        subfolder: typed_watch_folder(draft.folder, existing_folder)?, filter_groups: move groups,
     }
+}
+
+priv fn typed_watch_folder(input: str, existing: Option<str>) -> Option<str> fails { FormFailure } {
+    if input.trim() == "" { return .None }
+    if existing is .Some(value) && watch_folder_label(value) == input { return .Some(value.clone()) }
+    let folder = try { inkpipe.delivery.Folder.typed(input.trim())? } catch {
+        error => fail FormFailure { message: inkpipe.delivery.delivery_message(error) },
+    }
+    if folder.is_root() { fail FormFailure { message: "Enter a folder below the upload folder or leave the field empty to save to AllDebrid." } }
+    .Some(folder.encoded_path())
 }

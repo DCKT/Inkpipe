@@ -1,12 +1,15 @@
 namespace inkpipe.watcher
 
-priv layer NoNotifications: Notifications {
-    fn committed(_matches: inkpipe.watches.Matches) {}
+pub layer TelegramNotifications(path: str, client: inkpipe.telegram.Client): Notifications
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    fn committed(matches: inkpipe.watches.Matches) {
+        inkpipe.telegram.dispatch_matches(path, client, matches.watch, matches.alerts.view_of())
+    }
 }
 
 pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
-    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks, NoNotifications } {
-        try { run()? } catch {
+    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try { run(inkpipe.telegram.Client {})? } catch {
             std.sys.IoError { path, .. } => {
                 std.sys.Stdio.eprintln("Inkpipe watcher stopped: ${path}")
                 std.sys.Process.exit(1)
@@ -15,7 +18,7 @@ pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
     }
 }
 
-priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, Notifications, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+pub fn run(client: inkpipe.telegram.Client) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError } {
     let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
         fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to the server's data directory")
@@ -28,7 +31,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, Notificati
     std.sys.Stdio.write_out("Inkpipe watcher ready\n")?
     scope {
         let stop = std.tasks.scope_token()
-        let worker = fork { work(path) }
+        let worker = fork { provide { TelegramNotifications(path, client) } { work(path) } }
         defer std.tasks.Task.join_ok(move worker)
         defer stop.cancel()
         while std.sys.Signals.try_recv(signals)?.is_none() {

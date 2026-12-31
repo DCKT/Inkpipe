@@ -18,7 +18,7 @@ priv fn with_watch_server(check: (u16, str) -> () fails E)
     let port = std.sys.Net.local_port(listener)?
     provide {
         FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser,
-        inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
+        inkpipe.watches.NoDelivery, inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}), Site(.None, false),
         inkpipe.convert.NoUnlocked, inkpipe.watches.Concurrent, inkpipe.convert.NoLive,
         inkpipe.watches.Badge("${data}/inkpipe.db"),
     } {
@@ -52,7 +52,7 @@ test "native watches preserve CRUD, the 300 second floor and partial nullable up
     }
 }
 
-priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"}]"
+priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"},{\"title\":\"v07 Digital missing GUID\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]"
 
 priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
@@ -135,6 +135,8 @@ test "racing manual watches match across AND groups, preserve link fallback and 
             assert detail.contains("2 unread alerts") && detail.contains("&lt;!--inkpipe:jobs--&gt;") && !detail.contains("fixture-prowlarr")
             assert detail.contains("&lt;!--watches-unread--&gt;") && !detail.contains("<!--watches-unread-->")
             assert std.text.count(detail, "class=\"count watch-count\"") == 1
+            assert detail.contains("action=\"/watches/1/alerts/1/download\"")
+            assert detail.contains("action=\"/watches/1/alerts/1/save\"")
             assert watch_request(port, "POST", "/api/watches/2/alerts/1/acknowledge")?.starts_with("HTTP/1.1 404 ")
             assert watch_request(port, "POST", "/api/watches/1/alerts/1/acknowledge")?.contains("\"success\":true")
             assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":1")
