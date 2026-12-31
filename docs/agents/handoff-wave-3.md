@@ -294,6 +294,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   in the existing shell, with no navigation changes. The debug page can run
   a fixed set of read-only requests that expose no credentials and contact
   no providers.
+- Sol committed F1 at `b769a0639ee51b2ed666b89f915c2c63e064ffcd`. The
+  first uncached suite passed 302/305. Two conversion tests depended on
+  raw request paths in logs and one delivery test expected a private
+  directory path. The initial `gpt-6.3-astra` review at medium effort
+  reported three lint failures and OpenAPI discrepancies, including
+  empty download batches, omitted errors and missing response schemas.
+  The session ended before a final verdict. Sol resumed from the saved
+  edits. The corrected head needs all gates and a fresh Astra review.
 
 ## D3 resolution
 
