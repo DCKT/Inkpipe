@@ -198,34 +198,27 @@ start() {
   running="$running $!:$name"
   set +m
 }
-# Wait for every started step. A signal interrupts the wait.
-finish() {
-  local entry
+# Wait for every started step, even if a sibling failed. A signal interrupts the wait.
+join() {
+  local entry name status
   for entry in $running; do
+    name=${entry#*:}
     wait "${entry%%:*}"
-    echo $? >"$logs/${entry#*:}.exit"
+    status=$?
     running=${running/ $entry/}
-  done
-}
-report() {
-  local name status
-  for name in "$@"; do
-    status=$(cat "$logs/$name.exit" 2>/dev/null || echo missing)
+    echo "$status" >"$logs/$name.exit" || status=missing
     note "$name exit=$status"
-    [[ $status = 0 ]] || { failed=1; echo "--- last lines of $logs/$name.log" >&2; tail -15 "$logs/$name.log" >&2; }
+    if [[ $status != 0 ]]; then
+      failed=1
+      echo "--- last lines of $logs/$name.log" >&2
+      tail -15 "$logs/$name.log" >&2
+    fi
   done
+  [[ $failed = 0 ]] || exit 1
 }
 step() {
   start "$@"
-  finish
-  report "$1"
-  [[ $failed = 0 ]] || exit 1
-}
-# Stop after a group of parallel steps if any of them failed.
-join() {
-  finish
-  report "$@"
-  [[ $failed = 0 ]] || exit 1
+  join
 }
 # A step that runs while holding the suite lock.
 locked_step() {
@@ -344,43 +337,45 @@ tree_unchanged() {
 }
 
 step version blood --version
-step pkg-fetch in_blood blood pkg fetch
+start pkg-fetch in_blood blood pkg fetch
+start bun-install in_repo bun install --frozen-lockfile
+join
 step lockfile in_blood git diff --exit-code -- package.lock
-step bun-install in_repo bun install --frozen-lockfile
 
+mkdir -p "$blood/dist"
 start check in_blood blood --frozen check
 start format-check in_repo bun run format:check
 start bun-lint in_repo bun run lint
 start bun-typecheck in_repo bun run typecheck
 start diff-check in_repo git diff --check HEAD
-join check format-check bun-lint bun-typecheck diff-check
-
-mkdir -p "$blood/dist"
-step test-child in_blood blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
-step lint in_blood blood --frozen lint
+start test-child in_blood blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
+start lint in_blood blood --frozen lint
+# Overlap Bun tests with checks in quick mode and the longer Wasm preview in full.
+if [[ $mode = quick ]]; then start bun-test in_repo bun run test; fi
+join
 
 # Timing-sensitive: nothing runs beside the suites.
 if [[ $mode = full ]]; then
   for pass in 1 2 3 4 5; do locked_step "suite-$pass" suite BLOOD_NO_VERDICT_CACHE=1; done
+
+  start wasm-preview wasm_preview
+  start bun-test in_repo bun run test
+  start http-proof in_blood blood --frozen build inkpipe.platform.http.main -o dist/inkpipe-http-proof
+  start wasm-web wasm_web
+  start native-build native_build
+  start sqlite-recovery "$blood/tools/sqlite-checks.sh" recovery
+  start sqlite-ledger "$blood/tools/sqlite-checks.sh" ledger
+  join
+
+  start ci-smoke "$blood/tools/smoke-native.sh"
+  start package package
+  join
+  start bundle-smoke bundle_smoke
+  start forward-guard forward_guard
+  join
+  step dirty-guard dirty_guard
 else
   locked_step suite suite
-fi
-step bun-test in_repo bun run test
-
-if [[ $mode = full ]]; then
-  run http-proof in_blood blood --frozen build inkpipe.platform.http.main -o dist/inkpipe-http-proof &
-  run wasm-web wasm_web &
-  run wasm-preview wasm_preview &
-  run native-build native_build &
-  run sqlite-recovery "$blood/tools/sqlite-checks.sh" recovery &
-  run sqlite-ledger "$blood/tools/sqlite-checks.sh" ledger &
-  join http-proof wasm-web wasm-preview native-build sqlite-recovery sqlite-ledger
-
-  step ci-smoke "$blood/tools/smoke-native.sh"
-  step package package
-  step bundle-smoke bundle_smoke
-  step forward-guard forward_guard
-  step dirty-guard dirty_guard
 fi
 step kcc-unchanged kcc_unchanged
 [[ $mode = quick ]] || step tree-unchanged tree_unchanged
