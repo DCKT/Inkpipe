@@ -38,18 +38,18 @@ buffers untouched.
 
 ## Platform checks
 
-| Area                                          | What to exercise                                                                        |
-| --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [Operations](app/ops/) | API documentation, the local development explorer, structured events and optional OTLP for both processes |
-| [HTTP](platform/http/README.md)               | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS |
-| [Browser](web/host/README.md)                 | Browser integration and limits of the unmodified host                                   |
-| [SQLite](platform/db/README.md)               | Prepared statements, transactions and two native processes sharing one WAL database     |
-| [Storage](platform/store/)                    | Migration history, upgrades and compatibility with legacy databases                     |
-| [Rust KCC](platform/kcc/README.md)            | Book conversion, process failure, cancellation and queue recovery                       |
-| [Book conversion](features/convert/README.md) | Streamed upload, live status, one-time download and cleanup                             |
-| [Discovery](features/discovery/README.md)     | Prowlarr search, Latest and title matching                                              |
-| [Delivery](features/delivery/README.md)       | Copyparty folders, upload and job directories                                           |
-| [Jobs](features/jobs/README.md)               | Persisted jobs, live updates, clearing and startup recovery                             |
+| Area                                          | What to exercise                                                                                          |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| [Operations](app/ops/)                        | API documentation, the local development explorer, structured events and optional OTLP for both processes |
+| [HTTP](platform/http/README.md)               | Typed JSON, multipart transfer, file responses, live events, sockets and outbound HTTPS                   |
+| [Browser](web/host/README.md)                 | Browser integration and limits of the unmodified host                                                     |
+| [SQLite](platform/db/README.md)               | Prepared statements, transactions and two native processes sharing one WAL database                       |
+| [Storage](platform/store/)                    | Migration history, upgrades and compatibility with legacy databases                                       |
+| [Rust KCC](platform/kcc/README.md)            | Book conversion, process failure, cancellation and queue recovery                                         |
+| [Book conversion](features/convert/README.md) | Streamed upload, live status, one-time download and cleanup                                               |
+| [Discovery](features/discovery/README.md)     | Prowlarr search, Latest and title matching                                                                |
+| [Delivery](features/delivery/README.md)       | Copyparty folders, upload and job directories                                                             |
+| [Jobs](features/jobs/README.md)               | Persisted jobs, live updates, clearing and startup recovery                                               |
 
 Use the [synthetic fixtures](fixtures/legacy/README.md) and disposable directories.
 These checks do not require a configured Inkpipe account or a running watcher.
@@ -106,6 +106,21 @@ BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
 file dist/inkpipe-web.wasm
 ```
 
+### Running only some tests
+
+Build `dist/kcc-test-child` first, as above. These work with Blood 0.0.25 from `blood/`:
+
+| Command                                            | Runs                                                      |
+| -------------------------------------------------- | --------------------------------------------------------- |
+| `blood --frozen test features/convert`             | One package, or one `*_tests.blood` file                  |
+| `blood --frozen test -k "cover" -k "upload"`       | Tests whose name contains any of the given texts          |
+| `blood --frozen test --failed`                     | The tests that failed last time. Takes no file or package |
+| `blood --frozen test --list app/server`            | Nothing: lists the tests that would run                   |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test --slowest 10` | Everything, then the ten slowest tests                    |
+
+Blood reuses the verdict of an unchanged test. `--slowest` only times tests that
+ran, and final evidence sets `BLOOD_NO_VERDICT_CACHE=1`.
+
 ### Keeping builds small
 
 From the repository root, run `make -C blood clean-build` after installing
@@ -142,7 +157,7 @@ bun run typecheck
 | `domain/`                                                                                          | Shared types, validation and contracts                        | Add pure modules under `inkpipe.domain`. Coordinate shared contract changes with the integrator.                   |
 | `platform/`                                                                                        | HTTP, SQLite, KCC and other platform boundaries               | Add an explicit workspace package for each boundary as it lands. Declare host capabilities in that package.        |
 | `features/`                                                                                        | Feature contracts, handlers, services, UI and feature tests   | Add explicit feature packages as they land. Register routes and dependencies through the application entry points. |
-| `app/ops/` | Operational HTTP routes and telemetry | Composition belongs to the native entry points. |
+| `app/ops/`                                                                                         | Operational HTTP routes and telemetry                         | Composition belongs to the native entry points.                                                                    |
 | `app/server/`                                                                                      | Native server entry point and application composition         | Integrator wires services and route registration here.                                                             |
 | `web/`                                                                                             | Browser entry point, host and shell                           | B2 owns `web/host/`. The integrator wires the shell and browser route registration here.                           |
 | `watcher/`                                                                                         | Separate native watcher entry point and scheduler composition | E2 owns scheduler implementation. The integrator wires shared services here.                                       |

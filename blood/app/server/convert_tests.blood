@@ -66,6 +66,9 @@ test "the composed server converts with saved and chosen options and never chang
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
         init_settings(data)?
+        if !std.sys.Fs.exists("dist/kcc-test-child")? {
+            std.test.fail_msg("dist/kcc-test-child is missing. From blood/, run: blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child")
+        }
         let child = std.sys.Fs.resolve("dist/kcc-test-child")?
         // The test child copies its input to its output, so any complete ZIP will do.
         let zip = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
