@@ -535,7 +535,8 @@ priv fn settled(limit: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } {
 priv fn open_files() -> str needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     try {
-        for name in std.sys.Fs.list("/proc/self/fd")? {
+        for entry in std.sys.Fs.list("/proc/self/fd")? {
+            let name = entry.name.clone()
             let target = try { std.sys.Fs.read_link("/proc/self/fd/${name}")? } catch { std.sys.IoError { .. } => "closed" }
             out.push_str("\n${name} -> ${target}")
         }
