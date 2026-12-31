@@ -5,6 +5,9 @@ Use the [legacy app](../README.md) for normal operation during the
 loopback, searches Prowlarr and converts one book at a time. A separate [watcher](watcher/)
 checks enabled watches and records alerts in the shared SQLite database.
 
+For the Linux prerelease artifacts, service setup and synthetic backup and
+restore, see the [rehearsal runbook](release/README.md).
+
 ## Run the development server
 
 After the build below, start the server from `blood/` with a disposable data

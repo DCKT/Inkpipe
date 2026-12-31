@@ -43,8 +43,9 @@ The Wave 2 `aarch64-apple-darwin` release build has SHA-256
 This identifies one artifact. Separate builds of the same source have produced
 different checksums. CI verifies the source tree and records each build's digest.
 `otool -L` reports `libc++.1.dylib`, `libSystem.B.dylib` and `libiconv.2.dylib`.
-Rebuild on each target and record the produced checksum. Linux packaging has yet to
-be exercised for this snapshot in Blood CI.
+The [F2 artifact workflow](../../../.github/workflows/blood-artifacts.yml)
+rebuilds on each Linux target and records the produced checksum and KCC version.
+Its hosted Linux jobs still need to run.
 
 For an upstream update, create a fresh archive in an empty temporary directory from
 the Inkpipe root. Compare it with `blood/vendor/kcc/`, replace that snapshot as a

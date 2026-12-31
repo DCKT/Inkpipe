@@ -97,4 +97,7 @@ It checks the structured request fields, Watch path IDs, multipart input, SSE ou
 binary formats independently of the legacy document. Native fixture tests cover the existing
 success and validation failure replay, job sockets, conversion streams and downloads, browser
 routes, settings, watch persistence, SQLite recovery and scheduler ordering. Browser Push is
-deferred to E3. Release packaging and rollback verification remain in F2 and F3.
+deferred to E3. The [F2 prerelease runbook](../../release/README.md) defines
+native Linux packaging, loopback ingress on host port 3001 and a synthetic
+backup and restore smoke. Hosted Linux CI remains pending. Legacy cutover
+and rollback verification remain in F3.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Inkpipe Blood loopback TCP forwarding
+Requisite=inkpipe-blood-server.service
+After=inkpipe-blood-server.service
+PartOf=inkpipe-blood.target
+
+[Service]
+DynamicUser=yes
+Environment=PORT=3000
+EnvironmentFile=-/etc/inkpipe/blood.env
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:${PORT}
+NoNewPrivileges=yes

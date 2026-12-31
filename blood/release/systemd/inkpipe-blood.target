@@ -1,0 +1,4 @@
+[Unit]
+Description=Inkpipe Blood prerelease rehearsal
+Requires=inkpipe-blood-server.service inkpipe-blood.socket
+Wants=inkpipe-blood-watcher.service

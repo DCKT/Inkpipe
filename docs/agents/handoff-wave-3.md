@@ -339,6 +339,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `a6540e63c2147bcf5fae27643bbad316167f1cb5`. Independent Astra review
   and local gates are pending. Hosted Linux CI still requires a run.
   F3 and F4 require separate owner approval.
+- The Codex session stopped during the F2 gates. The owner then assigned
+  the work to a Claude Sonnet implementer with a Claude Opus reviewer.
+  Sonnet 5.6 finished the implementation on `blood/wave-2` from
+  `5d5f4ea56c`. From reading the units and workflow it fixed the CI data
+  directory under `/tmp` (hidden by `PrivateTmp`), two CI stop and
+  readiness races, the socket unit's default ordering and packaging from a
+  dirty tree. None of the Linux behaviour has run. Review and hosted Linux
+  CI are pending.
 
 ## D3 resolution
 

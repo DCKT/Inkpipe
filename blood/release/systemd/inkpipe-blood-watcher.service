@@ -1,0 +1,18 @@
+[Unit]
+Description=Inkpipe Blood watcher
+BindsTo=inkpipe-blood-server.service
+After=inkpipe-blood-server.service
+PartOf=inkpipe-blood.target
+
+[Service]
+Type=exec
+User=inkpipe-blood
+Group=inkpipe-blood
+Environment=INKPIPE_DATA_DIR=/data
+EnvironmentFile=-/etc/inkpipe/blood.env
+ExecStart=/opt/inkpipe-blood/current/bin/inkpipe-watcher
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=30s

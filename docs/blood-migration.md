@@ -17,6 +17,8 @@ that database before accepting connections. The native watcher uses the same
 database to schedule enabled watches. Use the Bun app for normal work.
 
 C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
+[F2 packaging](../blood/release/README.md) is implemented; its independent review
+and hosted Linux CI are pending.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -344,7 +346,11 @@ With a stalled receiver, 12 requests took 19 ms and the slower process
 stopped in 192 ms. Chrome passed 54 script-disabled layouts and keyboard
 submission. Pre-dispatch connection shedding falls outside HTTP request
 counters. Real collector interoperability, Linux and hosted CI remain
-unverified. F2 awaits owner approval.
+unverified.
+
+| Assignment | Evidence | Review |
+| ---------- | -------- | ------ |
+| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | Review pending |
 
 ### Wave 0 baseline
 
