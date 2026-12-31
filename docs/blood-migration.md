@@ -17,8 +17,8 @@ that database before accepting connections. The native watcher uses the same
 database to schedule enabled watches. Use the Bun app for normal work.
 
 C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
-[F2 packaging](../blood/release/README.md) is implemented; its independent review
-and hosted Linux CI are pending.
+[F2 packaging](../blood/release/README.md) is approved for its code and local macOS
+evidence. Its Linux acceptance in hosted CI is pending, so F2 is not yet complete.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -350,7 +350,38 @@ unverified.
 
 | Assignment | Evidence | Review |
 | ---------- | -------- | ------ |
-| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | Review pending |
+| F2 | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted Linux CI pending: the Linux builds, smoke and systemd lifecycle have not run. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. |
+
+F2 was committed directly on `blood/wave-2`. On arm64 macOS at `c25db9401d`,
+five locked, uncached suites passed 306/306. Pinned fetch, frozen check and
+lint, test child, HTTP proof, native server and watcher, both Wasm builds,
+both SQLite probes, CI smoke, the extracted-bundle smoke, 1,132 Bun tests and
+typecheck passed. The reviewer independently passed one uncached 306/306
+suite, the native builds, probes, both smokes and the Bun gates, but did not
+rerun the Wasm or HTTP proof builds. Broken bundles, bad ports, corrupt
+databases, foreign Hosts and Origins and a truncated backup all failed as
+they should.
+
+Open F2 findings, none fixed yet:
+
+1. The backup runbook writes to `mktemp -d`, normally under `/tmp`, and
+   checksums the archive even if `tar` failed. The reviewer reproduced an
+   incomplete backup that passed its checksum. Fix before F3 uses the runbook.
+2. After a server crash the socket on 3001 stays open and nothing restarts
+   the server. Use `BindsTo=` or document it, and choose a restart policy
+   before F3 or F4. From reading the systemd source.
+3. The default Blood CPU targets are `x86-64-v3` on amd64 and `armv8.2-a`
+   with extensions on arm64. State the requirement or build for generic CPUs.
+4. The target lacks `After=inkpipe-blood.socket`, so starting it can succeed
+   even if port 3001 fails to bind. The CI `is-active` check covers this case.
+5. The CI lifecycle check omits a `PORT` override, a restart and a crash.
+   The build job has no timeout.
+6. Pull request artifacts carry the merge commit's SHA. Evidence for an exact
+   branch SHA needs a manual dispatch.
+
+Still unverified: Linux amd64 and arm64 builds and smokes, the 3001 to 3000
+proxy, the systemd lifecycle, the runbook on a real Ubuntu host and a real
+telemetry collector. LAN or public exposure awaits an owner decision.
 
 ### Wave 0 baseline
 

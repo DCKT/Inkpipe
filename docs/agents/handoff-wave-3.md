@@ -8,7 +8,7 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 
 | Branch         | Worktree              | State                                                                                                          |
 | -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `blood/wave-2` | the main checkout     | C5, D1–D7, E1, E2, E4 and Telegram-only E5 are integrated. E3 browser push remains pending. |
+| `blood/wave-2` | the main checkout     | C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are integrated. F2 is approved at `c25db9401d`, with hosted Linux CI pending. E3 browser push remains pending. |
 | `blood/d3`     | Removed after merge  | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`. |
 | `blood/d4`     | Removed after merge  | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`. |
 | `blood/e5`     | Removed after merge  | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed. |
@@ -345,8 +345,21 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   `5d5f4ea56c`. From reading the units and workflow it fixed the CI data
   directory under `/tmp` (hidden by `PrivateTmp`), two CI stop and
   readiness races, the socket unit's default ordering and packaging from a
-  dirty tree. None of the Linux behaviour has run. Review and hosted Linux
-  CI are pending.
+  dirty tree. None of the Linux behaviour has run.
+- Sonnet committed F2 as `c25db9401de555d5731290462be1412045b24db0`.
+  On that commit five locked, uncached suites passed 306/306, and all other
+  local gates passed. Logs are in `/private/tmp/inkpipe-f2-final.m8BsYL`
+  (temporary). A Host and Origin probe first failed on its own malformed
+  form and passed once corrected.
+- A fresh Claude Opus at medium effort approved exactly `c25db9401d` after an
+  independent 306/306 suite, native builds, SQLite probes, both smokes,
+  failure scenarios and the Bun gates. Logs are in
+  `/private/tmp/inkpipe-f2-review.qG77O8` (temporary). It reported no
+  blocking findings and six others, listed with the remaining gaps in
+  [the plan](../blood-migration.md#wave-5-progress). Correct the backup
+  runbook before F3 uses it.
+- Next: the owner decides on a push or PR to run hosted Linux CI, and on LAN
+  or public exposure. F3, F4 and E3 have not started and need approval.
 
 ## D3 resolution
 
