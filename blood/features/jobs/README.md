@@ -98,4 +98,5 @@ with "Updates disconnected". The Jobs button of a narrow screen then reads
 "offline". A closed panel stays rendered, invisibly, so that its timer keeps
 running. Without the two files the panel is as of page load
 and has a "Refresh jobs" link. Ages are rounded and refresh every 15 seconds on a
-live page.
+live page. The release bundle ships the files in `assets/`,
+and its server unit points there.

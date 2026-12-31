@@ -1,5 +1,8 @@
 # Wave 3 handoff, 2026-12-30
 
+**Historical.** The [current state](../blood-status.md) replaces this page. Statements below are as of
+when they were written.
+
 The owner moved all remaining migration work from Claude Code to the Codex tab: **Sol at
 medium effort implements, a fresh Astra at medium effort reviews**. Read
 [the rules](blood-rules.md) and [the plan](../blood-migration.md) first.
@@ -356,7 +359,7 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   failure scenarios and the Bun gates. Logs are in
   `/private/tmp/inkpipe-f2-review.qG77O8` (temporary). It reported no
   blocking findings and six others, listed with the remaining gaps in
-  [the plan](../blood-migration.md#wave-5-progress). Correct the backup
+  [the plan](../blood-evidence.md#wave-5-progress). Correct the backup
   runbook before F3 uses it.
 - Next: the owner decides on a push or PR to run hosted Linux CI, and on LAN
   or public exposure. F3, F4 and E3 have not started and need approval.
@@ -376,7 +379,7 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   revise at `c0bcbd1862` for the tests and documents. A second one approved
   the corrections at `967af2be33`, with three open notes in the plan. The
   hosted 503 was not reproduced on macOS. Next: push and read hosted CI. See
-  [the plan](../blood-migration.md#wave-5-progress).
+  [the plan](../blood-evidence.md#wave-5-progress).
 
 ## D3 resolution
 

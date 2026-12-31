@@ -1,28 +1,30 @@
 # Rules for Blood implementers and reviewers
 
-Read first, in your worktree: AGENTS.md, CONTEXT.md, docs/blood-migration.md, blood/README.md,
+Read first: docs/blood-status.md, AGENTS.md, CONTEXT.md, docs/blood-migration.md, blood/README.md,
 blood/features/convert/README.md, blood/web/shell/README.md, blood/app/server/README.md,
 blood/platform/http/README.md, blood/fixtures/legacy/README.md and compatibility.md. The legacy
 TypeScript under packages/ is the behaviour reference, including its tests.
 
 Toolchain: export PATH="$HOME/.blood/bin:$PATH" (blood 0.0.25). `blood guide TOPIC` teaches the
 language, `blood show SYMBOL` inspects code. Read-only upstream source at the pinned commit,
-with pkg/http and tests: /private/tmp/inkpipe-wave1-reference (temporary, may be gone). Converter binary, by absolute path:
+with pkg/http and tests: /private/tmp/inkpipe-wave1-reference (temporary, may be gone, and the full
+gates need it or `BLOOD_SOURCE`). Converter binary, by absolute path:
 /Users/thomasdeconinck/Projects/perso/inkpipe/blood/dist/bin/kcc-rust. Never compile KCC.
 
 Boundaries
 
-- Work only in your own worktree. The main checkout and the other agent's worktree are read-only.
+- Work in the checkout and branch your task names. Do not create a worktree or branch the owner has not
+  agreed to. Leave another agent's worktree read-only.
 - All new app code and tests are Blood. No handwritten JavaScript or TypeScript, not even in strings.
   Unmodified htmx releases with the checksums in blood/web/host/README.md are allowed as operator
-  assets, and every page must still work without them.
+  assets, and the release ships them from blood/release/assets. Every page must still work without them.
 - No changes under packages/, repos/, blood/vendor/kcc or ../kcc.
 - No Docker, standalone rar/unrar or bypassing macOS protections. Never open ~/.inkpipe. Synthetic
   data, loopback fake providers and a disposable INKPIPE_DATA_DIR only:
   scratch=$(cd "$(mktemp -d)" && pwd -P); export INKPIPE_DATA_DIR="$scratch/data". Use PORT=0.
 - About 15 GB of disk is free. Do not prune shared caches or delete anything you did not create.
   Remove your own temporary directories. Kill only processes you started, by PID.
-- Commit locally on your branch, using the attribution line your own session gives. Never push,
+- Commit locally, using the attribution line your own session gives. Never push,
   merge into blood/wave-2, deploy, or call your work approved.
 
 Lessons from the C5 review (each was a real finding)
@@ -58,9 +60,10 @@ During development run only the affected packages (see "Running only some tests"
 commands quick: run independent checks in parallel without overloading the machine, avoid filesystem-wide
 searches, and keep ad hoc scripts to about a minute. Never skip or weaken a check for speed.
 
-Docs: add your row to a "Wave 3 progress" table in docs/blood-migration.md with review "pending", update the
+Docs: add your row to the current wave's progress table in docs/blood-evidence.md with review "pending",
+keep docs/blood-status.md true, update the
 relevant READMEs and the rows you cover in compatibility.md. Keep edits to shared docs small, since the
-other branch edits them too.
+other agents edit them too.
 
 Final report: base and head SHA, files, design summary with limits, acceptance cases with test names, exact
 commands and results including failures, gaps and risks, and steps for a browser check. Be candid.
@@ -87,5 +90,5 @@ after changing it. assets_data.blood is generated: on a merge conflict, regenera
   Text
 - Outside text can never forge a marker, an id or an attribute. Test with <!--inkpipe:jobs--> in every field.
   CI
-- The smoke script in .github/workflows/blood.yml greps page text. Run its steps locally before handing off.
+- The smoke script, blood/tools/smoke-native.sh, greps page text. Run its steps locally before handing off.
   Tests that assert only CSS rule text prove little: verify those behaviours in headless Chrome and say so.

@@ -165,4 +165,5 @@ or percentages during conversion.
 The status page updates live when `INKPIPE_ASSET_DIR` holds `htmx.min.js`
 (htmx 2.0.11) and `sse.js` (htmx-ext-sse 2.2.4) with the checksums listed in the
 [browser host](../../web/host/README.md). Without both, it reloads every two
-seconds. It ships no handwritten script.
+seconds. It ships no handwritten script. The release bundle ships the files in `assets/`,
+and its server unit points there.
