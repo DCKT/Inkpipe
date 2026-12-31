@@ -106,6 +106,18 @@ BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
 file dist/inkpipe-web.wasm
 ```
 
+### One command
+
+| Command                  | Does                                                                      |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `make -C blood run`      | Builds and starts the server with a new data directory (`PORT`, 3000)     |
+| `make -C blood check`    | `blood check` and `blood lint`                                             |
+| `make -C blood test`     | Builds the test child and runs the tests (`FILTER=text` for some of them) |
+| `make -C blood gates`    | [`tools/gates.sh`](tools/gates.sh) `full` (`MODE=quick` while working)    |
+
+None of them compiles KCC. `tools/smoke-native.sh` and `tools/sqlite-checks.sh` are the
+same scripts CI runs.
+
 ### Running only some tests
 
 Build `dist/kcc-test-child` first, as above. These work with Blood 0.0.25 from `blood/`:

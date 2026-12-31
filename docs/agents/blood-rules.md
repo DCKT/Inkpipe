@@ -42,18 +42,21 @@ Style: match the surrounding code. Flat modules, simple design, few comments.
 
 Checks before handing off
 
-- From blood/: `blood pkg fetch`, `blood --frozen check`, build inkpipe.kcc_test_child.main to
-  dist/kcc-test-child, the full uncached suite (INKPIPE_KCC_TEST_BINARY=<abs path>
-  BLOOD_NO_VERDICT_CACHE=1 blood --frozen test), `blood --frozen lint`, the server, watcher, HTTP proof
-  and Wasm builds. For Wasm: BLOOD_CC=~/Library/Android/sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang
-  and BLOOD_WASM_LD=$(rustc --print sysroot)/lib/rustlib/<host>/bin/gcc-ld/wasm-ld.
-- From the worktree root: `bun install --frozen-lockfile`, `bun run test`, `bun run typecheck`.
-- Final evidence needs at least 5 consecutive clean full Blood suite runs. Another agent shares this Mac, so
-  hold the lock around each full run: until mkdir /private/tmp/inkpipe-suite.lock
-  2>/dev/null; do sleep 2; done, and always rmdir it afterwards (use a trap). During development run
-  only the affected packages.
-- Keep commands quick: run independent checks in parallel without overloading the machine, avoid
-  filesystem-wide searches, and keep ad hoc scripts to about a minute. Never skip or weaken a check for speed.
+`blood/tools/gates.sh quick` runs the checks while you work, and `blood/tools/gates.sh full [LOG_DIR]` is
+the evidence for a commit (`make -C blood gates`). Read the script before you rely on it, and add your own
+probes. Its header lists the toolchains it needs. Full mode needs a clean tree and runs:
+
+- `blood pkg fetch`, the lockfile diff, `blood --frozen check`, the test child build and `blood --frozen lint`.
+- Five consecutive uncached Blood suites, each under `/private/tmp/inkpipe-suite.lock`. Another agent shares
+  this Mac: take that lock with `mkdir` around any full suite you run yourself, and remove only your own.
+- The server, watcher, HTTP proof, both Wasm builds, both SQLite probes, the native smoke, packaging with
+  checksums, the bundle smoke and the forward and dirty-tree guards.
+- `bun install --frozen-lockfile`, `bun run format:check`, `bun run lint`, `bun run test`,
+  `bun run typecheck` and `git diff --check`. CI enforces the format check on docs too.
+
+During development run only the affected packages (see "Running only some tests" in blood/README.md). Keep
+commands quick: run independent checks in parallel without overloading the machine, avoid filesystem-wide
+searches, and keep ad hoc scripts to about a minute. Never skip or weaken a check for speed.
 
 Docs: add your row to a "Wave 3 progress" table in docs/blood-migration.md with review "pending", update the
 relevant READMEs and the rows you cover in compatibility.md. Keep edits to shared docs small, since the

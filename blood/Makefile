@@ -2,7 +2,11 @@
 # CARGO_TARGET_DIR in the caller's environment. Keep installed binaries in dist.
 override CARGO_BUILD_BUILD_DIR := $(CURDIR)/vendor/kcc/target
 export CARGO_BUILD_BUILD_DIR
-.PHONY: kcc clean-build check-output
+.PHONY: kcc clean-build check-output run check test gates
+
+PORT ?= 3000
+MODE ?= full
+KCC_BINARY = $(CURDIR)/dist/bin/kcc-rust
 
 kcc: check-output
 	CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --manifest-path vendor/kcc/Cargo.toml --target-dir vendor/kcc/target --workspace --locked
@@ -15,3 +19,23 @@ clean-build: check-output
 
 check-output:
 	@test ! -L vendor && test ! -L vendor/kcc && test ! -L vendor/kcc/target || { echo "Refusing a linked build directory" >&2; exit 1; }
+
+# Build and start the server on loopback with a new, disposable data directory.
+run:
+	@test -x "$(KCC_BINARY)" || { echo "Missing $(KCC_BINARY): run make -C blood kcc" >&2; exit 1; }
+	blood --frozen build inkpipe.server.main -o dist/inkpipe-server
+	@scratch=$$(cd "$$(mktemp -d)" && pwd -P) && echo "Data directory: $$scratch/data" && \
+		INKPIPE_DATA_DIR="$$scratch/data" PORT="$(PORT)" INKPIPE_KCC_BINARY="$(KCC_BINARY)" ./dist/inkpipe-server
+
+check:
+	blood --frozen check
+	blood --frozen lint
+
+# make -C blood test FILTER=cover
+test:
+	blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
+	INKPIPE_KCC_TEST_BINARY="$(KCC_BINARY)" blood --frozen test $(if $(FILTER),-k "$(FILTER)")
+
+# make -C blood gates [MODE=quick|full]
+gates:
+	tools/gates.sh $(MODE)
