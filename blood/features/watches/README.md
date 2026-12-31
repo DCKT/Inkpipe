@@ -25,7 +25,9 @@ committed rows to the same Telegram sender as manual runs. Delivery failure
 leaves the alert committed and a repeat search cannot resend it.
 
 Matching uses case-insensitive title substrings and requires every group to
-pass. `alert_target` prefers a magnet with a valid v1 or v2 BitTorrent topic
+pass. The watch search requires exactly one nonblank string GUID per result
+and validates UTF-8 and Unicode escapes before decoding. It preserves the exact
+GUID characters and case, including intentional spaces within a valid GUID. `alert_target` prefers a magnet with a valid v1 or v2 BitTorrent topic
 and falls back to a checked public torrent URL. New alerts do not retain
 Prowlarr-origin torrent URLs or links with recognized credentials. Titles
 and indexers are sanitized using the settings at match time and again when
@@ -42,7 +44,12 @@ private GUID. The search result must still match the filter. A protected torrent
 can be fetched through the download pipeline without storing its URL in the
 alert. A missing, changed or linkless refreshed release leaves the alert unread.
 Browser actions acknowledge on download admission or confirmed save. Telegram
-also pauses the watch at that boundary. Browser push is pending.
+also pauses the watch at that boundary. Native folder forms save each typed path
+segment with URL encoding and prefill the editor with its decoded name. Legacy
+listed paths keep their encoded segments and literal separators. A saved folder
+with an encoded separator, invalid percent encoding or an upload-root destination
+is refused until the operator changes the folder. An unrelated form edit keeps
+the stored folder spelling. Browser push is pending.
 
 The server's focused Blood cases cover CRUD and minimum interval, native draft
 editing, overlapping manual requests, both link kinds, acknowledgement and

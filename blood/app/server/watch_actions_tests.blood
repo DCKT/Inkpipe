@@ -39,9 +39,12 @@ priv fn watch_action_state(data: str, id: i64, acknowledged: bool, enabled: bool
     assert alert.fields.acknowledged == acknowledged && watch.fields.enabled == enabled
 }
 
-priv fn with_action_server(callbacks: bool)
+@derive(Copy)
+priv enum WatchFixture { Web, Callback, Overflow }
+
+priv fn with_action_server(fixture: WatchFixture)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock,
-        inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument,
+        inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError,
         inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     let scratch = std.test.TempDir.new_in("/tmp", "inkpipe-watch-actions")?
     defer std.test.TempDir.close_quiet(move scratch)
@@ -87,8 +90,11 @@ priv fn with_action_server(callbacks: bool)
             {"prowlarr":{"url":"${origin}","apiKey":"fixture-prowlarr"},"alldebrid":{"apiKey":"fixture-debrid"},"copyparty":{"url":"${origin}","uploadPath":"/books"},"telegram":{"botToken":"${TEST_TOKEN}","chatId":"${TEST_CHAT}"}}
             """
             assert watch_request(port, "POST", "/api/settings/import", settings)?.starts_with("HTTP/1.1 200 ")
-            if callbacks { run_watch_callbacks(port, data, upstream, telegram, providers)? }
-            else { run_web_actions(port, data, upstream, telegram, providers)? }
+            match fixture {
+                .Web => run_web_actions(port, data, upstream, telegram, providers)?,
+                .Callback => run_watch_callbacks(port, data, upstream, telegram, providers)?,
+                .Overflow => run_overflow_ack(port, data, upstream, telegram)?,
+            }
         }
     }
 }
@@ -150,8 +156,12 @@ priv fn run_web_actions(port: u16, data: str, upstream: std.os.Fd, telegram: std
         assert watch_request(port, "POST", path)?.contains("action=handled")
     }
     watch_action_state(data, 1, true, true)?
-    let created_download = watch_request(port, "POST", "/api/watches", r#"{"name":"Web download","query":"books","intervalSeconds":300,"filterGroups":[],"subfolder":"Shelf"}"#)?
-    assert created_download.starts_with("HTTP/1.1 201 ")
+    let form = "name=Web+download&query=books&interval=300&folder=%252F"
+    let media = "application/x-www-form-urlencoded"
+    assert watch_request(port, "POST", "/watches/new", form, media)?.starts_with("HTTP/1.1 303 ")
+    assert page_of(port, "/watches/2").contains("name=\"folder\" type=\"text\" value=\"%2F\"")
+    assert watch_request(port, "POST", "/watches/2", form, media)?.starts_with("HTTP/1.1 303 ")
+    assert fetch(port, "/api/watches/2")?.contains("\"subfolder\":\"%252F\"")
     {
         let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
         defer inkpipe.db.Connection.close(move db)
@@ -159,26 +169,36 @@ priv fn run_web_actions(port: u16, data: str, upstream: std.os.Fd, telegram: std
             watch_id: inkpipe.domain.WatchId { value: 2 }, guid: "web-download", title: "Browser book", matched_at: 0,
             magnet_url: .Some(WATCH_STALE_MAGNET),
         })?
+        let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+            watch_id: inkpipe.domain.WatchId { value: 2 }, guid: " ", title: "Legacy alert without identity", matched_at: 0,
+            magnet_url: .Some(WATCH_STALE_MAGNET),
+        })?
     }
+    let invalid = watch_request(port, "POST", "/watches/2/alerts/3/download")?
+    assert invalid.starts_with("HTTP/1.1 409 ") && !provider_ready(upstream, 0)
+    let detail = page_of(port, "/watches/2")
+    assert !detail.contains("/watches/2/alerts/3/download") && !detail.contains("/watches/2/alerts/3/save")
     scope {
         let fake = fork {
             try {
                 action_search(upstream, release_json("web-download", "magnetUrl", WATCH_ACTION_MAGNET))?
-                let _ = transfer_exchange(upstream, "{}", "GET /v4/magnet/upload?")?
+                let accepted = transfer_exchange(upstream, WATCH_SAVED, "GET /v4/magnet/upload?")?
+                assert accepted.contains("1111111111111111111111111111111111111111")
+                book_delivery(upstream, providers.debrid.origin, "%252F")
             } catch { _ => assert false }
         }
         defer std.tasks.Task.join_ok(move fake)
         assert watch_request(port, "POST", "/watches/2/alerts/2/download")?.contains("action=queued")
         watch_action_state(data, 2, true, true)?
         assert watch_request(port, "POST", "/watches/2/alerts/2/download")?.contains("action=handled")
-        let _ = wait_job_reply(port, "\"title\":\"Browser book\",\"stage\":\"FAILED\"")?
+        let _ = wait_job_reply(port, "\"title\":\"Browser book\",\"stage\":\"DONE\"")?
     }
 }
 
 test "manual committed alerts notify once after Telegram failure and browser save refreshes the exact release" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
-        with_action_server(false)?
+        with_action_server(.Web)?
     }
 }
 
@@ -187,31 +207,52 @@ priv fn real_callbacks(telegram: std.os.Fd, root: str)
     let callbacks = std.text.join([
         update_json(100, "wrong-chat", "dl:1:1", -42), update_json(101, "download", "dl:1:1"),
         update_json(102, "replayed-download", "dl:1:1"), update_json(103, "old-folder", "sm:3:3"),
+        update_json(104, "unsafe-folder", "dl:3:3"),
     ], ",")
     let _ = exchange(telegram, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${callbacks}]}")?
     check_callback(telegram, "download", "Download request sent", "check the Jobs page for progress")?
     check_callback(telegram, "replayed-download", "Already downloaded", "Already downloaded")?
     check_callback(telegram, "old-folder", "This watch action is unavailable")?
+    check_callback(telegram, "unsafe-folder", "The saved Copyparty folder is ambiguous. Choose a different folder, or clear it and save the watch before entering it again.")?
     mark("${root}/callback-acknowledged")
     let socket = http.Socket.from_fd(std.sys.Net.accept(telegram)?)?
     defer socket.close()
     let _ = telegram_request(mut socket, "/bot${TEST_TOKEN}/getUpdates")?
     mark("${root}/callback-long-poll")
     let outcome = exchange(telegram, TEST_TOKEN, "sendMessage", TEST_OK)?
-    assert outcome.contains("Download failed: &lt;book&gt;") && !outcome.contains(TEST_TOKEN)
+    assert outcome.contains("Download complete: &lt;book&gt;") && !outcome.contains(TEST_TOKEN)
     mark("${root}/callback-outcome")
 }
 
-priv fn callback_download(listener: std.os.Fd, root: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn book_delivery(listener: std.os.Fd, origin: str, folder: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let requests = copyparty(listener, [
+        upstream_reply(r#"{"status":"success","data":{"magnets":[{"files":[{"n":"fixture.epub","s":7,"l":"https://fixture.invalid/resource"}]}]}}"#),
+        upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"${origin}/book\"}}"),
+        upstream_reply("fixture"),
+        upstream_reply("{\"fileurl\":\"${origin}/books/${folder}/fixture.epub\",\"filesz\":7}"),
+        upstream_reply(r#"{"status":"success","data":{}}"#),
+    ])
+    assert requests[0].starts_with("POST /v4/magnet/files?")
+    assert requests[1].starts_with("POST /v4/link/unlock?")
+    assert requests[2] == "GET /book HTTP/1.1"
+    assert requests[3] == "PUT /books/${folder}/fixture.epub?j HTTP/1.1"
+    assert requests[4].starts_with("GET /v4/magnet/delete?")
+}
+
+priv fn callback_download(listener: std.os.Fd, root: str, origin: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
     action_search(listener, release_json("private-fixture-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
     assert provider_ready(listener, 5_000_000_000)
-    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
-    defer socket.close()
-    let head = provider_head(mut socket)?
-    assert head.starts_with("GET /v4/magnet/upload?") && head.contains("1111111111111111111111111111111111111111")
-    await_mark("${root}/callback-long-poll")?
-    watch_reply(mut socket, "{}")?
+    {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let head = provider_head(mut socket)?
+        assert head.starts_with("GET /v4/magnet/upload?") && head.contains("1111111111111111111111111111111111111111")
+        await_mark("${root}/callback-long-poll")?
+        watch_reply(mut socket, WATCH_SAVED)?
+    }
+    book_delivery(listener, origin, "Shelf%20A/Series")
 }
 
 priv fn callback_save(telegram: std.os.Fd, root: str)
@@ -227,9 +268,20 @@ priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram:
         std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.test.Asserts }
     fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     fixture_alerts(data)?
-    assert watch_request(port, "PUT", "/api/watches/3", r#"{"subfolder":"New folder"}"#)?.starts_with("HTTP/1.1 200 ")
+    assert watch_request(port, "PUT", "/api/watches/1", r#"{"subfolder":"Shelf%20A/Series"}"#)?.starts_with("HTTP/1.1 200 ")
+    assert page_of(port, "/watches/1").contains("name=\"folder\" type=\"text\" value=\"Shelf A/Series\"")
+    let edit = "name=Synthetic+watch&query=books&interval=300&folder=Shelf+A%2FSeries"
+    assert watch_request(port, "POST", "/watches/1", edit, "application/x-www-form-urlencoded")?.starts_with("HTTP/1.1 303 ")
+    assert fetch(port, "/api/watches/1")?.contains("\"subfolder\":\"Shelf%20A/Series\"")
+    assert watch_request(port, "PUT", "/api/watches/3", r#"{"subfolder":"%2F"}"#)?.starts_with("HTTP/1.1 200 ")
+    let rename = "name=Only+the+name+changes&query=books&interval=300&folder=%252F"
+    assert watch_request(port, "POST", "/watches/3", rename, "application/x-www-form-urlencoded")?.starts_with("HTTP/1.1 303 ")
+    assert fetch(port, "/api/watches/3")?.contains("\"subfolder\":\"%2F\"")
+    let refused = watch_request(port, "POST", "/watches/3/alerts/3/download")?
+    assert refused.starts_with("HTTP/1.1 422 ") && refused.contains("saved Copyparty folder is ambiguous")
+    assert !provider_ready(upstream, 0)
     scope {
-        let fixtures = fork { try { callback_download(upstream, data)? } catch { _ => assert false } }
+        let fixtures = fork { try { callback_download(upstream, data, providers.debrid.origin)? } catch { _ => assert false } }
         defer std.tasks.Task.join_ok(move fixtures)
         let sink = fork { try { real_callbacks(telegram, data)? } catch { _ => assert false } }
         defer std.tasks.Task.join_ok(move sink)
@@ -240,7 +292,7 @@ priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram:
         await_mark("${data}/callback-acknowledged")?
         watch_action_state(data, 1, true, false)?
         await_mark("${data}/callback-outcome")?
-        let _ = wait_job_reply(port, "\"title\":\"<book> …\",\"stage\":\"FAILED\"")?
+        let _ = wait_job_reply(port, "\"title\":\"<book> …\",\"stage\":\"DONE\"")?
     }
     scope {
         let sink = fork { replay_batch(telegram, data) }
@@ -284,6 +336,93 @@ priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram:
 test "watch Telegram callbacks pause at enqueue or confirmed save and persist replay safety across poller restart" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
-        with_action_server(true)?
+        with_action_server(.Callback)?
+    }
+}
+
+priv fn run_overflow_ack(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    let created = watch_request(port, "POST", "/api/watches", r#"{"name":"Many releases","query":"books","intervalSeconds":300,"filterGroups":[]}"#)?
+    assert created.starts_with("HTTP/1.1 201 ")
+    scope {
+        let fake = fork {
+            try {
+                let rows = Vec<str>.new()
+                for i in 0..6 { rows.push("{\"guid\":\"overflow-${i}\",\"title\":\"Book ${i}\"}") }
+                action_search(upstream, "[${std.text.join(rows, ",")}]")?
+                let first = http.Socket.from_fd(std.sys.Net.accept(telegram)?)?
+                defer first.close()
+                let sent = telegram_request(mut first, "/bot${TEST_TOKEN}/sendMessage")?
+                assert sent.contains("callback_data") && !sent.contains("more match")
+                mark("${data}/first-send-held")
+                await_mark("${data}/release-first-send")?
+                telegram_reply(mut first, TEST_OK)?
+            } catch { _ => assert false }
+        }
+        defer std.tasks.Task.join_ok(move fake)
+        let run = fork { watch_request(port, "POST", "/api/watches/1/trigger") ?? "" }
+        settle("${data}/first-send-held")
+        assert (watch_request(port, "POST", "/api/watches/1/alerts/acknowledge-all") ?? "").contains("\"success\":true")
+        mark("${data}/release-first-send")
+        assert std.tasks.Task.join_ok(move run).contains("\"matches\":6")
+        assert !provider_ready(telegram, 0)
+    }
+    assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":0")
+}
+
+test "Telegram overflow is suppressed when its remaining alerts are marked read during a send" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_action_server(.Overflow)?
+    }
+}
+
+priv fn raw_guid_release(listener: std.os.Fd, body: [u8])
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let _ = provider_head(mut socket)?
+    let wire = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n")
+    wire.push_bytes(body)
+    try { socket.write_all(wire.view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
+        _ => fail std.sys.io(.Invalid, "Could not write the synthetic GUID fixture")
+    }
+}
+
+test "watch alert refresh keeps GUID bytes and rejects lossy or ambiguous JSON identities" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move server)
+        let port = std.sys.Net.local_port(server)?
+        let config = inkpipe.domain.ProwlarrConfig { url: "http://127.0.0.1:${port}", api_key: "fixture-prowlarr" }
+        let watch = inkpipe.store.Watch {
+            id: inkpipe.domain.WatchId { value: 1 }, created_at: "", updated_at: "",
+            fields: inkpipe.store.WatchFields { name: "GUID watch", query: "books", interval_seconds: 300.0, enabled: true, filter_groups: [] },
+        }
+        let cases: Vec<(str, Vec<u8>, bool)> = [
+            ("true", std.bytes.of_str(r#"[{"guid":true,"downloadUrl":"https://fixture.invalid/release.torrent"}]"#), false),
+            ("42", std.bytes.of_str(r#"[{"guid":42,"downloadUrl":"https://fixture.invalid/release.torrent"}]"#), false),
+            ("id�", std.slice.to_vec(b"[{\"guid\":\"id\xff\",\"downloadUrl\":\"https://fixture.invalid/release.torrent\"}]"), false),
+            ("id�", std.bytes.of_str(r#"[{"guid":"id\ud800","downloadUrl":"https://fixture.invalid/release.torrent"}]"#), false),
+            ("Id", std.bytes.of_str(r#"[{"guid":"different","gu\u0069d":"Id","downloadUrl":"https://fixture.invalid/release.torrent"}]"#), false),
+            ("Id", std.bytes.of_str(release_json("id", "magnetUrl", WATCH_ACTION_MAGNET)), false),
+            (" Id ", std.bytes.of_str(release_json(" Id ", "magnetUrl", WATCH_ACTION_MAGNET)), true),
+            ("id�", std.bytes.of_str(release_json("id�", "magnetUrl", WATCH_ACTION_MAGNET)), true),
+            ("true", std.bytes.of_str(release_json("true", "magnetUrl", WATCH_ACTION_MAGNET)), true),
+            ("42", std.bytes.of_str(release_json("42", "magnetUrl", WATCH_ACTION_MAGNET)), true),
+        ]
+        let divergences = 0u64
+        for (guid, reply, allowed) in cases.view_of() {
+            scope {
+                let fixture = fork { try { raw_guid_release(server, reply.view_of())? } catch { _ => assert false } }
+                defer std.tasks.Task.join_ok(move fixture)
+                let actual = try {
+                    inkpipe.watches.refresh_target(config, watch, guid, inkpipe.discovery.ProviderLimits { timeout_ms: 5_000 })?
+                } catch { inkpipe.discovery.ProwlarrError.NotConfigured | inkpipe.discovery.ProwlarrError.Failed { .. } => .None }
+                if actual.is_some() != allowed { divergences += 1 }
+            }
+        }
+        assert divergences == 0
     }
 }

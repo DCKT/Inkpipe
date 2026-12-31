@@ -17,7 +17,7 @@ priv fn unread_alert(mut db: inkpipe.db.Connection, expected: inkpipe.store.Aler
 /// Shared server and watcher dispatch. Only committed rows passed by the match
 /// service are eligible. Delivery remains best effort and leaves those rows intact.
 pub fn dispatch_matches(path: str, client: Client, watch: inkpipe.store.Watch, alerts: [inkpipe.store.Alert])
-    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process } {
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     if alerts.len == 0 || std.tasks.scope_cancelled() { return }
     let (config, eligible) = try {
         let db = inkpipe.db.Connection.open_existing(path, 250)?
@@ -31,7 +31,10 @@ pub fn dispatch_matches(path: str, client: Client, watch: inkpipe.store.Watch, a
             }
             (.Some(config), move eligible)
         }?
-    } catch { _ => return }
+    } catch { _ => {
+        std.sys.Stdio.eprintln("Could not read committed watch alerts for Telegram delivery")
+        return
+    } }
     let current = config ?? return
     let encoded = std.json.encode(current)
     let _ = notify_matches(client, current, watch, eligible.view_of(), { index =>
@@ -39,11 +42,19 @@ pub fn dispatch_matches(path: str, client: Client, watch: inkpipe.store.Watch, a
             let db = inkpipe.db.Connection.open_existing(path, 250)?
             defer inkpipe.db.Connection.close(move db)
             db.transaction(.Deferred) { tx =>
-                let config = delivery_config(mut tx, watch)? ?? return false
-                if std.json.encode(config) != encoded { return false }
-                if index < MAX_BUTTONS { return unread_alert(mut tx, eligible[index])?.is_some() }
-                true
+                let config = delivery_config(mut tx, watch)? ?? return 0u64
+                if std.json.encode(config) != encoded { return 0u64 }
+                if index < MAX_BUTTONS { return if unread_alert(mut tx, eligible[index])?.is_some() { 1u64 } else { 0u64 } }
+                let remaining = 0u64
+                for overflow in MAX_BUTTONS..eligible.len() {
+                    if std.tasks.scope_cancelled() { return 0u64 }
+                    if unread_alert(mut tx, eligible[overflow])?.is_some() { remaining += 1 }
+                }
+                remaining
             }?
-        } catch { _ => false }
+        } catch { _ => {
+            std.sys.Stdio.eprintln("Could not recheck watch alerts for Telegram delivery")
+            0u64
+        } }
     })
 }

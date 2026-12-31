@@ -92,27 +92,33 @@ priv fn act_on_watch_alert(path: str, providers: WatchActionProviders, transfers
     try {
         let input = watch_action_db(path, .Deferred, { db => action_input(mut db, target, recipient)? })?
         if inkpipe.jobs.Jobs.claim() != .Owned { return .Failed }
+        let destination: Option<inkpipe.delivery.Destination> = if target.action is .Download {
+            let folder = inkpipe.delivery.Folder.saved_watch(input.watch.fields.subfolder ?? "") ?? return .BadFolder
+            .Some(inkpipe.delivery.Destination { folder: move folder, create: false })
+        } else { .None }
         let link = inkpipe.watches.refresh_target(input.config.prowlarr, input.watch, input.alert.fields.guid, providers.prowlarr)?
             ?? return .Unavailable
-        if target.action is .Download {
+        if destination is .Some(folder) {
             let intake = transfers.with_mutex { state => state.intake.share() }
             defer inkpipe.download.Intake.release(move intake)
-            queue_alert_download(path, providers, intake, target, recipient, input, link)?
+            queue_alert_download(path, providers, intake, target, recipient, input, link, folder)?
         } else {
             save_alert(path, providers.debrid, target, recipient, input, link)?
         }
     } catch {
         WatchActionFailure.Unavailable => .Unavailable,
         WatchActionFailure.Handled(title) => .AlreadyHandled { title: title.clone() },
-        _ => .Failed,
+        _ => {
+            std.sys.Stdio.eprintln("Could not complete the action for watch ${target.watch_id.value}")
+            .Failed
+        },
     }
 }
 
 priv fn queue_alert_download(path: str, providers: WatchActionProviders, intake: inkpipe.download.Intake,
-    target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>, input: WatchActionInput, link: str) -> inkpipe.telegram.ActionResult
+    target: inkpipe.telegram.Target, recipient: Option<inkpipe.domain.TelegramConfig>, input: WatchActionInput, link: str, destination: inkpipe.delivery.Destination) -> inkpipe.telegram.ActionResult
     needs { inkpipe.db.Native, inkpipe.jobs.Jobs, std.Unsafe, std.sys.Clock }
-    fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, inkpipe.delivery.DeliveryError } {
-    let destination = inkpipe.delivery.Destination.requested(input.watch.fields.subfolder ?? "", .Some(false))?
+    fails { WatchActionFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
     if !intake.reserve() { return .Failed }
     let committed = false
     defer { if !committed { intake.release_place() } }

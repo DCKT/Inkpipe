@@ -97,6 +97,17 @@ priv fn reason(status: u16) -> str {
 /// Ask the saved Prowlarr. Releases come back newest first, undated ones last.
 pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limits: ProviderLimits = ProviderLimits {})
     -> Vec<inkpipe.domain.ProwlarrResult> needs { std.sys.Process, std.sys.Clock } fails { ProwlarrError } {
+    find(config, lookup, limits, false)?
+}
+
+/// Watches persist GUIDs and use them to identify the release for a later transfer.
+pub fn find_watch_releases(config: inkpipe.domain.ProwlarrConfig, query: str, limits: ProviderLimits)
+    -> Vec<inkpipe.domain.ProwlarrResult> needs { std.sys.Process, std.sys.Clock } fails { ProwlarrError } {
+    find(config, .Search { query: query.clone() }, limits, true)?
+}
+
+priv fn find(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limits: ProviderLimits, for_watch: bool)
+    -> Vec<inkpipe.domain.ProwlarrResult> needs { std.sys.Process, std.sys.Clock } fails { ProwlarrError } {
     if config.url == "" || config.api_key == "" { fail ProwlarrError.NotConfigured }
     let what = match lookup {
         .Search { .. } => "Prowlarr search",
@@ -136,7 +147,7 @@ pub fn find_releases(config: inkpipe.domain.ProwlarrConfig, lookup: Lookup, limi
     if excess(reply.body.view_of()) is .Some(reason) {
         fail ProwlarrError.Failed { message: "${what} failed: ${reason}" }
     }
-    let .Some(releases) = parse_releases(reply.body.view_of()) else {
+    let .Some(releases) = parse_release_rows(reply.body.view_of(), for_watch) else {
         fail ProwlarrError.Failed { message: "${what} failed: the reply was not a list of releases" }
     }
     newest_first(move releases)
@@ -194,20 +205,49 @@ priv fn category_names(value: Option<std.json.Value>) -> Vec<str> {
 
 /// `None` unless the body is a JSON array of objects.
 pub fn parse_releases(body: [u8]) -> Option<Vec<inkpipe.domain.ProwlarrResult>> {
-    let text = std.text.from_utf8_lossy(body)
-    if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
-    let document = try { std.json.decode<std.json.Value>(text)? } catch {
-        std.json.Bad { .. } => return .None,
+    parse_release_rows(body, false)
+}
+
+pub fn usable_watch_guid(guid: str) -> bool {
+    for scalar in guid.chars() {
+        if scalar != 0xfeff && !std.text.is_whitespace(std.text.Char(scalar)) { return true }
     }
+    false
+}
+
+priv fn unique_guid(keys: [str], values: [std.json.Value]) -> Option<str> {
+    let guid: Option<str> = .None
+    for i in 0..keys.len {
+        if keys[i] != "guid" { continue }
+        if guid.is_some() { return .None }
+        let .Str { value } = values[i] else { return .None }
+        if !usable_watch_guid(value) { return .None }
+        guid = .Some(value.clone())
+    }
+    guid
+}
+
+priv fn parse_release_rows(body: [u8], for_watch: bool) -> Option<Vec<inkpipe.domain.ProwlarrResult>> {
+    let bom = std.bytes.of_str("\u{feff}")
+    let bytes = if body.len >= bom.len() && std.bytes.eq(body[0..bom.len()], bom.view_of()) { body[bom.len()..body.len] } else { body }
+    let document = try {
+        if for_watch {
+            let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+            let value = parser.decode<std.json.Value>()?
+            if !parser.at_end() { return .None }
+            value
+        } else { std.json.decode<std.json.Value>(std.text.from_utf8_lossy(bytes))? }
+    } catch { std.json.Bad { .. } => return .None }
     let .List { items } = document else { return .None }
     let out = Vec<inkpipe.domain.ProwlarrResult>.new()
     for i in 0..items.len() {
         let .Object { keys, values } = items[i] else { return .None }
         let k = keys.view_of()
         let v = values.view_of()
+        let guid = if for_watch { unique_guid(k, v) ?? continue } else { text_of(member(k, v, "guid")) }
         out.push(inkpipe.domain.ProwlarrResult {
             title: text_of(member(k, v, "title")),
-            guid: text_of(member(k, v, "guid")),
+            guid: move guid,
             magnet_url: link_of(member(k, v, "magnetUrl")),
             download_url: link_of(member(k, v, "downloadUrl")),
             size: number_of(member(k, v, "size")),

@@ -1,7 +1,7 @@
 namespace inkpipe.watcher
 
 pub layer TelegramNotifications(path: str, client: inkpipe.telegram.Client): Notifications
-    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process } {
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     fn committed(matches: inkpipe.watches.Matches) {
         inkpipe.telegram.dispatch_matches(path, client, matches.watch, matches.alerts.view_of())
     }

@@ -24,7 +24,9 @@ names, release titles and indexer names are escaped and bounded. The formatter
 accepts the alerts returned by the committed match operation.
 
 Manual and scheduled matching share the sender. Before contacting Telegram the
-sender checks the current settings, watch and unread alerts in SQLite. An alert
+sender checks the current settings, watch and unread alerts in SQLite. The
+summary counts only overflow alerts that remain unread immediately before its
+send and is omitted when none remain. An alert
 can produce a match notification only in the run that inserted it. Telegram
 failure leaves the row intact and there is no delivery retry queue.
 
@@ -52,4 +54,4 @@ legacy endpoint, the native Settings form, concurrent request isolation,
 notification text and bounds, wrong chats, repeated updates and clicks,
 recipient rotation and cancellation. The E4 fixture verifies polling and formatting in isolation. The E5 server
 fixtures run the production action service, confirm acknowledgement and auto-pause
-in SQLite, and exercise the download worker and terminal failure message.
+in SQLite, and exercise the download worker and terminal outcome message.

@@ -109,6 +109,26 @@ pub fn Folder.requested(subfolder: str, is_new: Option<bool>) -> Folder fails { 
     if is_new == .Some(true) { Folder.typed(subfolder)? } else { Folder.listed(subfolder)? }
 }
 
+/// Watches store a URL path with literal separators between encoded segments.
+/// Refuse old spellings that can change the destination when decoded.
+pub fn Folder.saved_watch(value: str) -> Folder fails { DeliveryError } {
+    let bytes = try { std.enc.percent_decode_bytes(std.bytes.of_str(value).view_of())? } catch {
+        std.Malformed { .. } => fail DeliveryError.BadName { message: "The saved folder has invalid percent encoding" },
+    }
+    let slashes = 0u64
+    for byte in bytes.view_of() { if byte == '/' { slashes += 1 } }
+    if slashes != std.text.count(value, "/") { fail DeliveryError.BadName { message: "The saved folder contains an encoded slash" } }
+    let folder = folder_of(bytes.view_of())?
+    if folder.is_root() { fail DeliveryError.BadName { message: "The saved folder points at the upload root" } }
+    folder
+}
+
+pub fn Folder.encoded_path(folder: Folder) -> str {
+    let parts = Vec<str>.new()
+    for segment in folder.segments.view_of() { parts.push(encoded(segment.view_of())) }
+    std.text.join(parts, "/")
+}
+
 pub fn Folder.is_root(folder: Folder) -> bool { folder.segments.len() == 0 }
 
 /// The parts joined with `/`, for display only: bytes that are not text are replaced.

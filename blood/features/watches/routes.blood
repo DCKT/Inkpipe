@@ -290,6 +290,7 @@ priv fn browser_action(req: http.Request) -> http.Response needs { Delivery } {
         .AlreadyHandled { .. } => redirect("${path}?action=handled"),
         .Unavailable => browser_problem(409, "This watch action is unavailable. The release or watch may have changed."),
         .Failed => browser_problem(502, "Could not complete the watch action."),
+        .BadFolder => browser_problem(422, "The saved Copyparty folder is ambiguous. Choose a different folder, or clear it and save the watch before entering it again."),
         .SavedUnrecorded => browser_problem(503, "AllDebrid accepted the save, but Inkpipe could not record it. Check AllDebrid before retrying."),
     }
 }
@@ -341,7 +342,8 @@ priv fn browser_storage(mut db: inkpipe.db.Connection, req: http.Request) -> htt
         PAGE_EDIT => {
             let draft = parse_form(req)?
             if draft.editing { return detail(mut db, id, 200, .Some(draft), "")? }
-            let fields = try { watch_fields(draft)? } catch { FormFailure { message } => return detail(mut db, id, 422, .Some(draft), message)? }
+            let existing = need_watch(mut db, id)?
+            let fields = try { watch_fields(draft, existing.fields.subfolder)? } catch { FormFailure { message } => return detail(mut db, id, 422, .Some(draft), message)? }
             let _ = change_watch(mut db, id, inkpipe.store.WatchUpdate {
                 name: .Some(fields.name.clone()), query: .Some(fields.query.clone()), interval_seconds: .Some(fields.interval_seconds),
                 filter_groups: .Some(fields.filter_groups.clone()), subfolder: .Some(fields.subfolder.clone()),

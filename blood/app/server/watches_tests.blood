@@ -52,7 +52,7 @@ test "native watches preserve CRUD, the 300 second floor and partial nullable up
     }
 }
 
-priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"}]"
+priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"},{\"title\":\"v07 Digital missing GUID\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]"
 
 priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"

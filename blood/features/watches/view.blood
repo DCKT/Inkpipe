@@ -57,7 +57,7 @@ priv fn watch_card(row: inkpipe.store.WatchWithUnread) -> str {
     let query = escape(watch.fields.query)
     let interval = if watch.fields.enabled { cadence(watch.fields.interval_seconds) } else { "Paused" }
     let destination = if watch.fields.subfolder is .Some(folder) && folder != "" {
-        "Downloads to ${escape(folder)}"
+        "Downloads to ${escape(watch_folder_label(folder))}"
     } else { "Saves matches to AllDebrid" }
     let unread = if row.unread_count > 0 { "<p><span class=\"unread rev\">${row.unread_count} unread</span></p>" } else { "" }
     let read = if row.unread_count > 0 { "<a class=\"button small\" href=\"${path}\">Read alerts</a>" } else { "" }
@@ -152,7 +152,7 @@ priv fn alert_line(alert: inkpipe.store.Alert, watch: inkpipe.store.Watch, confi
     let no_target = if alert_target(alert, config) is .None { "<p class=\"soft\">No magnet or download link for this one.</p>" } else { "" }
     let read = if row.acknowledged { "" } else { post_button("Mark as read", "${path}/acknowledge") }
     let transfer = ""
-    if !row.acknowledged && no_target == "" {
+    if !row.acknowledged && no_target == "" && inkpipe.discovery.usable_watch_guid(row.guid) {
         if (watch.fields.subfolder ?? "") != "" {
             transfer.push("<form method=\"post\" action=\"${path}/download\"><button class=\"button small\" type=\"submit\">Download</button></form>")
         }
