@@ -531,6 +531,18 @@ priv fn settled(limit: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } {
     try { descriptors_once_below(limit, std.sys.Clock.now() + 10_000_000_000)? } catch { std.sys.IoError { .. } => limit + 1 }
 }
 
+/// What each open descriptor points to, where the platform can tell (Linux).
+priv fn open_files() -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    try {
+        for name in std.sys.Fs.list("/proc/self/fd")? {
+            let target = try { std.sys.Fs.read_link("/proc/self/fd/${name}")? } catch { std.sys.IoError { .. } => "closed" }
+            out.push_str("\n${name} -> ${target}")
+        }
+    } catch { std.sys.IoError { .. } => out.push_str(" not listed on this platform") }
+    std.sys.decode_utf8_lossy(std.slice.to_vec(out.view_of()))
+}
+
 priv fn close_dialed(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
     std.Vec.drain_with(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
 }
@@ -572,7 +584,10 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 let both = "{\"prowlarr\":{\"url\":\"http://127.0.0.1:${prowlarr_port}\",\"apiKey\":\"fixture-prowlarr\"},\"komga\":{\"url\":\"http://127.0.0.1:${komga_port}\",\"apiKey\":\"${KOMGA_KEY}\"}}"
                 assert post(port, "/api/settings/import", both).starts_with("HTTP/1.1 200 ")
                 let before = descriptors()?
-                let fake = fork { komga_fake(komga, data) }
+                let fake = fork {
+                    let _ = komga_fake(komga, data)
+                    mark("${data}/fake-done")
+                }
                 defer std.tasks.Task.join_ok(move fake)
                 defer stop_fake(komga_port)
                 let search = fork {
@@ -600,9 +615,12 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 // The slots come back: a cover is answered as soon as Komga answers again.
                 answer_as(data, "fixture")
                 assert get(port, "/komga/cover?series=after").starts_with("HTTP/1.1 200 ")
-                // The fake keeps the three it held until it stops, two descriptors each. The
-                // server keeps none, and the fake then checks that each was hung up.
-                assert settled(before + 6) <= before + 6
+                // The fake checks that each of the three it held was hung up, then closes them.
+                // What one costs differs by platform, so count only once they are gone.
+                stop_fake(komga_port)
+                settle("${data}/fake-done")
+                let after = settled(before)
+                if after > before { std.test.fail_msg("descriptors grew from ${before} to ${after}:${open_files()}") }
             }
         }
     }
