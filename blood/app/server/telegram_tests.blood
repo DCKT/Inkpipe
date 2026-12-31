@@ -404,6 +404,16 @@ priv layer Logged(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } 
     ..
 }
 
+priv fn let_retries_pass() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(200)) }
+
+priv fn await_poller_lock(root: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while !(std.sys.Fs.exists("${root}/telegram.lock")? && !can_lock_telegram(root)?) {
+        assert std.sys.Clock.now() < until
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
 test "a poller that cannot open its lock says so once, retries, and takes it when it can" {
     provide { std.os.Libc, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -422,13 +432,9 @@ test "a poller that cannot open its lock says so once, retries, and takes it whe
                 defer cancel.cancel()
                 await_mark(log)?
                 // Many retries later there is still one line.
-                std.sys.Clock.sleep(std.time.millis(200))
+                let_retries_pass()
                 std.sys.Fs.remove("${root}/telegram.lock")?
-                let until = std.sys.Clock.now() + 10_000_000_000
-                while !(std.sys.Fs.exists("${root}/telegram.lock")? && !can_lock_telegram(root)?) {
-                    assert std.sys.Clock.now() < until
-                    std.sys.Clock.sleep(std.time.millis(10))
-                }
+                await_poller_lock(root)?
                 std.sys.Clock.now()
             }
             assert std.sys.Clock.now() - stopping < 2_000_000_000
