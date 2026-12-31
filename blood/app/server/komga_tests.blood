@@ -548,6 +548,39 @@ priv fn close_dialed(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
     std.Vec.drain_with(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
 }
 
+/// Asks until the cover lane takes the request: it is refused at once while the places of
+/// clients who have just left are not yet free. Five seconds, far less than the thirty a
+/// cover may wait for Komga, so only noticing the departures can free them in time.
+priv fn shown_once_places_free(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let reply = get(port, "/komga/cover?series=${id}")
+        if reply.starts_with("HTTP/1.1 200 ") { return }
+        if !reply.contains("Too many library requests") || std.sys.Clock.now() >= until {
+            std.test.fail_msg("cover ${id} after others left: ${reply}")
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+/// Asks for a cover Komga holds, again if the lane refuses it, until the request is held as
+/// number `held`. Returns the connection, still open.
+priv fn dial_until_held(port: u16, data: str, id: u64, held: u64) -> std.os.Fd
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.test.Asserts } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let fd = dial(port, cover_request(port, id))?
+        errdefer std.sys.Net.close_quiet(move fd)
+        while std.sys.Net.readable(fd)? == 0 && !exists("${data}/held-${held}") && std.sys.Clock.now() < until {
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        if exists("${data}/held-${held}") { return fd }
+        std.sys.Net.close_quiet(move fd)
+        if std.sys.Clock.now() >= until { std.test.fail_msg("cover place for request ${held} never came back") }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
 test "sixty covers on a silent Komga delay nothing else, and leaving ends their requests" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-slow")?
@@ -615,8 +648,17 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 close_dialed(move covers)
                 // The slots come back: a cover is answered as soon as Komga answers again.
                 answer_as(data, "fixture")
-                assert get(port, "/komga/cover?series=after").starts_with("HTTP/1.1 200 ")
-                // The fake checks that each of the three it held was hung up, then closes them.
+                shown_once_places_free(port, "after")
+                // All three, not only one: three new covers reach Komga together.
+                answer_as(data, "slow")
+                let held = 3u64
+                while exists("${data}/held-${held + 1}") { held += 1 }
+                let again = Vec.new_linear<std.os.Fd>()
+                for i in 1..4u64 {
+                    try { again.push_linear(dial_until_held(port, data, 100 + i, held + i)?) } catch { std.sys.IoError { .. } => assert false }
+                }
+                close_dialed(move again)
+                // The fake checks that each request it held was hung up, then closes them.
                 // What one costs differs by platform, so count only once they are gone.
                 stop_fake(komga_port)
                 settle("${data}/fake-done")
