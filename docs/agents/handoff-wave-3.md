@@ -204,6 +204,19 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   precedence over a valid torrent link. Sol is following up. The owner
   chose to keep the existing schema and omit protected torrent fallbacks
   from stored alerts. Preserve legacy deduplication identities in storage.
+- E1 Sol fixed both findings in `3f6da3c9af3e67d5a36247e7c744edc4a1816ddc`.
+  Five 287/287 uncached runs, 53 Chrome checks and all other local gates
+  passed after correcting the TLS fixture's OpenSSL path and a stale CDP
+  node in the browser harness. Fresh `gpt-6.3-astra` at medium effort
+  approved after 8/8 focused tests and independent loopback checks. E1
+  merged as `11282c3eeba101a852a6fe584b1a258888c7cc1d` and passed five
+  post-merge 287/287 suites, builds, SQLite probes, CI smoke and Bun gates.
+  The merged E1 worktree was removed and its branch retained. E2 and E4
+  are active in `../inkpipe-blood-e2` and `../inkpipe-blood-e4`.
+- For E5 the owner approved refreshing the watch's Prowlarr results and
+  requiring the same release with a current usable link before acting
+  on an alert. Use the private deduplication identity to match, and keep
+  the legacy schema.
 
 ## D3 resolution
 
