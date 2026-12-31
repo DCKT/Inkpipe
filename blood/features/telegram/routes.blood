@@ -1,0 +1,90 @@
+namespace inkpipe.telegram
+
+priv const API_TEST: u32 = 750
+priv const PAGE_TEST: u32 = 751
+priv const API_PATH: str = "/api/telegram/test"
+priv const PAGE_PATH: str = "/settings/telegram/test"
+priv const NOT_CONFIGURED: str = "Telegram is not configured"
+priv const PROVIDER_FAILED: str = "Failed to send Telegram test message"
+priv const SENT: str = "Telegram test message sent."
+priv const BUSY: str = "A Telegram test message is already being sent. Try again shortly."
+
+@derive(std.Json, Copy)
+priv struct Success { success: bool = true }
+
+pub layer App(client: Client): http.App
+    needs { http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Post, API_PATH, API_TEST)?
+        b.add(.Post, PAGE_PATH, PAGE_TEST)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let id = req.route_id()
+        if id != API_TEST && id != PAGE_TEST { return http.App.handle(mut req) }
+        let browser = id == PAGE_TEST
+        if !allowed(req, browser) { return outside() }
+        let config = try { inkpipe.settings.Settings.load()? } catch {
+            error => return config_failure(error, browser),
+        }
+        let response = try {
+            send_test(client, config.telegram)?
+            if browser { page(config, 200, SENT) } else { http.Response.json(200, Success {}) }
+        } catch {
+            Failure.NotConfigured => if browser { page(config, 503, NOT_CONFIGURED) } else {
+                http.Response.json(503, inkpipe.domain.ApiError.TelegramNotConfigured { message: NOT_CONFIGURED })
+            },
+            Failure.Provider => if browser { page(config, 502, PROVIDER_FAILED) } else {
+                http.Response.json(502, inkpipe.domain.ApiError.TelegramHttpError { message: PROVIDER_FAILED })
+            },
+        }
+        inkpipe.settings.no_store(move response)
+    }
+}
+
+pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked, inkpipe.settings.Settings } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if method is .Post && (path == API_PATH || path == PAGE_PATH) {
+            return .Some(inkpipe.convert.Lane { name: "telegram", running: 1 })
+        }
+        inkpipe.convert.Unlocked.lane(method, path)
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        let path = std.bytes.to_str(req.path()) ?? ""
+        if !(req.method() is .Post) || (path != API_PATH && path != PAGE_PATH) { return inkpipe.convert.Unlocked.busy(req) }
+        let browser = path == PAGE_PATH
+        if !allowed(req, browser) { return outside() }
+        if !browser {
+            return inkpipe.settings.no_store(http.Response.json(503, inkpipe.domain.ApiError.TelegramHttpError { message: BUSY }))
+        }
+        let config = try { inkpipe.settings.Settings.load()? } catch {
+            error => return config_failure(error, true),
+        }
+        page(config, 503, BUSY)
+    }
+}
+
+priv fn allowed(req: http.Request, browser: bool) -> bool {
+    inkpipe.settings.local_request(req) && (!browser ||
+        req.header("Origin").is_some() || req.header("Sec-Fetch-Site") == .Some("same-origin"))
+}
+
+priv fn outside() -> http.Response {
+    inkpipe.settings.no_store(http.Response.status(403))
+}
+
+priv fn page(config: inkpipe.domain.AppConfig, status: u16, message: str) -> http.Response {
+    inkpipe.web.shell.settings_page(config, .TelegramTest { status, message: message.clone() })
+}
+
+priv fn config_failure(error: inkpipe.settings.StorageFailure, browser: bool) -> http.Response {
+    let status = inkpipe.settings.storage_status(error)
+    let message = "Could not load settings"
+    if browser {
+        return inkpipe.web.shell.settings_page(inkpipe.domain.AppConfig {},
+            .Invalid(inkpipe.web.shell.SettingsFormError { field: "", message: message.clone(), status }))
+    }
+    inkpipe.settings.no_store(http.Response.json(status, inkpipe.domain.ApiError.ConfigLoadError { message }))
+}

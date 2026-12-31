@@ -12,6 +12,7 @@ pub enum SettingsAction {
 }
 
 pub enum SettingsPhase {
+    TelegramTest { status: u16, message: str },
     Idle,
     Saved,
     Imported,

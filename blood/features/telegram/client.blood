@@ -1,0 +1,127 @@
+namespace inkpipe.telegram
+
+pub struct Client {
+    /// Production uses the default. Tests point at a loopback fixture.
+    pub base: str = "https://api.telegram.org",
+    pub request_ms: u64 = 5_000,
+    pub poll_ms: u64 = 30_000,
+    pub poll_seconds: u64 = 25,
+}
+
+@derive(Copy)
+pub enum Failure { NotConfigured, Provider }
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Button { text: str, callback_data: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Keyboard { inline_keyboard: Vec<Vec<Button>> }
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Send {
+    chat_id: str,
+    text: str,
+    parse_mode: str = "HTML",
+    @std.Json(omit_empty: true)
+    reply_markup: Option<Keyboard> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Edit {
+    chat_id: str,
+    message_id: i64,
+    text: str,
+    parse_mode: str = "HTML",
+    reply_markup: Keyboard,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Answer { callback_query_id: str, text: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv struct Poll {
+    offset: i64,
+    timeout: u64,
+    limit: u64 = MAX_UPDATES,
+    allowed_updates: Vec<str> = ["callback_query"],
+}
+
+priv const MAX_UPDATES: u64 = 20
+
+priv fn configured(config: inkpipe.domain.TelegramConfig) -> bool {
+    config.bot_token != "" && config.chat_id != ""
+}
+
+priv fn valid_token(token: str) -> bool {
+    if token.len() > 256 { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == ':' || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+priv fn rpc(client: Client, config: inkpipe.domain.TelegramConfig, method: str, body: str, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Process } fails { Failure } {
+    if !configured(config) { fail Failure.NotConfigured }
+    if !valid_token(config.bot_token) || config.chat_id.len() > 256 { fail Failure.Provider }
+    let reply = try {
+        inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest {
+            method: .Post, url: "${client.base}/bot${config.bot_token}/${method}", headers: [],
+            body: .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.Bytes.from_vec(std.bytes.of_str(body)) }),
+        }, inkpipe.fetch.HttpOptions { timeout_ms, max_body: 65_536 })?
+    } catch { _ => fail Failure.Provider }
+    if reply.status != 200 { fail Failure.Provider }
+    let document = decode_reply(reply.body.view_of()) ?? fail Failure.Provider
+    if !(member(document, "ok") is .Bool { value: true }) { fail Failure.Provider }
+    member(document, "result")
+}
+
+priv fn send(client: Client, config: inkpipe.domain.TelegramConfig, text: str, keyboard: Option<Keyboard> = .None)
+    needs { std.sys.Clock, std.sys.Process } fails { Failure } {
+    let result = rpc(client, config, "sendMessage", std.json.encode(Send {
+        chat_id: config.chat_id.clone(), text: text.clone(), reply_markup: keyboard.clone(),
+    }), client.request_ms)?
+    if positive_integer(member(result, "message_id")) is .None { fail Failure.Provider }
+}
+
+pub fn send_test(client: Client, config: inkpipe.domain.TelegramConfig)
+    needs { std.sys.Clock, std.sys.Process } fails { Failure } {
+    send(client, config, "✅ Inkpipe test notification")?
+}
+
+priv fn poll(client: Client, config: inkpipe.domain.TelegramConfig, offset: i64) -> Vec<Update>
+    needs { std.sys.Clock, std.sys.Process } fails { Failure } {
+    let result = rpc(client, config, "getUpdates", std.json.encode(Poll {
+        offset, timeout: std.num.min<u64>(client.poll_seconds, 25),
+    }), client.poll_ms)?
+    let .List { items } = result else { fail Failure.Provider }
+    if items.len() > MAX_UPDATES { fail Failure.Provider }
+    let updates = Vec<Update>.new()
+    for item in items.view_of() {
+        if update(item) is .Some(found) { updates.push(found) }
+    }
+    updates.sort_by({ a, b => a.id.cmp(b.id) })
+    updates
+}
+
+priv fn answer(client: Client, config: inkpipe.domain.TelegramConfig, id: str, text: str)
+    needs { std.sys.Clock, std.sys.Process } {
+    let _ = rpc(client, config, "answerCallbackQuery", std.json.encode(Answer {
+        callback_query_id: id.clone(), text: text.clone(),
+    }), client.request_ms) ?? std.json.Value.Null
+}
+
+priv fn edit(client: Client, config: inkpipe.domain.TelegramConfig, id: i64, text: str)
+    needs { std.sys.Clock, std.sys.Process } {
+    let _ = rpc(client, config, "editMessageText", std.json.encode(Edit {
+        chat_id: config.chat_id.clone(), message_id: id, text: text.clone(),
+        reply_markup: Keyboard { inline_keyboard: [] },
+    }), client.request_ms) ?? std.json.Value.Null
+}

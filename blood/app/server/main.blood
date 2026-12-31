@@ -53,6 +53,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     defer inkpipe.jobs.close_lock(lock)
     let live = inkpipe.jobs.live_assets(root.clone())
     let provider = inkpipe.download.Provider {}
+    let telegram = inkpipe.telegram.Client {}
     let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
     defer inkpipe.discovery.Snapshots.close(move snapshots)
     let intake = inkpipe.download.Intake.new()
@@ -65,6 +66,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
     provide {
         LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
         inkpipe.settings.Api, inkpipe.jobs.Routes,
+        inkpipe.telegram.App(telegram), inkpipe.telegram.NoActions,
         inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}),
         inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
         inkpipe.download.App(provider, move downloads),
@@ -82,6 +84,7 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
         inkpipe.annas.Concurrent,
         inkpipe.komga.Concurrent,
         inkpipe.watches.Concurrent,
+        inkpipe.telegram.Concurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
@@ -98,10 +101,12 @@ priv fn run() needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Lib
             let holder = std.sync.Shared.new_mutex(intake.share())
             defer close_intake(move holder)
             scope {
-                let stop_archive = std.tasks.scope_token()
+                let stop_workers = std.tasks.scope_token()
                 let archive = fork { inkpipe.annas.work(archive_intake, data, inkpipe.annas.WorkerOptions {}) }
                 defer std.tasks.Task.join_ok(move archive)
-                defer stop_archive.cancel()
+                let poller = fork { inkpipe.telegram.work(data, telegram) }
+                defer std.tasks.Task.join_ok(move poller)
+                defer stop_workers.cancel()
                 serve_downloads(listener, config, holder, provider)?
             }
         }

@@ -16,6 +16,8 @@ pub enum ApiError {
     ProwlarrHttpError { message: str },
     WatchStoreError { message: str },
     WatchNotFoundError { message: str },
+    TelegramNotConfigured { message: str },
+    TelegramHttpError { message: str },
     KomgaNotConfigured { message: str },
     KomgaHttpError { message: str },
 }
