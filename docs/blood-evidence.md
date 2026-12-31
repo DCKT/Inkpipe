@@ -18,7 +18,8 @@ C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
 [F2 packaging](../blood/release/README.md) was approved at `c25db9401d` for its
 code and local macOS evidence, and the fixes for that review's findings at
 `ee9a44f723`. Hosted CI ran at `899f9d23d9` and failed two Blood tests on Linux.
-Their fixes await review and another hosted run, so F2 is not yet complete.
+Their fixes were approved at `967af2be33` and have run on hosted CI. A later follow-up
+was returned for revision (see [Wave 5](#wave-5-progress)), so F2 is not yet complete.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -442,7 +443,50 @@ overload probe and wiring mutations. Open, none blocking:
   Seen only with an injected delay; look here first if it fails again.
 - The crowd test detects steady slot leaks, not rare ones.
 
-The hosted run on the fixed commit is pending.
+Hosted CI then ran on `7719f5aa77`, which records that approval:
+
+- Blood workspace passed 308/308, with every later step, in pull request run
+  53003328651, and failed 307/308 in push run 53003324117 on the same commit (one
+  Komga test).
+- Blood Linux artifacts passed on both architectures in run 53003328681. The amd64
+  smoke job took 9 min 27 s of its 10-minute limit, spent on apt.
+- Tests passed in run 53003328607.
+
+#### F2 follow-up and its review
+
+A follow-up after an audit ran from `7719f5aa77` to `3d7c48962c`: Telegram poller
+retries, one number for connection admission and its queue, the Komga test
+(`027bc848d6`) and the artifact smoke job, a gate script, a converter cache for CI
+tests, the htmx files in the bundle and the current-state page.
+
+A fresh Claude Opus at medium effort reviewed it and returned revise at
+`3d7c48962c`. Findings and what was done; **re-review pending**:
+
+1. Leaving a library page broke most covers on the next one (product, blocking).
+   The cover lane had 3 running and 3 waiting places, departed requests kept
+   theirs for some 40 ms, and `<img>` does not retry a 503. The retry loop added
+   in `027bc848d6` hid it. Fixed: 3 running and 15 waiting places; waiting
+   requests run in the order they came; a freed place is not given to a waiting
+   client that has left; `Limits.unlocked` and the handler count went from 14 and
+   48 to 31 and 65. `unlocked` now holds the sum of every lane: the watch and
+   Telegram lanes had made it 19 against 14, so lanes could starve each other.
+   More places alone still refused one cover at 4 s a cover, when an unlucky
+   waiter was passed over until its 10 s ended; the old build did that once with
+   nothing left behind. New tests failed without their fixes. In headless Chrome
+   against a synthetic Komga (0.05, 0.3, 1.5 and 4 s a cover: one page change,
+   two quick ones, two windows) the old build broke covers in every scenario that
+   left a page, and the new one broke none. The remaining retry loop follows a
+   crowd larger than one browser's and says so.
+2. `gates.sh quick` could print PASS for a tree that was not that commit. Fixed: a
+   change of HEAD or tree during a run fails it, and a dirty start is named in the
+   last line.
+3. SIGHUP freed the suite lock while the test process still ran. Fixed: each step
+   has its own process group, which HUP, INT and TERM stop before the lock is
+   released. Exercised with stub tools, not with the real toolchains.
+4. The converter cache key in `blood.yml` omitted the build recipe. Fixed with a
+   hash of `blood/Makefile`. Not run on hosted CI.
+5. The current-state page lacked the hosted results and owner decisions, and this
+   log still called the hosted run pending. Fixed here.
 
 ### Wave 0 baseline
 

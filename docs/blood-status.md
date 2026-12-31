@@ -13,12 +13,15 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   `c25db9401d` (code and local macOS evidence), `ee9a44f723` (that review's fixes) and `967af2be33`
   (fixes for the first hosted Linux failures).
 - Hosted CI on `7719f5aa77`: Blood workspace passed in pull request run 53003328651 (308/308, and its
-  later steps passed on Linux for the first time) and failed one Komga test in push run 53003324117.
-  Linux artifacts passed (run 53003328681), with the amd64 smoke job 33 s under its limit.
-- A follow-up after an audit, **not yet reviewed or run on hosted CI**: the Telegram poller retries
-  and logs; connection admission and its queue come from one number; the Komga test and the artifact
-  smoke job from those runs are fixed; a gate script, a CI cache for the converter, the htmx files in
-  the bundle, and these documents.
+  later steps passed on Linux for the first time) and failed one Komga test in push run 53003324117
+  (307/308). Linux artifacts passed on both architectures (run 53003328681), the amd64 smoke job
+  taking 9 min 27 s of its 10-minute limit, spent on apt. Tests passed (run 53003328607).
+- A follow-up after an audit, ending at `3d7c48962c`: the Telegram poller retries and logs;
+  connection admission and its queue come from one number; a gate script, a CI cache for the
+  converter, the htmx files in the bundle, and these documents. A review returned **revise**.
+- Its fixes, **not yet re-reviewed or run on hosted CI**: leaving a library page no longer refuses
+  the next page's covers; the gates fail when the tree changes under them and keep the suite lock
+  until their processes have stopped; the converter cache key includes the build recipe.
 
 ## Branch and pull request
 
@@ -50,16 +53,22 @@ Smaller findings from reviews, none blocking:
 
 Trade-off to know: CI no longer runs on branch pushes, only on pull requests and `main`. The second
 run per commit was what exposed the latest flaky test. A cached converter also skips KCC's own tests
-until the source, Rust version, runner image or architecture changes. Release artifacts are always
+until the source, `blood/Makefile`, Rust version, runner image or architecture changes. Release artifacts are always
 built from source.
 
 ## Owner decisions
 
 - **2026-12-31: a full WebAssembly UI, seamless and fast.** Not started. The shipped UI is
-  server-rendered HTML, and htmx keeps serving it until a replacement exists.
+  server-rendered HTML.
+- 2026-12-31: upgrade Blood to 0.0.28, after this batch is reviewed and pushed. Not started.
+- 2026-12-31: ship htmx until the new UI replaces it.
+- 2026-12-31: cache the converter in CI tests only.
+- 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as
+  inspiration for the UI. After the upgrade, a Search and Jobs prototype with it, pinned to one
+  commit, is planned. The switch of the whole UI is decided after the prototype.
 - Ship the three unmodified htmx releases in the bundle. They are in `blood/release/assets`, so that
   packaging stays offline and reproducible.
-- CI may reuse a cached converter for tests. Release artifacts build it from source.
+- Release artifacts build the converter from source.
 - E5 is Telegram only for now.
 - F2 work goes directly on `blood/wave-2`: no separate branch or worktree.
 - Models: the owner accepted Claude implementers with a fresh Claude Opus reviewer in place of Sol and
