@@ -73,12 +73,12 @@ tree_state() {
 kcc_before=$(shasum -a 256 "$blood/dist/bin/kcc-rust")
 
 if [[ $mode = full ]]; then
-  planned='pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
+  planned='version pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
     test-child lint suite-1 suite-2 suite-3 suite-4 suite-5 bun-test
     http-proof wasm-web wasm-preview native-build sqlite-recovery sqlite-ledger
     ci-smoke package bundle-smoke forward-guard dirty-guard kcc-unchanged tree-unchanged'
 else
-  planned='pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
+  planned='version pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
     test-child lint suite bun-test kcc-unchanged'
 fi
 
@@ -192,8 +192,9 @@ package() {
 bundle_smoke() { "$blood/release/smoke.sh" "$logs"/extracted/*; }
 
 # A foreign Host or Origin, including the unforwarded port, may not change settings.
+# `server` and `probe` below are not local: the EXIT trap reads them after the function returns.
 forward_guard() {
-  local bundle port server attempt case want host origin status
+  local bundle port attempt case want host origin status
   bundle=$(echo "$logs"/extracted/*)
   mkdir "$logs/guard-data"
   PORT=0 INKPIPE_DATA_DIR="$logs/guard-data" "$bundle/bin/inkpipe-server" >"$logs/guard-port" &
@@ -218,7 +219,7 @@ forward_guard() {
 
 # Packaging must refuse uncommitted changes under blood/.
 dirty_guard() {
-  local probe="$blood/release/dirty-probe"
+  probe="$blood/release/dirty-probe"
   [[ ! -e $probe ]]
   trap 'rm -f "$probe"' EXIT
   : >"$probe"
@@ -230,12 +231,18 @@ dirty_guard() {
   test -z "$(ls -A "$logs/dirty")"
 }
 
-kcc_unchanged() { test "$(shasum -a 256 "$blood/dist/bin/kcc-rust")" = "$kcc_before"; }
+kcc_unchanged() {
+  local now
+  now=$(shasum -a 256 "$blood/dist/bin/kcc-rust")
+  echo "$now"
+  test "$now" = "$kcc_before"
+}
 tree_unchanged() {
   test "$(git -C "$repo" rev-parse HEAD)" = "$head"
   test -z "$(git -C "$repo" status --porcelain)"
 }
 
+step version blood --version
 step pkg-fetch in_blood blood pkg fetch
 step lockfile in_blood git diff --exit-code -- package.lock
 step bun-install in_repo bun install --frozen-lockfile
