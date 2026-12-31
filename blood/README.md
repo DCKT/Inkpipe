@@ -20,8 +20,9 @@ INKPIPE_DATA_DIR="$scratch/data" PORT=3000 \
   INKPIPE_KCC_BINARY="$PWD/dist/bin/kcc-rust" ./dist/inkpipe-server
 ```
 
-For live status updates, also set `INKPIPE_ASSET_DIR` to a directory holding the
-two htmx files described in [book conversion](features/convert/README.md#progress).
+For live status updates, also set `INKPIPE_ASSET_DIR="$PWD/release/assets"`, the
+pinned htmx files that the release ships. See
+[book conversion](features/convert/README.md#progress).
 
 Set `PORT=0` to let the OS choose a free port. The server prints the port on
 standard output. It writes JSON request and job logs to standard error. Use Ctrl-C to

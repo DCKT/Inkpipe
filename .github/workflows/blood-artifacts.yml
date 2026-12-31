@@ -197,14 +197,20 @@ jobs:
 
           sudo useradd --system --user-group --home-dir "$scratch" --shell /usr/sbin/nologin inkpipe-blood
           sudo chown inkpipe-blood:inkpipe-blood "$scratch"
-          sudo install -d /opt/inkpipe-blood/current/bin /etc/inkpipe
+          sudo install -d /opt/inkpipe-blood/current/bin /opt/inkpipe-blood/current/assets /etc/inkpipe
           sudo install -m 0755 "$bundle"/bin/* /opt/inkpipe-blood/current/bin/
+          sudo install -m 0644 "$bundle"/assets/* /opt/inkpipe-blood/current/assets/
           sudo install -m 0644 "$bundle"/systemd/* /etc/systemd/system/
           printf 'INKPIPE_DATA_DIR=%s\n' "$scratch" | sudo tee /etc/inkpipe/blood.env >/dev/null
           sudo systemd-analyze verify /etc/systemd/system/inkpipe-blood.target
           sudo systemctl daemon-reload
           sudo systemctl start inkpipe-blood.target
           check_running 3000
+          # The unit serves the packaged scripts, and pages link them.
+          curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:3001/htmx.min.js |
+            cmp - "$bundle/assets/htmx.min.js"
+          curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:3001/convert -o "$RUNNER_TEMP/convert.html"
+          grep -Fq 'src="/htmx.min.js"' "$RUNNER_TEMP/convert.html"
 
           # A PORT override must reach the server, its readiness check and the proxy.
           first_server=$(invocation "$server")

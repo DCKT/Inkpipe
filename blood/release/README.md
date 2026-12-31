@@ -16,7 +16,10 @@ Armv8.2-A with dotprod and LSE on arm64.
 As a prerequisite, install Ubuntu's systemd, libc6, libgcc-s1, libstdc++6,
 libsqlite3-0, ca-certificates, curl and openssl. Install sqlite3 for the backup
 check. The archive includes the native server, watcher and pinned KCC CLI.
-KCC handles RAR in the converter process.
+KCC handles RAR in the converter process. `assets/` holds the unmodified
+[htmx releases](assets/LICENSES.txt) that update job and conversion status in
+place. The server unit points `INKPIPE_ASSET_DIR` at them, and pages still work
+without scripts.
 
 From the directory where you downloaded the tarball and its checksum, set
 `archive` to the downloaded filename and verify both checksum files.
@@ -38,8 +41,9 @@ as an empty directory for its synthetic data.
 ```sh
 sudo useradd --system --user-group --home-dir /data --shell /usr/sbin/nologin inkpipe-blood
 sudo install -d -m 0700 -o inkpipe-blood -g inkpipe-blood /data
-sudo install -d -m 0755 /opt/inkpipe-blood/current/bin /etc/inkpipe
+sudo install -d -m 0755 /opt/inkpipe-blood/current/bin /opt/inkpipe-blood/current/assets /etc/inkpipe
 sudo install -m 0755 "$bundle"/bin/* /opt/inkpipe-blood/current/bin/
+sudo install -m 0644 "$bundle"/assets/* /opt/inkpipe-blood/current/assets/
 sudo install -m 0644 "$bundle"/systemd/* /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start inkpipe-blood.target

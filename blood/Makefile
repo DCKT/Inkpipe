@@ -25,7 +25,8 @@ run:
 	@test -x "$(KCC_BINARY)" || { echo "Missing $(KCC_BINARY): run make -C blood kcc" >&2; exit 1; }
 	blood --frozen build inkpipe.server.main -o dist/inkpipe-server
 	@scratch=$$(cd "$$(mktemp -d)" && pwd -P) && echo "Data directory: $$scratch/data" && \
-		INKPIPE_DATA_DIR="$$scratch/data" PORT="$(PORT)" INKPIPE_KCC_BINARY="$(KCC_BINARY)" ./dist/inkpipe-server
+		INKPIPE_DATA_DIR="$$scratch/data" PORT="$(PORT)" INKPIPE_KCC_BINARY="$(KCC_BINARY)" \
+		INKPIPE_ASSET_DIR="$(CURDIR)/release/assets" ./dist/inkpipe-server
 
 check:
 	blood --frozen check

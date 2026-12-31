@@ -23,6 +23,9 @@ trap 'exit 1' INT TERM
 for name in inkpipe-server inkpipe-watcher kcc-rust inkpipe-ready; do
   test -x "$bundle/bin/$name" || { echo "Missing executable: $name" >&2; exit 1; }
 done
+for name in htmx.min.js sse.js ws.js LICENSES.txt; do
+  test -s "$bundle/assets/$name" || { echo "Missing asset: $name" >&2; exit 1; }
+done
 
 mkdir "$scratch/path"
 for program in curl openssl unzip sleep; do
@@ -51,7 +54,7 @@ await_file() {
 start_server() {
   : > "$scratch/port"
   env -i PATH="$scratch/path" HOME="$scratch" INKPIPE_DATA_DIR="$data" PORT="${1:-0}" \
-    INKPIPE_KCC_BINARY="$bundle/bin/kcc-rust" \
+    INKPIPE_KCC_BINARY="$bundle/bin/kcc-rust" INKPIPE_ASSET_DIR="$bundle/assets" \
     "$bundle/bin/inkpipe-server" > "$scratch/port" &
   server=$!
   await_file "$scratch/port" "$server"
@@ -125,6 +128,14 @@ fi
 start_watcher
 
 request --fail "$base/api/watches" | jq -e '.watches == []'
+for name in htmx.min.js sse.js ws.js; do
+  request --fail "$base/$name" -o "$scratch/asset"
+  cmp "$scratch/asset" "$bundle/assets/$name"
+done
+# The server only links the scripts when the files it was given match the pinned checksums.
+request --fail "$base/convert" -o "$scratch/convert.html"
+grep -Fq 'src="/htmx.min.js"' "$scratch/convert.html"
+grep -Fq 'src="/ws.js"' "$scratch/convert.html"
 for header in 'Host: rebinding.invalid' 'Origin: http://foreign.invalid'; do
   status=$(request -H "$header" -d 'section=general' -o /dev/null -w '%{http_code}' "$base/settings")
   test "$status" = 403

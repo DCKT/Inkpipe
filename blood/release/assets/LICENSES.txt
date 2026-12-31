@@ -1,0 +1,42 @@
+The three scripts in this directory are unmodified releases, shipped with Inkpipe.
+
+htmx.min.js  htmx.org 2.0.11      https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js
+sse.js       htmx-ext-sse 2.2.4   https://cdn.jsdelivr.net/npm/htmx-ext-sse@2.2.4/dist/sse.min.js
+ws.js        htmx-ext-ws 2.0.4    https://cdn.jsdelivr.net/npm/htmx-ext-ws@2.0.4/dist/ws.min.js
+
+Their SHA-256 sums are in ../../web/host/README.md of the source tree and in the
+bundle's SHA256SUMS. All three are under the Zero-Clause BSD licence (0BSD), which
+asks for no notice. The licence texts of their repositories follow.
+
+---- htmx (https://github.com/bigskysoftware/htmx) ----
+
+Zero-Clause BSD
+=============
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED “AS IS” AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---- sse and ws extensions (https://github.com/bigskysoftware/htmx-extensions) ----
+
+BSD Zero Clause License
+
+Copyright (c) 2023, Alexander Petros
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
