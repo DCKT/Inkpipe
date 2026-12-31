@@ -39,8 +39,8 @@ fn answer_of(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError
 /// Ends the crowd's requests and waits until the server has closed every connection, so
 /// none of them still counts against what it can hold.
 fn release(crowd: Vec<std.os.Fd>) needs { std.sys.Net } {
-    for fd in crowd { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => () } }
-    for fd in crowd { try { let _ = answer_of(fd)? } catch { std.sys.IoError { .. } => () } }
+    for fd in crowd { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { kind, .. } => { let _ = dbg("already closed: ${kind}") } } }
+    for fd in crowd { try { let _ = answer_of(fd)? } catch { std.sys.IoError { kind, .. } => { let _ = dbg("closed with a reset: ${kind}") } } }
 }
 
 fn read_to_end(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
