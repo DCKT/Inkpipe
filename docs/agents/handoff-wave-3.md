@@ -309,6 +309,12 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   changes after reproducing an undocumented 409 when a watch changes
   during a trigger and missing request logs and metrics for three
   rejected conversion requests. Sol is correcting those cases.
+- At `e81587b233e1e807f773991a839f8dfd8b391176`, a fresh
+  `gpt-6.3-astra` at medium effort verified the earlier fixes, passed
+  170/170 focused tests and checked 54 Chrome layouts. Astra requested
+  changes after a third watch trigger on a saturated lane returned 403
+  for a foreign origin while stderr and OTLP recorded 503. Sol is
+  correcting the recorded status and testing local and foreign requests.
 
 ## D3 resolution
 
