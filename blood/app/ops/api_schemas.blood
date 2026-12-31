@@ -5,11 +5,34 @@ const API_SCHEMAS: str = r##"
   "Settings": {
     "type": "object",
     "properties": {
-      "prowlarr": {"type": "object"}, "alldebrid": {"type": "object"},
-      "kcc": {"type": "object"}, "copyparty": {"type": "object"},
-      "komga": {"type": "object"}, "annasArchive": {"type": "object"},
-      "telegram": {"type": "object"}, "general": {"type": "object"}
+      "prowlarr":{"type":"object","properties":{"url":{"type":"string"},"apiKey":{"type":"string"}}},
+      "alldebrid":{"type":"object","properties":{"apiKey":{"type":"string"}}},
+      "kcc":{"$ref":"#/components/schemas/ConverterSettings"},
+      "copyparty":{"type":"object","properties":{"url":{"type":"string"},"uploadPath":{"type":"string"},"password":{"type":"string"}}},
+      "komga":{"type":"object","properties":{"url":{"type":"string"},"apiKey":{"type":"string"},"defaultLibraryId":{"type":"string"}}},
+      "annasArchive":{"type":"object","properties":{"apiKey":{"type":"string"},"baseUrl":{"type":"string"}}},
+      "telegram":{"type":"object","properties":{"botToken":{"type":"string"},"chatId":{"type":"string"}}},
+      "general":{"type":"object","properties":{"publicUrl":{"type":"string"}}}
     }
+  },
+  "ConverterSettings": {
+    "type":"object","properties":{
+      "dockerImage":{"type":"string"},"profile":{"type":"string"},"format":{"enum":["Auto","MOBI","EPUB","CBZ","KFX","PDF"]},
+      "mangaStyle":{"type":"boolean"},"webtoon":{"type":"boolean"},"twoPanel":{"type":"boolean"},"upscale":{"type":"boolean"},
+      "stretch":{"type":"boolean"},"hq":{"type":"boolean"},"gamma":{"type":"number"},"cropping":{"enum":["0","1","2"]},
+      "croppingPower":{"type":"number"},"forceColor":{"type":"boolean"},"forcePng":{"type":"boolean"},"noAutoContrast":{"type":"boolean"},
+      "blackBorders":{"type":"boolean"},"whiteBorders":{"type":"boolean"},"splitter":{"enum":["0","1","2"]},"noProcessing":{"type":"boolean"},
+      "eraseRainbow":{"type":"boolean"},"coverFill":{"type":"boolean"},"batchSplit":{"enum":["0","1","2"]},"targetSize":{"type":"number"},
+      "customWidth":{"type":"number"},"customHeight":{"type":"number"},"noKepub":{"type":"boolean"},
+      "engine":{"enum":["kcc","kcc-rust"]},"rustBinaryPath":{"type":"string"}
+    }
+  },
+  "SettingsResult": {
+    "type":"object",
+    "allOf": [
+      {"$ref":"#/components/schemas/Settings"},
+      {"type":"object","required":["prowlarr","alldebrid","kcc","copyparty","komga","annasArchive","telegram","general"]}
+    ]
   },
   "SourceLink": {
     "type": "object",
@@ -21,7 +44,7 @@ const API_SCHEMAS: str = r##"
   "TorrentBatch": {
     "type": "object", "required": ["items"],
     "properties": {
-      "items": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+      "items": {"type": "array", "maxItems": 16, "items": {
         "type": "object", "required": ["title"],
         "properties": {"title": {"type": "string"}, "magnetUrl": {"type": ["string","null"]}, "downloadUrl": {"type": ["string","null"]}}
       }},
@@ -71,7 +94,81 @@ const API_SCHEMAS: str = r##"
   "Library": {"type": "object", "properties": {"libraryId": {"type": "string"}}},
   "Series": {"type": "object", "required": ["seriesId"], "properties": {"seriesId": {"type": "string"}}},
   "Folder": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
-  "Started": {"type": "object", "required": ["started"], "properties": {"started": {"type": "integer", "minimum": 1}}},
+  "Releases": {"type":"array","items":{"$ref":"#/components/schemas/Release"}},
+  "Release": {
+    "type":"object","required":["title","guid","magnetUrl","downloadUrl","size","seeders","indexer","categories","publishDate"],
+    "properties":{
+      "title":{"type":"string"},"guid":{"type":"string"},"magnetUrl":{"type":["string","null"]},"downloadUrl":{"type":["string","null"]},
+      "size":{"type":"integer"},"seeders":{"type":"integer"},"indexer":{"type":"string"},
+      "categories":{"type":"array","items":{"type":"string"}},"publishDate":{"type":["string","null"]}
+    }
+  },
+  "ArchiveResults": {"type":"array","items":{"$ref":"#/components/schemas/ArchiveResult"}},
+  "ArchiveResult": {
+    "type":"object","required":["md5","title","author","extension","size","language","coverUrl"],
+    "properties":{
+      "md5":{"type":"string"},"title":{"type":"string"},"author":{"type":["string","null"]},"extension":{"type":["string","null"]},
+      "size":{"type":["string","null"]},"language":{"type":["string","null"]},"coverUrl":{"type":["string","null"]}
+    }
+  },
+  "Magnet": {"type":"object","required":["id","ready"],"properties":{"id":{"type":"integer","minimum":0},"ready":{"type":"boolean"}}},
+  "Jobs": {"type":"object","required":["jobs"],"properties":{"jobs":{"type":"array","items":{"$ref":"#/components/schemas/Job"}}}},
+  "Job": {
+    "type":"object","required":["id","title","stage","progress","error","startedAt","createdAt","updatedAt"],
+    "properties":{
+      "id":{"type":"integer"},"title":{"type":"string"},
+      "stage":{"enum":["UPLOADING","DEBRID_PROCESSING","DOWNLOADING","CONVERTING","UPLOADING_COPYPARTY","DONE","FAILED"]},
+      "progress":{"type":"number"},"error":{"type":["string","null"]},"startedAt":{"type":"integer"},
+      "createdAt":{"type":"string"},"updatedAt":{"type":"string"}
+    }
+  },
+  "Deleted": {"type":"object","required":["deleted"],"properties":{"deleted":{"type":"integer","minimum":0}}},
+  "Success": {"type":"object","required":["success"],"properties":{"success":{"type":"boolean","const":true}}},
+  "EventStream": {"type":"string","description":"SSE progress events followed by done or error. Each data field is JSON with a message string."},
+  "BookFile": {"type":"string","format":"binary"},
+  "Libraries": {"type":"array","items":{"$ref":"#/components/schemas/LibraryResult"}},
+  "LibraryResult": {"type":"object","required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string"}}},
+  "SeriesList": {"type":"array","items":{"$ref":"#/components/schemas/SeriesResult"}},
+  "SeriesResult": {
+    "type":"object","required":["id","name","booksCount","metadata"],
+    "properties":{
+      "id":{"type":"string"},"name":{"type":"string"},"booksCount":{"type":"integer"},
+      "metadata":{"type":"object","required":["status","title"],"properties":{"status":{"type":"string"},"title":{"type":"string"}}}
+    }
+  },
+  "Thumbnail": {"type":"object","required":["thumbnail"],"properties":{"thumbnail":{"type":"string","pattern":"^data:image/jpeg;base64,"}}},
+  "Books": {"type":"array","items":{"$ref":"#/components/schemas/Book"}},
+  "Book": {
+    "type":"object","required":["id","name","number","created","size","media","metadata"],
+    "properties":{
+      "id":{"type":"string"},"name":{"type":"string"},"number":{"type":"number"},"created":{"type":"string"},"size":{"type":"string"},
+      "media":{"type":"object","required":["pagesCount","mediaType"],"properties":{"pagesCount":{"type":"integer"},"mediaType":{"type":"string"}}},
+      "metadata":{"type":"object","required":["title","number"],"properties":{"title":{"type":"string"},"number":{"type":"string"}}}
+    }
+  },
+  "Folders": {"type":"object","required":["folders"],"properties":{"folders":{"type":"array","items":{"type":"string"}}}},
+  "Watches": {"type":"object","required":["watches"],"properties":{"watches":{"type":"array","items":{"$ref":"#/components/schemas/WatchWithUnread"}}}},
+  "WatchWithUnread": {"type":"object","allOf":[{"$ref":"#/components/schemas/Watch"},{"required":["unreadCount"]}]},
+  "Watch": {
+    "type":"object","required":["id","name","enabled","query","intervalSeconds","filterGroups","subfolder","createdAt","updatedAt"],
+    "properties":{
+      "id":{"type":"integer"},"name":{"type":"string"},"enabled":{"type":"boolean"},"query":{"type":"string"},
+      "intervalSeconds":{"type":"number"},"filterGroups":{"type":"array","items":{"$ref":"#/components/schemas/FilterGroup"}},
+      "subfolder":{"type":["string","null"]},"createdAt":{"type":"string"},"updatedAt":{"type":"string"},
+      "unreadCount":{"type":"integer","minimum":0}
+    }
+  },
+  "Alerts": {"type":"object","required":["alerts"],"properties":{"alerts":{"type":"array","items":{"$ref":"#/components/schemas/Alert"}}}},
+  "Alert": {
+    "type":"object","required":["id","watchId","guid","title","magnetUrl","downloadUrl","size","seeders","indexer","matchedAt","acknowledged"],
+    "properties":{
+      "id":{"type":"integer"},"watchId":{"type":"integer"},"guid":{"type":"string"},"title":{"type":"string"},
+      "magnetUrl":{"type":["string","null"]},"downloadUrl":{"type":["string","null"]},"size":{"type":"number"},
+      "seeders":{"type":"number"},"indexer":{"type":"string"},"matchedAt":{"type":"integer"},"acknowledged":{"type":"boolean"}
+    }
+  },
+  "Matches": {"type":"object","required":["matches"],"properties":{"matches":{"type":"integer","minimum":0}}},
+  "Started": {"type": "object", "required": ["started"], "properties": {"started": {"type": "integer", "minimum": 0}}},
   "ConversionId": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "format": "uuid"}}},
   "Unread": {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer", "minimum": 0}}}
 }
@@ -95,7 +192,25 @@ fn body_schema(id: str) -> str {
 fn result_schema(id: str) -> str {
     match id {
         "download.download" | "annasArchive.download" => "Started",
-        "settings.get" | "settings.export" => "Settings",
+        "search.search" | "latest.latest" => "Releases",
+        "annasArchive.search" => "ArchiveResults",
+        "alldebrid.saveMagnet" => "Magnet",
+        "jobs.list" => "Jobs",
+        "jobs.clear" | "jobs.forceClearActive" => "Deleted",
+        "settings.get" | "settings.export" => "SettingsResult",
+        "settings.update" | "settings.import" | "telegram.test" => "Success",
+        "convert.progress" => "EventStream",
+        "convert.download" => "BookFile",
+        "komga.libraries" => "Libraries",
+        "komga.series" => "SeriesList",
+        "komga.books" => "Books",
+        "komga.thumbnail" => "Thumbnail",
+        "copyparty.listFolders" => "Folders",
+        "watches.list" => "Watches",
+        "watches.get" | "watches.create" | "watches.update" => "Watch",
+        "watches.listAlerts" => "Alerts",
+        "watches.delete" | "watches.acknowledgeAlert" | "watches.acknowledgeAllAlerts" => "Success",
+        "watches.trigger" => "Matches",
         "convert.start" => "ConversionId",
         "watches.unreadCount" => "Unread",
         "copyparty.createFolder" | "copyparty.deleteFolder" => "Folder",

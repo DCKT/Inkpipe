@@ -935,7 +935,7 @@ priv layer Recorded(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs 
     ..
 }
 
-test "failures no caller is told of are logged without the password" {
+test "failures no caller is told of are logged without the password or private paths" {
     provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, Owner(true) } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-log")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -977,9 +977,9 @@ test "failures no caller is told of are logged without the password" {
         assert lines.contains("delivery: Copyparty rescan was refused: HTTP 503")
         assert lines.contains("delivery: a deletion could not be checked: the folder could not be listed in full")
         assert lines.contains("delivery: a deletion could not be checked: Copyparty list failed: HTTP 500")
-        assert lines.contains("delivery: job storage was not swept: ${data}/jobs-tmp")
-        assert lines.contains("delivery: could not remove ${data}/jobs-tmp/job-4")
-        assert !lines.contains(PASSWORD)
+        assert lines.contains("delivery: job storage was not swept:")
+        assert lines.contains("delivery: could not remove a stale job directory:")
+        assert !lines.contains(PASSWORD) && !lines.contains(data)
     }
 }
 

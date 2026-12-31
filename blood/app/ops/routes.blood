@@ -5,7 +5,7 @@ const DOCS: u32 = 9901
 const DEBUG: u32 = 9902
 const UNREAD: str = "/api/watches/unread-count"
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct Unread { count: u64 }
 
 pub layer Routes(development: bool): http.App needs { http.App } {

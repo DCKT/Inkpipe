@@ -21,6 +21,8 @@ test "download ingress rejects foreign origins before opening provider connectio
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
+                let empty = send_form(port, "/api/download", "application/json", b"{\"items\":[]}")?
+                assert empty.starts_with("HTTP/1.1 200 ") && empty.ends_with("{\"started\":0}")
                 for path in ["/api/download", "/api/alldebrid/save-magnet"] {
                     let req = "POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://evil.invalid\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
                     assert raw_reply(port, req).starts_with("HTTP/1.1 403 ")

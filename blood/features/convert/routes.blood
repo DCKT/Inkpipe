@@ -118,10 +118,12 @@ fn reject_upload(
     browser: bool,
     chosen: inkpipe.settings.ConverterPatch,
     problem: Refusal,
+    timer: std.time.Timer,
 ) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
-    inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, problem.status, 0)
     let response = refusal_response(hub, browser, chosen, problem)
+    let route = if browser { "/convert" } else { "/api/convert/start" }
+    inkpipe.ops.request(hub.telemetry, route, response.status, timer.elapsed_ns())
     let response = Live.decorate(request_of(start, b""), move response)
     send(mut socket, move response, hub.limits)?
     linger(mut socket, start)?
@@ -130,6 +132,7 @@ fn reject_upload(
 fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     let request = request_of(start, b"")
     let none = inkpipe.settings.ConverterPatch {}
     if !allowed_upload(request, browser) {
@@ -138,24 +141,24 @@ fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
         return
     }
     let .Some(token) = multipart_boundary(request.header("content-type") ?? "") else {
-        reject_upload(hub, mut socket, start, browser, none, refusal(415, "Send the conversion form as multipart data."))?
+        reject_upload(hub, mut socket, start, browser, none, refusal(415, "Send the conversion form as multipart data."), timer)?
         return
     }
     if hub.unavailable != "" {
-        reject_upload(hub, mut socket, start, browser, none, refusal(503, hub.unavailable))?
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, hub.unavailable), timer)?
         return
     }
     let converter_present = try { std.sys.Fs.exists(hub.converter)? } catch { std.sys.IoError { .. } => false }
     if !converter_present {
-        reject_upload(hub, mut socket, start, browser, none, refusal(503, "The converter is unavailable. Set INKPIPE_KCC_BINARY to the absolute path of the installed kcc-rust."))?
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, "The converter is unavailable. Set INKPIPE_KCC_BINARY to the absolute path of the installed kcc-rust."), timer)?
         return
     }
     if !start.head.chunked && start.head.content_length > hub.limits.upload_bytes + MULTIPART_OVERHEAD {
-        reject_upload(hub, mut socket, start, browser, none, refusal(413, "The file is larger than the upload limit."))?
+        reject_upload(hub, mut socket, start, browser, none, refusal(413, "The file is larger than the upload limit."), timer)?
         return
     }
     if !take_slot(hub.uploads, hub.limits.uploads) {
-        reject_upload(hub, mut socket, start, browser, none, refusal(503, "Too many uploads are in progress. Try again shortly."))?
+        reject_upload(hub, mut socket, start, browser, none, refusal(503, "Too many uploads are in progress. Try again shortly."), timer)?
         return
     }
     defer free_slot(hub.uploads)
@@ -168,24 +171,24 @@ fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
     let number = match reserved {
         .Ok(number) => number,
         .Err(problem) => {
-            reject_upload(hub, mut socket, start, browser, none, problem.clone())?
+            reject_upload(hub, mut socket, start, browser, none, problem.clone(), timer)?
             return
         },
     }
     let staged = stage_upload(hub, mut socket, start, token, number, dir, browser)?
     if staged.problem is .Some(reason) {
-        inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, reason.status, 0)
-        let response = refusal_response(hub, browser, staged.chosen, reason.clone())
+        let response = refusal_response(hub, browser, staged.chosen, reason)
+        inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, response.status, timer.elapsed_ns())
         let response = Live.decorate(request, move response)
         send(mut socket, move response, hub.limits)?
         return
     }
-    inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, if browser { 303 } else { 200 }, 0)
     let response = if browser {
         http.Response.status(303).with_header("Location", "/convert?id=${id}")
     } else {
         http.Response.json(200, Created { id: id.clone() })
     }
+    inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, response.status, timer.elapsed_ns())
     send(mut socket, inkpipe.settings.no_store(move response), hub.limits)?
 }
 
@@ -308,6 +311,7 @@ fn page_stream(hub: Hub, mut socket: http.Socket, id: str, number: u64)
 
 fn events(hub: Hub, mut socket: http.Socket, start: RequestStart, page: bool)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     let request = request_of(start, b"")
     let route = if page { "/convert/events" } else { "/api/convert/progress" }
     if !(start.head.method is .Get) {
@@ -325,17 +329,17 @@ fn events(hub: Hub, mut socket: http.Socket, start: RequestStart, page: bool)
     let number = followed ?? 0
     defer hub.registry.with { mut registry => registry.unwatch(number) }
     if !page && followed is .None {
-        inkpipe.ops.request(hub.telemetry, route, 404, 0)
+        inkpipe.ops.request(hub.telemetry, route, 404, timer.elapsed_ns())
         send(mut socket, inkpipe.settings.no_store(http.Response.json(404, LegacyError { error: "Job not found" })), hub.limits)?
         return
     }
     if !take_slot(hub.streams, hub.limits.event_streams) {
-        inkpipe.ops.request(hub.telemetry, route, 503, 0)
+        inkpipe.ops.request(hub.telemetry, route, 503, timer.elapsed_ns())
         send(mut socket, http.Response.status(503).with_header("Retry-After", "2"), hub.limits)?
         return
     }
     defer free_slot(hub.streams)
-    inkpipe.ops.request(hub.telemetry, route, 200, 0)
+    inkpipe.ops.request(hub.telemetry, route, 200, timer.elapsed_ns())
     if page { page_stream(hub, mut socket, id, number)? } else { progress_stream(hub, mut socket, number)? }
 }
 
@@ -365,6 +369,7 @@ fn send_file(hub: Hub, mut socket: http.Socket, book: Book)
 /// Only an accepted `GET` consumes the book. Its files go whether or not the transfer completes.
 fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     let route = "/api/convert/download"
     let request = request_of(start, b"")
     if !(start.head.method is .Get) {
@@ -384,16 +389,16 @@ fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
     let claim = hub.registry.with { mut registry => registry.claim(id) }
     match move claim {
         .Missing => {
-            inkpipe.ops.request(hub.telemetry, route, 404, 0)
+            inkpipe.ops.request(hub.telemetry, route, 404, timer.elapsed_ns())
             send(mut socket, api_failure(404, "Conversion not found"), hub.limits)?
         },
         .NotReady => {
-            inkpipe.ops.request(hub.telemetry, route, 400, 0)
+            inkpipe.ops.request(hub.telemetry, route, 400, timer.elapsed_ns())
             send(mut socket, api_failure(400, "Conversion not yet complete"), hub.limits)?
         },
         .Taken(book) => {
             defer { let _ = remove_quiet(book.directory) }
-            inkpipe.ops.request(hub.telemetry, route, 200, 0)
+            inkpipe.ops.request(hub.telemetry, route, 200, timer.elapsed_ns())
             send_file(hub, mut socket, book)?
         },
     }
@@ -402,6 +407,7 @@ fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
 fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, inkpipe.settings.Settings, Live }
     fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     let method = start.head.method
     if method is .Post {
         upload(hub, mut socket, start, true)?
@@ -434,7 +440,7 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
             ),
         }
     }
-    inkpipe.ops.request(hub.telemetry, "/convert", response.status, 0)
+    inkpipe.ops.request(hub.telemetry, "/convert", response.status, timer.elapsed_ns())
     let response = Live.decorate(request, move response)
     send(mut socket, move response, hub.limits, mode)?
 }
@@ -554,6 +560,7 @@ fn buffered_reply(gate: view std.sync.Mutex<u64>, stopping: std.sync.Atomic<bool
 fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestStart, path: str, router: http.Router)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, http.App, Unlocked, Live }
     fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     let body = std.bytes.Bytes.new()
     let until = std.sys.Clock.now() + hub.limits.body_timeout_ns
     let status = receive_body(mut socket, start, BODY_BUFFER_LIMIT, hub.limits.head_timeout_ns, until, { chunk =>
@@ -570,7 +577,7 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
         .Some(lane) => match move answer_claimed(hub, client, start, body.view_of(), router, lane) {
             .Some(answered) => answered,
             .None => {
-                inkpipe.ops.request(hub.telemetry, "lane_busy", 503, 0)
+                inkpipe.ops.request(hub.telemetry, "lane_busy", 503, timer.elapsed_ns())
                 Unlocked.busy(request)
             },
         },
@@ -581,15 +588,16 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
 
 fn long_lived(hub: Hub, mut socket: http.Socket, start: RequestStart)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, Live } fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
     if !take_slot(hub.open_live, hub.limits.live) {
-        inkpipe.ops.request(hub.telemetry, "live", 503, 0)
+        inkpipe.ops.request(hub.telemetry, "live", 503, timer.elapsed_ns())
         send(mut socket, http.Response.status(503).with_header("Retry-After", "2"), hub.limits)?
         return
     }
     defer free_slot(hub.open_live)
     let pending = start.rx.view_range(start.end, start.rx.len())
     let status = Live.serve(mut socket, request_of(start, b""), pending)?
-    inkpipe.ops.request(hub.telemetry, "live", status, 0)
+    inkpipe.ops.request(hub.telemetry, "live", status, timer.elapsed_ns())
 }
 
 fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)

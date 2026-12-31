@@ -59,7 +59,7 @@ test "disabled telemetry queues nothing and fixed counters survive event saturat
 
 fn receive_export(listener: std.os.Fd, route: str) -> std.json.Value
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts }
-    fails { std.sys.IoError, std.json.Bad } {
+    fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
     let bytes = std.bytes.Bytes.new()

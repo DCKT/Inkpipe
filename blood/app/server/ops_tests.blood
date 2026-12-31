@@ -38,6 +38,16 @@ test "operational inventory reconciles every captured A1 operation and defers ex
                 } else {
                     let actual = paths.get(path)?.get(method)?
                     assert actual.get("operationId")?.as_str() == .Some(id.clone())
+                    let status = if id == "watches.create" { "201" } else { "200" }
+                    let content = actual.get("responses")?.get(status)?.get("content")?
+                    if id != "convert.progress" && id != "convert.download" {
+                        let schema = content.get("application/json")?.get("schema")?
+                        let ref = schema.get("$$ref")?.as_str() ?? ""
+                        let prefix = "#/components/schemas/"
+                        assert ref.starts_with(prefix)
+                        let name = ref[prefix.len()..ref.len()]
+                        assert doc.get("components")?.get("schemas")?.get(name)?.get("type")?.as_str().is_some()
+                    }
                 }
                 accounted += 1
             }
@@ -51,12 +61,38 @@ test "operational inventory reconciles every captured A1 operation and defers ex
             let folder = schemas.get(name)?.get("properties")?.get("newFolder")?.get("type")?
             assert folder.at(0)?.as_str() == .Some("boolean")
         }
+        let torrents = schemas.get("TorrentBatch")?.get("properties")?.get("items")?
+        let archives = schemas.get("ArchiveBatch")?.get("properties")?.get("items")?
+        assert torrents.get_view("minItems") is .None
+        assert archives.get("minItems")?.as_u64() == .Some(1)
+        assert schemas.get("Started")?.get("properties")?.get("started")?.get("minimum")?.as_u64() == .Some(0)
+        for path in ["/api/search", "/api/annas-archive/search"] {
+            assert paths.get(path)?.get("get")?.get("responses")?.get_view("400").is_some()
+        }
+        for path in ["/api/search", "/api/latest", "/api/annas-archive/search", "/api/komga/libraries", "/api/komga/thumbnail", "/api/copyparty/folders"] {
+            assert paths.get(path)?.get("get")?.get("responses")?.get_view("500").is_some()
+        }
+        for path in ["/api/komga/series", "/api/komga/books", "/api/copyparty/folders", "/api/telegram/test", "/api/alldebrid/save-magnet"] {
+            assert paths.get(path)?.get("post")?.get("responses")?.get_view("500").is_some()
+        }
+        assert paths.get("/api/copyparty/folders")?.get("delete")?.get("responses")?.get_view("500").is_some()
+        let release = schemas.get("Release")?.get("properties")?
+        assert release.get("magnetUrl")?.get("type")?.at(1)?.as_str() == .Some("null")
+        assert release.get("categories")?.get("items")?.get("type")?.as_str() == .Some("string")
+        let book = schemas.get("Book")?.get("properties")?
+        assert book.get("number")?.get("type")?.as_str() == .Some("number")
+        assert book.get("metadata")?.get("properties")?.get("number")?.get("type")?.as_str() == .Some("string")
+        let watch = schemas.get("Watch")?.get("properties")?
+        assert watch.get("intervalSeconds")?.get("type")?.as_str() == .Some("number")
+        assert watch.get("unreadCount")?.get("type")?.as_str() == .Some("integer")
         let upload = paths.get("/api/convert/start")?.get("post")?.get("requestBody")?.get("content")?
         assert upload.get("multipart/form-data")?.get("schema")?.get("required")?.at(0)?.as_str() == .Some("file")
         let stream = paths.get("/api/convert/progress")?.get("get")?.get("responses")?.get("200")?.get("content")?
-        assert stream.get_view("text/event-stream").is_some()
+        assert stream.get("text/event-stream")?.get("schema")?.get("$$ref")?.as_str() == .Some("#/components/schemas/EventStream")
         let binary = paths.get("/api/convert/download")?.get("get")?.get("responses")?.get("200")?.get("content")?
-        assert binary.get_view("application/epub+zip").is_some() && binary.get_view("application/vnd.comicbook+zip").is_some()
+        for kind in ["application/epub+zip", "application/vnd.comicbook+zip"] {
+            assert binary.get(kind)?.get("schema")?.get("$$ref")?.as_str() == .Some("#/components/schemas/BookFile")
+        }
         let ids = paths.get("/api/watches/{id}/alerts/{alertId}/acknowledge")?.get("post")?.get("parameters")?
         assert ids.at(0)?.get("name")?.as_str() == .Some("id")
         assert ids.at(1)?.get("name")?.as_str() == .Some("alertId")

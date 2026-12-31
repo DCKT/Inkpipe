@@ -3,8 +3,9 @@
 On the IPv4 loopback server, open `/docs` for script-free API documentation or
 `/openapi.json` for its OpenAPI 3.1 inventory. The document groups the 34
 implemented A1 operations by path and method. It defines request parameters,
-body shapes and transport details. The [A1 fixtures](../../fixtures/legacy/)
-remain the reference for complete response fields and captured examples. The
+request and success schemas, status codes and transport details. An empty
+torrent batch returns `{"started":0}`. Archive batches require 1 to 16 items.
+The [A1 fixtures](../../fixtures/legacy/) contain captured examples. The
 jobs WebSocket at `/api/jobs/ws` is documented separately from the OpenAPI
 operations. The three browser-push operations are listed in
 `x-inkpipe-deferred.browserPush` pending E3.

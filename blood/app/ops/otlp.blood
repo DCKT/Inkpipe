@@ -87,20 +87,27 @@ fn trace_json(process: Process, batch: Batch) -> Option<str> needs { std.sys.Ran
     .Some(envelope(process, "resourceSpans", "scopeSpans", "spans", spans.view_of()))
 }
 
-fn post_signal(base: str, signal: str, body: str) needs { std.sys.Clock, std.sys.Process } {
-    if std.tasks.scope_cancelled() { return }
+fn post_signal(base: str, signal: str, body: str) -> bool needs { std.sys.Clock, std.sys.Process } {
+    if std.tasks.scope_cancelled() { return false }
     // Replies, including receiver error details, never become application logs.
     try {
-        let _ = inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest {
+        let reply = inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest {
             method: .Post, url: "${base}/v1/${signal}", headers: [],
             body: .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.Bytes.from_vec(std.bytes.of_str(body)) }),
         }, inkpipe.fetch.HttpOptions { timeout_ms: HTTP_TIMEOUT_MS, max_body: HTTP_REPLY_BYTES })?
-    } catch { _ => () }
+        reply.status >= 200 && reply.status < 300
+    } catch {
+        inkpipe.fetch.HttpError.InvalidRequest | inkpipe.fetch.HttpError.Unresolved |
+        inkpipe.fetch.HttpError.Refused | inkpipe.fetch.HttpError.Timeout | inkpipe.fetch.HttpError.Cancelled |
+        inkpipe.fetch.HttpError.UntrustedCertificate | inkpipe.fetch.HttpError.BodyTooLarge |
+        inkpipe.fetch.HttpError.Transport { .. } | inkpipe.fetch.HttpError.InvalidResponse |
+        inkpipe.fetch.HttpError.Unavailable | inkpipe.fetch.HttpError.Unreadable | inkpipe.fetch.HttpError.Unwritable => false,
+    }
 }
 
 fn send_batch(telemetry: Telemetry, base: str, batch: Batch)
     needs { std.sys.Clock, std.sys.Process, std.sys.Random } {
-    post_signal(base, "logs", log_json(telemetry.process, batch))
-    post_signal(base, "metrics", metrics_json(telemetry, batch.counters, std.sys.Clock.wall().ns))
-    if trace_json(telemetry.process, batch) is .Some(body) { post_signal(base, "traces", body) }
+    let _ = post_signal(base, "logs", log_json(telemetry.process, batch))
+    let _ = post_signal(base, "metrics", metrics_json(telemetry, batch.counters, std.sys.Clock.wall().ns))
+    if trace_json(telemetry.process, batch) is .Some(body) { let _ = post_signal(base, "traces", body) }
 }

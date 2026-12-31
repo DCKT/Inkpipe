@@ -26,6 +26,8 @@ test "archive search uses the approved source selector and refuses malformed que
                 let search = fetch(port, "/search")?
                 assert search.starts_with("HTTP/1.1 200 ")
                 assert search.contains("<option value=\"annas\">Anna’s Archive</option>")
+                assert fetch(port, "/api/search?q=%FF")?.starts_with("HTTP/1.1 400 ")
+                assert fetch(port, "/api/annas-archive/search?q=%FF")?.starts_with("HTTP/1.1 400 ")
                 let malformed = fetch(port, "/api/annas-archive/search?q=%")?
                 assert malformed.starts_with("HTTP/1.1 400 ")
                 let crossed = raw_reply(port, followed(port, "/search?source=annas&q=%3Cforeign%3E", "cross-site", "navigate", "document"))
@@ -559,6 +561,8 @@ test "archive API registers a complete batch before acknowledging it" {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
+                let empty = send_form(port, "/api/annas-archive/download", "application/json", b"{\"items\":[]}")?
+                assert empty.starts_with("HTTP/1.1 400 ")
                 db.execute(
                     "CREATE TRIGGER reject_archive_job BEFORE INSERT ON jobs WHEN NEW.title = 'Fixture Rejected' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
                 )?

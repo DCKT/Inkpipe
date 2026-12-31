@@ -27,7 +27,7 @@ pub fn work(path: str, telemetry: inkpipe.ops.Telemetry)
             store_unavailable = false
             if schedule.due(seconds(), watches.view_of()) is .Some(id) {
                 if std.tasks.scope_cancelled() { return }
-                observe_scheduled(path, id, inkpipe.discovery.ProviderLimits {}, telemetry)
+                run_scheduled(path, id, inkpipe.discovery.ProviderLimits {}, telemetry)
                 schedule.finished(id, seconds())
                 continue
             }
@@ -41,14 +41,7 @@ pub fn work(path: str, telemetry: inkpipe.ops.Telemetry)
     }
 }
 
-pub fn run_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits {})
-    needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    let telemetry = inkpipe.ops.Telemetry.new(.Watcher, false)
-    defer inkpipe.ops.Telemetry.close(move telemetry)
-    observe_scheduled(path, id, limits, telemetry)
-}
-
-priv fn observe_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits,
+priv fn run_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits,
     telemetry: inkpipe.ops.Telemetry)
     needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let timer = std.time.Timer.start()
