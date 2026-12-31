@@ -267,6 +267,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   changes after reproducing that the first successful Telegram action
   paused the watch and disabled actions on its other unread releases.
   Sol is restoring those actions while preserving per-alert replay checks.
+- A fresh `gpt-6.3-astra` at medium effort approved exact
+  `13cf7de8efde750ad2f78445548c968fd043755c`. Frozen check and lint,
+  142/142 focused tests, and Chrome at 320, 390, 768, and 1440 px passed.
+  Two native Milestone 3 runs had different race winners. Each produced
+  one insert, send, and save, preserved pause through restart, and
+  suppressed replay and repeat matches. A separate probe verified
+  distinct unread actions after auto-pause and stale settings rejection.
+  The full implementation gates are running before the local merge.
 
 ## D3 resolution
 
