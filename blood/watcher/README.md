@@ -32,3 +32,7 @@ provider deadline and SQLite wait bounds in force.
 inserted alert rows after the match transaction commits. Empty batches and
 failed runs skip the hook. The entry point uses the Telegram sender that the
 server uses for manual runs. The hook has no durable delivery queue.
+
+Scheduled runs emit a bounded JSON event to stderr with the outcome, elapsed
+time and count of newly committed alerts. The [operations guide](../app/ops/)
+describes optional OTLP export for the server and watcher.

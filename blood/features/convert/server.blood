@@ -102,6 +102,7 @@ fn record(hub: Hub, move completion: inkpipe.kcc.Completion) needs { std.sys.Clo
     let now = std.sys.Clock.now()
     let leftover = match result {
         .Ok(book) => {
+            inkpipe.ops.conversion(hub.telemetry, id, .Done)
             let summary = if book.skipped.len() == 0 {
                 "Converted ${book.pages_out} of ${book.pages_in} pages"
             } else {
@@ -112,7 +113,7 @@ fn record(hub: Hub, move completion: inkpipe.kcc.Completion) needs { std.sys.Clo
             hub.registry.with { mut registry => registry.finish(id, move done, summary, book.directory, now) }
         },
         .Err(error) => {
-            log_event("kcc", 0, "", "${error}")
+            inkpipe.ops.conversion(hub.telemetry, id, .Failed)
             let message = failure_message(error, hub.input_root)
             hub.registry.with { mut registry => registry.finish(id, .Failed { message: message.clone() }, "", "", now) }
         },
@@ -125,7 +126,10 @@ fn run_converter(hub: Hub, handoff: std.sync.Channel<inkpipe.kcc.Worker>)
     let active = try { handoff.recv()? } catch { std.sync.ChannelClosed {} => return }
     while true {
         let next = active.next({ number, progress =>
-            if progress is .Started { hub.registry.with { mut registry => registry.started(number) } }
+            if progress is .Started {
+                hub.registry.with { mut registry => registry.started(number) }
+                inkpipe.ops.conversion(hub.telemetry, number, .Converting)
+            }
         })
         let .Some(completion) = move next else { break }
         record(hub, move completion)
@@ -139,7 +143,7 @@ fn serve_pending(hub: Hub, pending: std.sync.Channel<std.os.Fd>, router: http.Ro
         let peer = try { pending.recv()? } catch { std.sync.ChannelClosed {} => break }
         // A client that leaves or stalls only ends its own connection.
         try { serve_connection(hub, move peer, router)? } catch {
-            std.sys.IoError { kind, .. } => log_event("connection", 0, "", "${kind}"),
+            std.sys.IoError { kind, .. } => log_fault("connection", 0, kind),
         }
     }
 }
@@ -159,7 +163,7 @@ fn close_shed(move peer: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } {
             let ignored = std.bytes.Bytes.new()
             let _ = std.sys.Net.recv_upto(peer, mut ignored, std.num.min<u64>(waiting, TRANSFER_BUFFER))?
         }
-    } catch { std.sys.IoError { kind, .. } => log_event("shed", 503, "", "${kind}") }
+    } catch { std.sys.IoError { kind, .. } => log_fault("shed", 503, kind) }
     std.sys.Net.close_quiet(move peer)
 }
 
@@ -179,7 +183,7 @@ fn Shed.turn_away(mut shed: Shed, move peer: std.os.Fd) needs { std.sys.Net, std
     try {
         std.sys.Net.send(peer, b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
         std.sys.Net.shutdown_write(peer)?
-    } catch { std.sys.IoError { kind, .. } => log_event("shed", 503, "", "${kind}") }
+    } catch { std.sys.IoError { kind, .. } => log_fault("shed", 503, kind) }
     if shed.newer.len() < SHED_HELD { shed.newer.push_linear(move peer) } else { close_shed(move peer) }
 }
 
@@ -236,6 +240,14 @@ pub fn serve(listener: std.os.Fd, config: Config)
 pub fn serve_with_queue(listener: std.os.Fd, config: Config, ready: |move inkpipe.kcc.Queue| -> ())
     needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict } {
+    let telemetry = inkpipe.ops.Telemetry.new(.Server, false)
+    defer inkpipe.ops.Telemetry.close(move telemetry)
+    serve_observed(listener, config, ready, telemetry)?
+}
+
+pub fn serve_observed(listener: std.os.Fd, config: Config, ready: |move inkpipe.kcc.Queue| -> (), telemetry: inkpipe.ops.Telemetry)
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
     let limits = config.limits
     let router = http.compile_app()?
     let root = "${config.data_dir}/convert"
@@ -263,6 +275,7 @@ pub fn serve_with_queue(listener: std.os.Fd, config: Config, ready: |move inkpip
     if owned && converter != "" { ready(queue.share()) }
     let hub = Hub {
         limits,
+        telemetry: telemetry.share(),
         registry: std.sync.Mutex.new(Registry {}),
         gate: std.sync.Mutex.new(0u64),
         unlocked: std.sync.Atomic.new(0u64),
@@ -307,7 +320,8 @@ pub fn serve_with_queue(listener: std.os.Fd, config: Config, ready: |move inkpip
     for leftover in remaining { leftover.remove() }
     std.sync.Channel.close_drain(move pending) { move peer => drop_pending(move peer) }
     std.sync.Channel.close_drain(move handoff) { move unused => inkpipe.kcc.Worker.close(move unused) }
-    let Hub { queue, registry, gate, lanes, .. } = move hub
+    let Hub { queue, registry, gate, lanes, telemetry: observed, .. } = move hub
+    inkpipe.ops.Telemetry.close(move observed)
     inkpipe.kcc.Queue.close(move queue)
     let _ = std.sync.Mutex.into_inner(move registry)
     let _ = std.sync.Mutex.into_inner(move gate)

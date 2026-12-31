@@ -97,9 +97,11 @@ test "scheduled and manual matches race, and only the committed alert reaches th
                 let schedule = Schedule.new()
                 let roster = inkpipe.store.list_enabled_watches(mut db)?
                 assert schedule.due(0.0, roster.view_of()) == .Some(id)
+                let telemetry = inkpipe.ops.Telemetry.new(.Watcher, false)
+                defer inkpipe.ops.Telemetry.close(move telemetry)
                 let manually_inserted = 0u64
                 scope {
-                    let attempt = fork { run_scheduled(database, id, PROVIDER_LIMITS) }
+                    let attempt = fork { run_scheduled(database, id, PROVIDER_LIMITS, telemetry) }
                     defer std.tasks.Task.join_ok(move attempt)
                     wait_for_file(first_seen)
                     let manual = inkpipe.watches.run_matches(database, id, .Manual, PROVIDER_LIMITS)?
@@ -116,7 +118,7 @@ test "scheduled and manual matches race, and only the committed alert reaches th
                 let refreshed = inkpipe.store.list_enabled_watches(mut db)?
                 assert schedule.due(300.0, refreshed.view_of()) == .None
                 assert schedule.due(301.0, refreshed.view_of()) == .Some(id)
-                run_scheduled(database, id, PROVIDER_LIMITS)
+                run_scheduled(database, id, PROVIDER_LIMITS, telemetry)
                 assert inkpipe.store.list_alerts(mut db, id)?.len() == 1
                 assert inkpipe.store.delete_watch(mut db, id)?
                 let after_delete = inkpipe.store.list_enabled_watches(mut db)?

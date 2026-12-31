@@ -207,12 +207,23 @@ priv layer MarkQueued(data: str): std.sys.Clock needs { std.sys.Clock, std.sys.F
     ..
 }
 
-/// Marks `<data>/left` when a `/silent` request is logged as refused.
-priv layer MarkRefused(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+/// Observe lane admission in the fixture, independent of the public log fields.
+priv layer MarkRefused(data: str): Unlocked needs { Unlocked, std.sys.Fs } {
+    fn lane(method: http.Method, path: str) -> Option<Lane> { Unlocked.lane(method, path) }
+
+    fn busy(req: http.Request) -> http.Response {
+        if req.path() == b"/silent" {
+            mark("${data}/left")
+            mark("${data}/finished")
+        }
+        Unlocked.busy(req)
+    }
+}
+
+/// A connection interrupted while sending its refusal also counts as finished.
+priv layer MarkDisconnected(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
     fn eprintln(line: str) {
-        if line.contains("\"route\":\"/silent\",\"status\":503") { mark("${data}/left") }
-        // Cut off at shutdown, it is logged as a failed connection.
-        if line.contains("\"route\":\"/silent\"") || line.contains("\"route\":\"connection\"") { mark("${data}/finished") }
+        if line.contains("\"operation\":\"connection\"") { mark("${data}/finished") }
         std.sys.Stdio.eprintln(line)
     }
     ..
@@ -220,7 +231,7 @@ priv layer MarkRefused(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.
 
 priv fn run_marking(listener: std.os.Fd, data: str, limits: Limits)
     needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
-    provide { MarkQueued(data), MarkRefused(data) } { run_and_mark(listener, data, "", limits) }
+    provide { MarkQueued(data), MarkRefused(data), MarkDisconnected(data) } { run_and_mark(listener, data, "", limits) }
 }
 
 test "a full lane queues briefly, refuses beyond that and leaves other lanes alone" {
@@ -251,7 +262,7 @@ test "a full lane queues briefly, refuses beyond that and leaves other lanes alo
                     assert refused.status == 503 && says(refused, "that lane is busy")
                     assert get(port, "/page")?.status == 200
                 }
-                // The log line for the client that left is written once its place is free,
+                // The refusal is produced once the departing client has freed its place,
                 // long before the eight seconds it could have waited.
                 let left_at = std.sys.Clock.now()
                 await_file("${data}/left")?

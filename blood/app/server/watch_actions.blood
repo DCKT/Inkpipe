@@ -135,7 +135,7 @@ priv fn queue_alert_download(path: str, providers: WatchActionProviders, intake:
     } })
     intake.commit(inkpipe.download.new_batch(input.config, destination, [(job, link.clone())], completion))
     committed = true
-    inkpipe.jobs.Jobs.published()
+    inkpipe.jobs.Jobs.published(job)
     .Queued { title: title.clone() }
 }
 

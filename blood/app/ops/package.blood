@@ -1,0 +1,11 @@
+Package {
+    name: "inkpipe.ops"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "inkpipe.fetch", caps: [.Clock, .Fs, .Process] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

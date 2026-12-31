@@ -7,18 +7,18 @@ pub layer TelegramNotifications(path: str, client: inkpipe.telegram.Client): Not
     }
 }
 
-pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
     provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         try { run(inkpipe.telegram.Client {})? } catch {
-            std.sys.IoError { path, .. } => {
-                std.sys.Stdio.eprintln("Inkpipe watcher stopped: ${path}")
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Inkpipe watcher stopped: ${kind}")
                 std.sys.Process.exit(1)
             }
         }
     }
 }
 
-pub fn run(client: inkpipe.telegram.Client) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+pub fn run(client: inkpipe.telegram.Client) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError } {
     let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
         fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to the server's data directory")
@@ -29,9 +29,29 @@ pub fn run(client: inkpipe.telegram.Client) needs { inkpipe.db.Native, std.Unsaf
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
     defer { std.sys.Signals.close(move signals) ?? () }
     std.sys.Stdio.write_out("Inkpipe watcher ready\n")?
+    let endpoint = inkpipe.ops.endpoint(std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT"))
+    let telemetry = inkpipe.ops.Telemetry.new(.Watcher, endpoint.is_some())
+    defer inkpipe.ops.Telemetry.close(move telemetry)
+    if endpoint is .Some(base) {
+        scope {
+            let stop = std.tasks.scope_token()
+            let exporter = fork { inkpipe.ops.export(telemetry, base) }
+            defer std.tasks.Task.join_ok(move exporter)
+            defer stop.cancel()
+            supervise(path, client, signals, telemetry)?
+        }
+    } else {
+        supervise(path, client, signals, telemetry)?
+    }
+}
+
+priv fn supervise(path: str, client: inkpipe.telegram.Client, signals: std.sys.SignalWatcher,
+    telemetry: inkpipe.ops.Telemetry)
+    needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError } {
     scope {
         let stop = std.tasks.scope_token()
-        let worker = fork { provide { TelegramNotifications(path, client) } { work(path) } }
+        let worker = fork { provide { TelegramNotifications(path, client) } { work(path, telemetry) } }
         defer std.tasks.Task.join_ok(move worker)
         defer stop.cancel()
         while std.sys.Signals.try_recv(signals)?.is_none() {

@@ -4,6 +4,7 @@ Package {
     test_caps: [.Env]
     ffi: Ffi {}
     deps: [
+        Dep { name: "inkpipe.ops", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "inkpipe.convert", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
         Dep { name: "inkpipe.domain", caps: [] }

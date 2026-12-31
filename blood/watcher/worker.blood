@@ -17,8 +17,8 @@ priv fn seconds() -> f64 needs { std.sys.Clock } {
     std.sys.Clock.now().to_f64() / 1_000_000_000.0
 }
 
-pub fn work(path: str)
-    needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn work(path: str, telemetry: inkpipe.ops.Telemetry)
+    needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let schedule = Schedule.new()
     let store_unavailable = false
     while !std.tasks.scope_cancelled() {
@@ -27,7 +27,7 @@ pub fn work(path: str)
             store_unavailable = false
             if schedule.due(seconds(), watches.view_of()) is .Some(id) {
                 if std.tasks.scope_cancelled() { return }
-                run_scheduled(path, id)
+                run_scheduled(path, id, inkpipe.discovery.ProviderLimits {}, telemetry)
                 schedule.finished(id, seconds())
                 continue
             }
@@ -37,26 +37,25 @@ pub fn work(path: str)
                 store_unavailable = true
             }
         }
-        std.sys.Clock.sleep(std.time.millis(1000))
+        try { std.tasks.sleep(std.time.millis(1000))? } catch { std.tasks.Cancelled {} => return }
     }
 }
 
-pub fn run_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits {})
+priv fn run_scheduled(path: str, id: inkpipe.domain.WatchId, limits: inkpipe.discovery.ProviderLimits,
+    telemetry: inkpipe.ops.Telemetry)
     needs { inkpipe.db.Native, std.Unsafe, Notifications, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    try {
+    let timer = std.time.Timer.start()
+    let alerts = 0u64
+    let outcome: inkpipe.ops.WatchOutcome = try {
         let committed = inkpipe.watches.run_matches(path, id, .Scheduled, limits)?
-        if committed.alerts.len() != 0 { Notifications.committed(committed) }
+        alerts = committed.alerts.len()
+        if alerts > 0 { Notifications.committed(committed); .Matched } else { .NoMatch }
     } catch {
-        inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.Failed { .. }) =>
-            std.sys.Stdio.eprintln("Inkpipe watcher: Prowlarr search failed for watch ${id.value}"),
-        inkpipe.watches.RunFailure.Busy =>
-            std.sys.Stdio.eprintln("Inkpipe watcher: database busy for watch ${id.value}"),
-        inkpipe.watches.RunFailure.Storage =>
-            std.sys.Stdio.eprintln("Inkpipe watcher: database failed for watch ${id.value}"),
-        inkpipe.watches.RunFailure.Missing => return,
-        inkpipe.watches.RunFailure.Changed => return,
-        inkpipe.watches.RunFailure.Disabled => return,
-        inkpipe.watches.RunFailure.Cancelled => return,
-        inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.NotConfigured) => return,
+        inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.Failed { .. }) => .ProviderFailed,
+        inkpipe.watches.RunFailure.Busy => .StorageBusy,
+        inkpipe.watches.RunFailure.Storage => .StorageFailed,
+        inkpipe.watches.RunFailure.Missing | inkpipe.watches.RunFailure.Changed | inkpipe.watches.RunFailure.Disabled |
+        inkpipe.watches.RunFailure.Cancelled | inkpipe.watches.RunFailure.Provider(inkpipe.discovery.ProwlarrError.NotConfigured) => .Skipped,
     }
+    inkpipe.ops.watch(telemetry, outcome, alerts, timer.elapsed_ns())
 }
