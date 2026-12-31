@@ -8,9 +8,10 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 
 | Branch         | Worktree              | State                                                                                                          |
 | -------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `blood/wave-2` | the main checkout     | Integrated base. C5, D1, D2 and Koguchi are merged. All checks passed at `982c06ab57`; only docs changed since |
-| `blood/d3`     | `../inkpipe-blood-d3` | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`.                                                                   |
-| `blood/d4`     | `../inkpipe-blood-d4` | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`.                        |
+| `blood/wave-2` | the main checkout     | C5, D1–D7, E1, E2, E4 and Telegram-only E5 are integrated. E3 browser push remains pending. |
+| `blood/d3`     | Removed after merge  | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`. |
+| `blood/d4`     | Removed after merge  | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`. |
+| `blood/e5`     | Removed after merge  | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed. |
 
 D3 and D4 merged in order. The D4 merge conflict was limited to the migration plan.
 `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main` when its source changes.
@@ -274,7 +275,16 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   one insert, send, and save, preserved pause through restart, and
   suppressed replay and repeat matches. A separate probe verified
   distinct unread actions after auto-pause and stale settings rejection.
-  The full implementation gates are running before the local merge.
+  The full implementation gates passed, including five uncached Blood runs
+  at 299/299, native and Wasm builds, SQLite probes, CI smoke, 1,132 Bun tests
+  and typecheck.
+- E5 merged locally as `ea17c15a2e6e762cabae966412830f8bdaf2f83e`. Five
+  locked uncached runs passed 299/299. Frozen check and lint, native and Wasm
+  builds, SQLite probes, CI smoke, 1,132 Bun tests and typecheck passed. The
+  merge also passed the native Telegram Milestone 3 and four Chrome widths.
+  The clean E5 worktree was removed and its branch retained. The approved
+  Wave 4 work is complete. E3 browser push, two-channel acceptance and
+  Wave 5 remain pending owner approval.
 
 ## D3 resolution
 

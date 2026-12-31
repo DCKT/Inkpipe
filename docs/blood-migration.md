@@ -13,12 +13,12 @@ The [development server](../blood/README.md) serves Search, Latest, persistent
 settings at `/settings` and [book conversion](../blood/features/convert/README.md)
 at `/convert`. Start it with a disposable `INKPIPE_DATA_DIR` and set
 `INKPIPE_KCC_BINARY` to the built converter. The server validates and upgrades
-that database before accepting connections. Use the Bun app for normal work. The
-native watcher still prints its name.
+that database before accepting connections. The native watcher uses the same
+database to schedule enabled watches. Use the Bun app for normal work.
 
-C5, D1–D7, E1, E2 and E4 are merged into `blood/wave-2`. Telegram-only E5 is next in the
-dispatch order. See the [Codex handoff](agents/handoff-wave-3.md) for the active
-worktrees, review history and owner decisions.
+C5, D1–D7, E1, E2, E4 and Telegram-only E5 are merged into `blood/wave-2`.
+E3 browser push and the two-channel acceptance case remain pending. See the
+[Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
 ### Wave 2 progress
 
@@ -290,6 +290,7 @@ unverified.
 | E1 | [Watches](../blood/features/watches/README.md) restores native CRUD, editing, acknowledgement and manual matching. Overlapping triggers admit only one alert per watch and provider GUID. The review follow-up keeps raw GUIDs private, drops Prowlarr-origin torrents at admission and validates magnets before selecting a fallback. Legacy alert reads apply the current link policy without rewriting SQLite. | `gpt-6.3-astra` at medium effort requested changes at `d72bd274ca58eda2c530018a9ad70f3a5cd27767`. A fresh `gpt-6.3-astra` at medium effort approved `3f6da3c9af3e67d5a36247e7c744edc4a1816ddc` after 8/8 focused tests and independent loopback checks. Merged as `11282c3eeba101a852a6fe584b1a258888c7cc1d`. |
 | E2 | [Native watcher](../blood/watcher/) schedules enabled watches from the shared SQLite store and dispatches committed alerts through the E5 notification seam. Fake-clock and race tests exercise cadence, refresh, and deduplication. The native smoke checks that the server keeps serving after watcher shutdown. | `gpt-6.3-astra` at medium effort requested lint fixes at `be827a766fb7391c3ff6ca7d6dbd1d71da422954`. A fresh `gpt-6.3-astra` at medium effort approved `dcdc73c07fc3e3fe3bc8e37986d720bc783cfa85` after independent lint, 2/2 focused checks and native probes. Merged as `44dc7ad1850dfd19692eae11f07a6fc8d777c510`. |
 | E4 | [Telegram](../blood/features/telegram/README.md) provides the saved-settings test message, bounded match formatting and server-owned callback polling. Loopback tests exercise recipient rotation, replay and shutdown with fixture actions. The owner accepted that the test result reloads the saved Settings and clears unsaved edits. | `gpt-6.3-astra` at medium effort requested changes at `06801ed1436f9eff4fef2b646468653f5aaaa15b`. A fresh `gpt-6.3-astra` at medium effort approved `d1d98fdb7e55f224e1340f396befd80fceb65817` after 6/6 focused tests and a synthetic smoke run. Merged as `2194f3470dfe0ccffda246a5e124f6c464a1511b`. |
+| E5 | [Watch actions](../blood/features/watches/README.md) and [Telegram dispatch](../blood/features/telegram/README.md) use committed alerts and refresh the exact release before transfer. Telegram pauses the watch on download admission or confirmed save. Explicit actions on other unread alerts still work while the watch is paused. The browser hides actions when no safe link is stored. | Fresh `gpt-6.3-astra` agents at medium effort requested changes at `a51301fa85602f9d2b9038c85424eb3a85778659` and `750c1ed5234f758332f9187a2798f55eccc699a2`. A fresh `gpt-6.3-astra` at medium effort approved `13cf7de8efde750ad2f78445548c968fd043755c` after 142/142 focused tests, independent loopback checks, and two native Milestone 3 runs. Merged as `ea17c15a2e6e762cabae966412830f8bdaf2f83e`. |
 
 On the E1 merge `11282c3eeba101a852a6fe584b1a258888c7cc1d`
 on arm64 macOS, five locked uncached suites passed 287/287. Pinned fetch,
@@ -312,6 +313,19 @@ builds, both SQLite probes and native server/watcher smoke passed. The
 smoke fixture left the Telegram chat ID empty. All 1,132 Bun tests and
 typecheck passed with installed dependencies. Real Telegram, Linux and
 hosted CI remain unverified.
+
+On the E5 merge `ea17c15a2e6e762cabae966412830f8bdaf2f83e`
+on arm64 macOS, five locked uncached suites passed 299/299. Pinned fetch
+verified five packages. Frozen check, lint with advice only, test child,
+HTTP proof, server, watcher, both Wasm builds, both SQLite probes and native
+CI smoke passed. All 1,132 Bun tests and typecheck passed with installed
+dependencies. In the native Telegram milestone, the manual and scheduled
+race produced one alert, one send and one save. Pause survived restart,
+callback replay transferred nothing and the same GUID produced no second
+notification. Chrome passed at 320, 390, 768 and 1440 px. Live Telegram,
+Linux and hosted CI remain unverified. A crash after an external AllDebrid
+save and before the SQLite acknowledgement can leave the action eligible
+for replay under the existing schema.
 
 ### Wave 0 baseline
 
@@ -482,14 +496,10 @@ browser push is available.
 | E4  | E1          | `features/telegram/` test message, notification formatting and server-side callback polling.                                 | Check five buttons plus overflow summary and optional public URL. Reject wrong chats and replayed actions. Verify download outcome, acknowledgement and auto-pause.              |
 | E5  | E2, E4      | Wire the same Telegram notification service to manual and scheduled matches.                                              | A folder selects download, an empty folder selects save-magnet. Exercise both actions from web and Telegram. A channel failure cannot duplicate an alert. |
 
-| Row | Wave 4 progress | Review |
-| --- | --- | --- |
-| E5 | Manual and scheduled watch runs share Telegram dispatch for committed alerts. The watch forms and Telegram callbacks share exact-GUID refresh and transfer admission. Telegram pauses on download admission or confirmed save. Browser push remains deferred. | Review pending. |
-
 **Milestone 3, Telegram scope.** Start both native processes on a fixture database. Simulate a new release,
 observe one alert and one Telegram notification, act on it via Telegram, then restart.
 Verify that the watch stays paused and the same GUID produces no second notification.
-Use local sinks for all automated messages and callbacks.
+The E5 merge passed this case with local sinks for messages and callbacks.
 
 ### Wave 5 · Release and retire the old stack
 
