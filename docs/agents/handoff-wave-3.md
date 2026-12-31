@@ -333,8 +333,12 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   Chrome passed 54 script-disabled layouts and keyboard submission.
   Five post-merge uncached suites passed 306/306. Frozen check and lint,
   builds, SQLite probes, CI smoke, 1,132 Bun tests and typecheck passed.
-  The clean F1 worktree was removed and its branch retained. F2 awaits
-  owner approval.
+  The clean F1 worktree was removed and its branch retained.
+- The owner approved F2 directly on `blood/wave-2` and declined a
+  separate branch. `gpt-6.2-sol` at medium effort started F2 from
+  `a6540e63c2147bcf5fae27643bbad316167f1cb5`. Independent Astra review
+  and local gates are pending. Hosted Linux CI still requires a run.
+  F3 and F4 require separate owner approval.
 
 ## D3 resolution
 
