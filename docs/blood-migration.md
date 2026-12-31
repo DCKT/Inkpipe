@@ -289,7 +289,7 @@ unverified.
 | --- | --- | --- |
 | E1 | [Watches](../blood/features/watches/README.md) restores native CRUD, editing, acknowledgement and manual matching. Overlapping triggers admit only one alert per watch and provider GUID. The review follow-up keeps raw GUIDs private, drops Prowlarr-origin torrents at admission and validates magnets before selecting a fallback. Legacy alert reads apply the current link policy without rewriting SQLite. | `gpt-6.3-astra` at medium effort requested changes at `d72bd274ca58eda2c530018a9ad70f3a5cd27767`. A fresh `gpt-6.3-astra` at medium effort approved `3f6da3c9af3e67d5a36247e7c744edc4a1816ddc` after 8/8 focused tests and independent loopback checks. Merged as `11282c3eeba101a852a6fe584b1a258888c7cc1d`. |
 | E2 | [Native watcher](../blood/watcher/) schedules enabled watches from the shared SQLite store and dispatches committed alerts through the E5 notification seam. Fake-clock and race tests exercise cadence, refresh, and deduplication. The native smoke checks that the server keeps serving after watcher shutdown. | `gpt-6.3-astra` at medium effort requested lint fixes at `be827a766fb7391c3ff6ca7d6dbd1d71da422954`. A fresh `gpt-6.3-astra` at medium effort approved `dcdc73c07fc3e3fe3bc8e37986d720bc783cfa85` after independent lint, 2/2 focused checks and native probes. Merged as `44dc7ad1850dfd19692eae11f07a6fc8d777c510`. |
-| E4 | [Telegram](../blood/features/telegram/README.md) provides the saved-settings test message, bounded match formatting and server-owned callback polling. Loopback tests exercise recipient rotation, replay and shutdown with fixture actions. The owner accepted that the test result reloads the saved Settings and clears unsaved edits. | `gpt-6.3-astra` at medium effort requested changes at `06801ed1436f9eff4fef2b646468653f5aaaa15b`. A fresh `gpt-6.3-astra` at medium effort approved `d1d98fdb7e55f224e1340f396befd80fceb65817` after 6/6 focused tests and a synthetic smoke run. |
+| E4 | [Telegram](../blood/features/telegram/README.md) provides the saved-settings test message, bounded match formatting and server-owned callback polling. Loopback tests exercise recipient rotation, replay and shutdown with fixture actions. The owner accepted that the test result reloads the saved Settings and clears unsaved edits. | `gpt-6.3-astra` at medium effort requested changes at `06801ed1436f9eff4fef2b646468653f5aaaa15b`. A fresh `gpt-6.3-astra` at medium effort approved `d1d98fdb7e55f224e1340f396befd80fceb65817` after 6/6 focused tests and a synthetic smoke run. Merged as `2194f3470dfe0ccffda246a5e124f6c464a1511b`. |
 
 On the E1 merge `11282c3eeba101a852a6fe584b1a258888c7cc1d`
 on arm64 macOS, five locked uncached suites passed 287/287. Pinned fetch,
@@ -304,6 +304,14 @@ frozen check, lint, test child, HTTP proof, server, watcher, both Wasm
 builds, both SQLite probes and native server/watcher smoke passed. All
 1,132 Bun tests and typecheck passed with installed dependencies.
 Linux and hosted CI remain unverified.
+
+On the E4 merge `2194f3470dfe0ccffda246a5e124f6c464a1511b`
+on arm64 macOS, five locked uncached suites passed 295/295. Pinned fetch,
+frozen check, lint, test child, HTTP proof, server, watcher, both Wasm
+builds, both SQLite probes and native server/watcher smoke passed. The
+smoke fixture left the Telegram chat ID empty. All 1,132 Bun tests and
+typecheck passed with installed dependencies. Real Telegram, Linux and
+hosted CI remain unverified.
 
 ### Wave 0 baseline
 

@@ -236,6 +236,11 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   suite, CI smoke and Bun gates passed on resumption. All five full
   runs passed 293/293. The interrupted runner left an empty suite lock,
   which was removed after an approved check found no active runner.
+- E4 merged as `2194f3470dfe0ccffda246a5e124f6c464a1511b`. Five
+  post-merge runs passed 295/295, plus frozen checks, native and Wasm
+  builds, SQLite probes, CI smoke with external Telegram disabled, and
+  Bun tests (1,132) and typecheck. The E4 worktree was removed and its
+  branch retained. Telegram-only E5 is next.
 - For E5 the owner approved refreshing the watch's Prowlarr results and
   requiring the same release with a current usable link before acting
   on an alert. Use the private deduplication identity to match, and keep
