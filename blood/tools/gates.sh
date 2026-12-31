@@ -109,8 +109,9 @@ running=
 groups=
 owned=
 
-# The process group of each step and of everything it has started: the Blood test runner puts
-# its test processes in groups of their own. Read while the parents still live.
+# The process group of each step, of everything it has started and of the groups already found:
+# the Blood test runner puts its test processes in groups of their own. Read while the parents
+# still live, since a process is only traced to a step through them.
 step_groups() {
   local entry roots=
   for entry in $running; do
@@ -118,14 +119,16 @@ step_groups() {
   done
   {
     printf '%s\n' $roots
-    ps -axo pid=,ppid=,pgid= | awk -v roots="$roots" -v self=$$ '
+    ps -axo pid=,ppid=,pgid= | awk -v roots="$roots" -v known="$groups" -v self=$$ '
       { parent[$1] = $2; group[$1] = $3 }
       END {
         split(roots, list, " ")
         for (i in list) step[list[i]] = 1
+        split(known, list, " ")
+        for (i in list) found[list[i]] = 1
         for (pid in parent)
           for (up = pid; up > 1; up = parent[up])
-            if (up in step) { if (group[pid] != group[self]) print group[pid]; break }
+            if (up in step || group[up] in found) { if (group[pid] != group[self]) print group[pid]; break }
       }'
   } | sort -u
 }
@@ -136,13 +139,31 @@ alive() {
   done
   return 1
 }
+# Stops every group, then looks again until no new one appears, so that nothing can start
+# between reading the process table and signalling it. Leaves the stopped groups in $groups.
+freeze() {
+  local group seen=' ' stopped= more=1
+  while [[ -n $more ]]; do
+    more=
+    for group in $(step_groups); do
+      [[ $seen != *" $group "* ]] || continue
+      seen="$seen$group "
+      kill -STOP -- "-$group" 2>/dev/null || continue
+      stopped="$stopped $group"
+      more=1
+    done
+    groups="$groups $stopped"
+  done
+  groups=$stopped
+}
 # Only what this script started. Fails if something outlives SIGKILL.
 stop_steps() {
   local signal group attempt
   [[ -n $running ]] || return 0
-  groups=$(step_groups)
   for signal in TERM KILL; do
+    freeze
     for group in $groups; do kill "-$signal" -- "-$group" 2>/dev/null; done
+    for group in $groups; do kill -CONT -- "-$group" 2>/dev/null; done
     for ((attempt = 0; attempt < 100; attempt++)); do
       alive || return 0
       sleep 0.1
@@ -181,13 +202,26 @@ summary() {
   exit 1
 }
 trap summary EXIT
-trap 'failed=1; exit 1' HUP INT TERM
+# A signal ends the run, except between hold_signals and accept_signals, which keep it until
+# what was just started or taken has been recorded.
+interrupted=
+on_signal() { trap 'failed=1; exit 1' HUP INT TERM; }
+hold_signals() {
+  interrupted=
+  trap 'interrupted=1' HUP INT TERM
+}
+accept_signals() {
+  on_signal
+  [[ -z $interrupted ]] || { failed=1; exit 1; }
+}
+on_signal
 
 # Start one step into its own log. Never call these from a condition: that would switch off
 # `set -e` inside the step.
 start() {
   local name=$1
   shift
+  hold_signals
   # Job control only here, so that the step and all it starts share one new process group.
   set -m
   (
@@ -197,6 +231,7 @@ start() {
   ) </dev/null >"$logs/$name.log" 2>&1 &
   running="$running $!:$name"
   set +m
+  accept_signals
 }
 # Wait for every started step, even if a sibling failed. A signal interrupts the wait.
 join() {
@@ -222,17 +257,15 @@ step() {
 }
 # A step that runs while holding the suite lock.
 locked_step() {
-  local interrupted=
-  # Held back so that no signal can part taking the lock from recording that it is ours.
-  trap 'interrupted=1' HUP INT TERM
+  # No signal may part taking the lock from recording that it is ours.
+  hold_signals
   until mkdir "$lock" 2>/dev/null; do
     [[ -z $interrupted ]] || break
     echo "waiting for $lock"
     sleep 2
   done
   [[ -n $interrupted ]] || owned=1
-  trap 'failed=1; exit 1' HUP INT TERM
-  [[ -z $interrupted ]] || { failed=1; exit 1; }
+  accept_signals
   step "$@"
   release_lock
 }

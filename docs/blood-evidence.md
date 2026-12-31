@@ -19,7 +19,8 @@ C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
 code and local macOS evidence, and the fixes for that review's findings at
 `ee9a44f723`. Hosted CI ran at `899f9d23d9` and failed two Blood tests on Linux.
 Their fixes were approved at `967af2be33` and have run on hosted CI. A later follow-up
-was returned for revision (see [Wave 5](#wave-5-progress)), so F2 is not yet complete.
+was returned for revision, then fixed and passed on hosted CI at `7236609ac2`, so F2 is
+complete there (see [Wave 5](#wave-5-progress)).
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -509,19 +510,51 @@ that commit with a clean tree: five uncached Blood suites at 314/314, Bun tests
 fresh Claude Opus at medium effort approved the commit after stubbed runs: none of
 45 with an injected failure passed. The owner then merged it.
 
+Hosted CI then passed on `7236609ac2f2f5c23e61a157ebcd5644a12115d0`, which completes F2:
+
+- Blood workspace, run 53047644410: 314/314 on Linux amd64, and every later step
+  (SQLite recovery, ledger, native entry points, native smoke, web Wasm, preview
+  fixture). The converter cache missed, was built and tested from source, verified
+  and saved. A cache hit has not been seen.
+- Blood Linux artifacts, run 53047644412: build, packaged smoke and systemd
+  lifecycle on amd64 and arm64. The smoke jobs took 11 s and 14 s, against 9 min
+  27 s for amd64 before the apt change.
+- Tests, run 53047644447: passed.
+
+Still never run: the runbook on a real Ubuntu host, GNU tar in the backup steps, a
+real telemetry collector and `gates.sh` interruption on Linux. The restart policy, a
+distinct proxy user and LAN exposure are undecided. F3, F4 and E3 are not started.
+
 Open from these two reviews, none blocking:
 
-- Interrupting `gates.sh` during a suite can leave a test process running after the
-  lock is released, because the process groups are read once before TERM. With
-  stubs, 16 of 16 interrupted runs left one at up to 100 new processes a second, 6
-  of 16 at 10, and 1 of 16 at 4. An interrupted run always ends in FAIL. Stopping
-  the groups and rescanning before TERM left none in 32 trial runs. Until then,
-  finding 3 above is only partly fixed.
-- A signal between starting a step and recording its PID loses that step. Seen only
-  with an injected delay.
 - A parallel group prints no result until its members finish, in start order.
 - The test that adds up every lane lists the lanes by hand, so a new one can be
   missed.
+
+#### gates.sh interruption
+
+Two gaps from those reviews, fixed after `7236609ac2`; review pending. `gates.sh`
+now stops the groups it finds (STOP), looks again until no new one appears, then
+sends TERM and CONT; before the KILL fallback it does the same again, so groups
+started while a process ignores TERM are found. `start` holds HUP, INT and TERM
+back until the step's PID is recorded, as `locked_step` does for the lock.
+
+Stub tools and a private lock path on arm64 macOS, each process in a group of its
+own. "Left" counts interrupted runs with a process still running:
+
+| Case                                                   | Before                  | After     |
+| ------------------------------------------------------ | ----------------------- | --------- |
+| Churn at up to 100 new processes a second              | 18 of 18                | 0 of 18   |
+| Churn at up to 10 a second                             | 8 of 18                 | 0 of 18   |
+| Churn at up to 4 a second                              | 2 of 18                 | 0 of 18   |
+| Runner and children ignore HUP, INT and TERM, churning | 9 of 9                  | 0 of 9    |
+| Signal between fork and recording the PID              | HUP, INT and TERM: left | none left |
+
+Every interrupted run ended in FAIL and released its own lock. After the fix, 27
+cases over every step group passed (HUP, INT, TERM and processes ignoring TERM);
+interrupting the lock holder or a waiting run left the other run's processes and
+lock alone; a foreign lock was kept. Not tried on Linux. A process in a group of
+its own whose parent has already exited still cannot be traced.
 
 ### Wave 0 baseline
 

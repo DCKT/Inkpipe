@@ -12,25 +12,25 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 - F2 (Linux artifacts, systemd units, backup and restore runbook) is on the same branch. Approved
   `c25db9401d` (code and local macOS evidence), `ee9a44f723` (that review's fixes) and `967af2be33`
   (fixes for the first hosted Linux failures).
-- Hosted CI on `7719f5aa77`: Blood workspace passed in pull request run 53003328651 (308/308, and its
-  later steps passed on Linux for the first time) and failed one Komga test in push run 53003324117
-  (307/308). Linux artifacts passed on both architectures (run 53003328681), the amd64 smoke job
-  taking 9 min 27 s of its 10-minute limit, spent on apt. Tests passed (run 53003328607).
-- A follow-up after an audit, ending at `3d7c48962c`: the Telegram poller retries and logs;
-  connection admission and its queue come from one number; a gate script, a CI cache for the
-  converter, the htmx files in the bundle, and these documents. A review returned **revise**.
-- Its fixes, **not yet run on hosted CI**. Reviews found no fault in the product code at
-  `ad108446de` and approved the gate script at `b1bef7c9d4`, where the full gate passed: leaving a library page no longer refuses
-  the next page's covers; the gates fail when the tree changes under them and stop their processes before
-  releasing the suite lock (one gap is listed below); the converter cache key includes the build recipe.
+- Hosted CI on `7719f5aa77` passed except one Komga test in the push run. A follow-up after an audit
+  was returned twice and fixed: the Telegram poller retries and logs; connection admission and its
+  queue come from one number; leaving a library page no longer refuses the next page's covers; a gate
+  script, which fails when the tree changes under it; a CI cache for the converter; the htmx files in
+  the bundle; these documents.
+- **F2 is complete** at `7236609ac2`, where the hosted runs passed on the reviewed follow-up:
+  Blood workspace (run 53047644410, 314/314 on Linux amd64 and every later step), Blood Linux artifacts
+  (run 53047644412, build, packaged smoke and systemd lifecycle on amd64 and arm64; smoke jobs 11 s and
+  14 s) and Tests (run 53047644447). The converter cache missed there, built and tested from source and
+  saved; a cache hit has not been seen.
 
 ## Branch and pull request
 
-`blood/wave-2`, [PR 6](https://github.com/DCKT/Inkpipe/pull/6) into `main`. `git log` is the record.
+`blood/wave-2`, [PR 6](https://github.com/DCKT/Inkpipe/pull/6) into `main`, still a draft and unmerged.
+`git log` is the record.
 
 ## Open
 
-F2 is complete when the hosted runs pass on the reviewed follow-up. Then:
+Not started and not approved:
 
 - E3 browser push, and the two-channel acceptance case that needs it.
 - F3 rehearsal of cutover and rollback, then F4.
@@ -40,12 +40,12 @@ F2 is complete when the hosted runs pass on the reviewed follow-up. Then:
 - Wasm UI architecture: Blood's canvas toolkit, or Blood Wasm driving the DOM.
 - Wasm UI: whether a small handwritten JavaScript bridge is allowed. Today none is.
 - Never run: the runbook on a real Ubuntu host, GNU tar in the backup steps, a real telemetry
-  collector.
+  collector, `gates.sh` interruption on Linux.
 
 Smaller findings from reviews, none blocking:
 
-- Interrupting `gates.sh` during a suite can leave a test process running after the lock is released.
-  Check for leftovers before the next run. To be fixed before the Blood upgrade.
+- Interrupting `gates.sh` cannot reach a process whose parent had already exited while it was in a
+  process group of its own. Nothing in the steps is known to do that.
 - `wait_closed` in the CI lifecycle check passes if `ss` itself fails.
 - `systemd-analyze verify` can exit 0 despite warnings. The start and restart checks carry the proof.
 - Interrupting the backup block in zsh leaves a private `.partial.` directory.
