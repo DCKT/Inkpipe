@@ -29,7 +29,7 @@ checksum() {
 # The pinned, unmodified htmx releases. web/host/README.md records where they come from.
 (
   cd "$blood/release/assets"
-  checksum -c <<'PINNED'
+  checksum -c - <<'PINNED'
 d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717  htmx.min.js
 98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136  sse.js
 896afc2936ded7a56373edf16ce75b0fe9bf49c03d1f55aee9baa94cb87c8d3e  ws.js
