@@ -315,6 +315,14 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   changes after a third watch trigger on a saturated lane returned 403
   for a foreign origin while stderr and OTLP recorded 503. Sol is
   correcting the recorded status and testing local and foreign requests.
+- A fresh `gpt-6.3-astra` at medium effort approved
+  `516b29048f1f50760f4179cabc41da20958303da` after 170/170 focused
+  tests, frozen check and lint, native probes, 54 Chrome layouts and
+  18 accessibility checks. Saturated requests recorded the actual 403
+  and 503 once each across stderr, OTLP logs and spans. The two held
+  requests returned 409 after the query changed. Astra checked all 37
+  legacy operations, including the three deferred push operations.
+  The full implementation gates are running before the merge.
 
 ## D3 resolution
 
