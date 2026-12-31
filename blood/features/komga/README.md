@@ -48,7 +48,7 @@ below. Books seen twice are kept once.
 | Series drawn on a page         | 60                                   |
 | Books drawn on a page          | 100                                  |
 | Pages and listings at once     | 1 running, 1 waiting up to 5 s       |
-| Covers and thumbnails at once  | 3 running, 3 waiting up to 10 s      |
+| Covers and thumbnails at once  | 3 running, 15 waiting up to 10 s     |
 
 A listing is marked partial when Komga's page count grows (it is then read on to
 the new end), a page brings nothing new, fewer items arrive than announced, or a
@@ -73,9 +73,17 @@ of the initial probes to time out. Each probe has its own start time and 8 s
 provider timeout. Browsers share connections between tabs, so a tab can also wait for
 another tab's cover requests to finish.
 
-Komga's lanes hold eight of the fourteen unlocked handlers. Waiting requests are
-not served in order. A second browser's covers, or a third page asked for at
-once, can be refused.
+A browser holds up to six connections to one host, across its tabs, so it asks
+for at most six covers at once. A reader who leaves a page leaves those six in
+the lane until the server notices, a few milliseconds for a waiting one and
+about 50 ms for a running one, while the next page's six arrive at once. The
+cover lane has 18 places: the page shown and two left behind. A request that
+finds them all taken gets a 503 with `Retry-After`, and `<img>` does not ask
+again, so its picture stays blank until the page is loaded again. That takes
+more than one browser's worth of requests.
+
+Komga's lanes hold 20 of the 31 unlocked handlers. A third library page asked
+for at once can be refused.
 
 ## Ids and secrets
 

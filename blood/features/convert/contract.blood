@@ -3,6 +3,16 @@ namespace inkpipe.convert
 const MULTIPART_OVERHEAD: u64 = 64 * 1024
 const FILENAME_LIMIT: u64 = 200
 
+const UPLOADS: u64 = 3
+const EVENT_STREAMS: u64 = 12
+const DOWNLOADS: u64 = 6
+const LIVE: u64 = 12
+/// `running + waiting` of every lane: discovery 4, delivery 2, watches 2, watch-actions 2,
+/// telegram 1, komga 2, komga-covers 18. A server test adds them up.
+const UNLOCKED: u64 = 31
+/// Every place above taken still leaves one handler for ordinary pages.
+const HANDLERS: u64 = UPLOADS + EVENT_STREAMS + DOWNLOADS + UNLOCKED + LIVE + 1
+
 /// Operator and test configuration. Requests cannot change any of it.
 @derive(Copy)
 pub struct Limits {
@@ -17,16 +27,16 @@ pub struct Limits {
     /// Connection handlers. Streaming routes hold at most `uploads + event_streams + downloads`,
     /// `Unlocked` routes `unlocked` and `Live` connections `live`. The defaults leave one free
     /// for ordinary pages.
-    pub workers: u64 = 48,
-    pub uploads: u64 = 3,
-    pub event_streams: u64 = 12,
-    pub downloads: u64 = 6,
+    pub workers: u64 = HANDLERS,
+    pub uploads: u64 = UPLOADS,
+    pub event_streams: u64 = EVENT_STREAMS,
+    pub downloads: u64 = DOWNLOADS,
     /// Handlers that claimed routes may hold at once, running or waiting, over all lanes.
-    pub unlocked: u64 = 14,
+    pub unlocked: u64 = UNLOCKED,
     /// How often such a request checks that its client is still there.
     pub watch_ms: i64 = 50,
     /// Connections held by `Live` at once, one per open page.
-    pub live: u64 = 12,
+    pub live: u64 = LIVE,
     /// Deadline for a request head, and the longest stall in a buffered body.
     pub head_timeout_ns: u64 = 2_000_000_000,
     /// Deadline for a whole buffered body, on routes other than the upload.

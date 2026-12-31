@@ -548,9 +548,10 @@ priv fn close_dialed(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
     std.Vec.drain_with(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
 }
 
-/// Asks until the cover lane takes the request: it is refused at once while the places of
-/// clients who have just left are not yet free. Five seconds, far less than the thirty a
-/// cover may wait for Komga, so only noticing the departures can free them in time.
+/// Asks until the cover lane takes the request. A crowd that filled every place, more than
+/// one browser can, keeps them until the server notices it has gone, and a request arriving
+/// first is rightly refused. Five seconds, far less than the thirty a cover may wait for
+/// Komga, so only noticing the departures can free the places in time.
 priv fn shown_once_places_free(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let until = std.sys.Clock.now() + 5_000_000_000
     loop {
@@ -664,6 +665,123 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 settle("${data}/fake-done")
                 let after = settled(before)
                 if after > before { std.test.fail_msg("descriptors grew from ${before} to ${after}:${open_files()}") }
+            }
+        }
+    }
+}
+
+/// A request waiting for a place looks again every five milliseconds. While `<data>/freeze`
+/// exists it sleeps instead, counted once: it has noticed nothing yet, however slow the
+/// machine. That is the worst case for a reader who has just left.
+priv layer FreezeQueued(data: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+    fn sleep(time: std.time.Duration) {
+        if time.ns == 5_000_000 && exists("${data}/freeze") {
+            count_one(data, 1)
+            while exists("${data}/freeze") { std.sys.Clock.sleep(std.time.millis(7)) }
+        }
+        std.sys.Clock.sleep(time)
+    }
+    ..
+}
+
+/// Takes the first free number, from `at`. Creating a directory is atomic, so no two share one.
+priv fn count_one(data: str, at: u64) needs { std.sys.Fs } {
+    let taken = try { std.sys.Fs.create_dir("${data}/queued-${at}")?; false } catch {
+        std.sys.IoError { kind: .Exists, .. } => true,
+        std.sys.IoError { .. } => false,
+    }
+    if taken { count_one(data, at + 1) }
+}
+
+/// The covers a browser asks for together, one on each of its connections.
+priv fn open_shelf(port: u16, first: u64) -> Vec<std.os.Fd> needs { std.sys.Net, std.test.Asserts } {
+    let covers = Vec.new_linear<std.os.Fd>()
+    for i in first..first + 6 {
+        try { covers.push_linear(dial(port, cover_request(port, i))?) } catch { std.sys.IoError { .. } => assert false }
+    }
+    move covers
+}
+
+/// Until `count` requests have joined the queue. None of `covers` may be answered meanwhile:
+/// with Komga silent, only a refusal could be.
+priv fn all_queued(data: str, count: u64, covers: Vec<std.os.Fd>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while !exists("${data}/queued-${count}") {
+        for fd in covers {
+            try {
+                if std.sys.Net.readable(fd)? != 0 { std.test.fail_msg("a cover was refused after others left") }
+            } catch { std.sys.IoError { .. } => assert false }
+        }
+        if std.sys.Clock.now() >= until { std.test.fail_msg("fewer than ${count} covers queued") }
+        std.sys.Clock.sleep(std.time.millis(7))
+    }
+}
+
+/// The start of the status line, then closes. A cover's body is not text.
+priv fn dialed_status(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(move fd)?
+        defer socket.close()
+        let rx = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 15_000_000_000
+        while socket.read(mut rx, 4096, until)? != 0 {}
+        std.bytes.to_str(rx.view_range(0, std.num.min<u64>(rx.len(), 12))) ?? ""
+    } catch { _ => { assert false; "" } }
+}
+
+test "a reader who leaves a page of covers, twice over, is refused none of the next" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-leave")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let patient = quick()
+        patient.cover_timeout_ms = 30_000
+        answer_as(data, "slow")
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(patient, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { provide { FreezeQueued(data) } { run_converting_server(listener, data, "") } }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                save_komga(port, komga_port, "")
+                let fake = fork { komga_fake(komga, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer stop_fake(komga_port)
+                defer try { if exists("${data}/freeze") { std.sys.Fs.remove("${data}/freeze")? } } catch { std.sys.IoError { .. } => assert false }
+
+                // The first page: three covers at Komga, three waiting.
+                let first = Vec.new_linear<std.os.Fd>()
+                for i in 0..3u64 {
+                    try { first.push_linear(dial(port, cover_request(port, i))?) } catch { std.sys.IoError { .. } => assert false }
+                }
+                settle("${data}/held-3")
+                mark("${data}/freeze")
+                for i in 3..6u64 {
+                    try { first.push_linear(dial(port, cover_request(port, i))?) } catch { std.sys.IoError { .. } => assert false }
+                }
+                all_queued(data, 3, first)
+
+                // The reader moves on twice before any waiting request has noticed.
+                close_dialed(move first)
+                let second = open_shelf(port, 10)
+                all_queued(data, 9, second)
+                close_dialed(move second)
+                let third = open_shelf(port, 20)
+                all_queued(data, 15, third)
+
+                answer_as(data, "fixture")
+                try { std.sys.Fs.remove("${data}/freeze")? } catch { std.sys.IoError { .. } => assert false }
+                std.Vec.drain_with(move third) { move fd =>
+                    let status = dialed_status(move fd)
+                    if status != "HTTP/1.1 200" { std.test.fail_msg("a cover of the last page: ${status}") }
+                }
             }
         }
     }

@@ -176,3 +176,36 @@ test "nominal IDs retain their integer shape and full SQLite range" {
     assert std.json.encode(job) == "9223372036854775807"
     assert std.json.encode(watch) == "17" && std.json.encode(alert) == "-17"
 }
+
+// A lane whose places are not there can be refused by another lane's requests.
+test "every lane's places fit the unlocked handlers, and each kind of handler has a worker" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        // Lanes read no settings.
+        provide {
+            LocalSettings("unused"),
+            inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.download.Concurrent,
+            inkpipe.delivery.Concurrent, inkpipe.annas.Concurrent, inkpipe.komga.Concurrent,
+            inkpipe.watches.Concurrent, inkpipe.telegram.Concurrent,
+        } {
+            // One route of each lane, as the server stacks them.
+            let places = Map.new<str, u64>()
+            for (method, path) in [
+                (http.Method.Get, "/search"), (.Post, "/download"), (.Get, "/api/copyparty/folders"),
+                (.Get, "/komga/cover"), (.Get, "/komga"), (.Post, "/api/watches/1/trigger"),
+                (.Post, "/watches/1/alerts/2/save"), (.Post, "/api/telegram/test"),
+                (.Get, "/annas-archive"),
+            ] {
+                let .Some(lane) = inkpipe.convert.Unlocked.lane(method, path) else {
+                    std.test.fail_msg("no lane for ${path}")
+                    return
+                }
+                places.insert(lane.name.clone(), lane.running + lane.waiting)
+            }
+            let all = 0u64
+            for name in places.keys() { all += places.lookup(name) ?? 0 }
+            let limits = inkpipe.convert.Limits {}
+            assert all == limits.unlocked
+            assert limits.workers == limits.uploads + limits.event_streams + limits.downloads + limits.unlocked + limits.live + 1
+        }
+    }
+}

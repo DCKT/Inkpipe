@@ -1,7 +1,7 @@
 namespace inkpipe.convert
 
 const TICK_NS: u64 = 100_000_000
-const WORKER_LIMIT: u64 = 48
+const WORKER_LIMIT: u64 = HANDLERS
 const PENDING_CONNECTIONS: u64 = 16
 /// Connections taken before the loop looks at `Stop` and expiry again.
 const ACCEPT_BATCH: u64 = 64
@@ -330,7 +330,8 @@ pub fn serve_observed(listener: std.os.Fd, config: Config, ready: |move inkpipe.
     }
     let door = Door.new(handler_count(limits))
     let failed: Option<std.sys.IoError> = .None
-    scope(max_concurrency = 64) {
+    // Room to spare for the handlers and the converter: a fork past the cap would wait for ever.
+    scope(max_concurrency = 128) {
         let cancel = std.tasks.scope_token()
         let converting = fork { run_converter(hub, handoff) }
         let handlers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

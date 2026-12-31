@@ -49,9 +49,9 @@ ends with the job's real result even if another client takes the book first.
 | Conversions             | 1 running, 4 waiting, 16 remembered                             |
 | Conversion time         | 30 minutes                                                      |
 | Finished or failed jobs | kept 10 minutes. A full table drops the oldest failed one.      |
-| Connections             | 48 handlers, 16 more waiting, then 503                          |
+| Connections             | 65 handlers, 16 more waiting, then 503                          |
 | Of those handlers       | 3 uploads, 12 event streams, 6 downloads                        |
-| `Unlocked` requests     | 14 running or waiting, each feature within its own lane         |
+| `Unlocked` requests     | 31 running or waiting, each feature within its own lane         |
 | `Live` connections      | 12 open                                                         |
 | Request head            | 32 KiB within 2 s                                               |
 | Other request bodies    | 64 KiB within 5 s, 2 s between reads                            |
@@ -61,9 +61,9 @@ pieces. Other routes run one at a time under a lock, as they did on the previous
 single-threaded listener, unless a feature claims them below.
 
 A connection that sends nothing, part of a head or part of a body holds a handler
-until the limits above end it. Up to 47 of them do not delay other requests.
-Between 48 and 63, a new request waits up to about 2 s, or 5 s behind bodies that
-trickle. From 64, it gets 503. A local program that keeps reconnecting can keep
+until the limits above end it. Up to 64 of them do not delay other requests.
+Between 65 and 80, a new request waits up to about 2 s, or 5 s behind bodies that
+trickle. From 81, it gets 503. A local program that keeps reconnecting can keep
 every handler busy.
 
 ## Routes outside the application lock
@@ -91,22 +91,29 @@ pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked 
 A lane runs `running` requests at once and holds at most `running + waiting`,
 running or waiting. A request that cannot run at once waits up to `wait_ms` (at
 most 10 s) for a place, then gets the lane's `busy` answer; a
-client that leaves or a server that stops ends the wait. A waiting request holds
-a handler thread, so all lanes together hold at most `Limits.unlocked` (14).
-Keep the sum of `running + waiting` over every lane within that, and no lane can
-starve another: with 3 uploads, 12 event streams, 6 downloads and 12 `Live`
-connections, one of the 48 handlers is then always left for ordinary pages.
+client that leaves or a server that stops ends the wait, and a place that comes
+free is not given to a client found to have left. Waiting requests run in the
+order they came. A waiting request holds a
+handler thread, so all lanes together hold at most `Limits.unlocked` (31). That
+is the sum of `running + waiting` over every lane, so that no lane can starve
+another: with 3 uploads, 12 event streams, 6 downloads and 12 `Live`
+connections, one of the 65 handlers is then always left for ordinary pages.
 
-| Lane        | Running | Waiting |
-| ----------- | ------- | ------- |
-| `discovery` | 4       | 0       |
-| `delivery`  | 2       | 0       |
+| Lane            | Running | Waiting |
+| --------------- | ------- | ------- |
+| `discovery`     | 4       | 0       |
+| `delivery`      | 2       | 0       |
+| `watches`       | 2       | 0       |
+| `watch-actions` | 2       | 0       |
+| `telegram`      | 1       | 0       |
+| `komga`         | 1       | 1       |
+| `komga-covers`  | 3       | 15      |
 
-The budget is full. 3 uploads, 12 event streams, 6 downloads, 12 `Live`
-connections and 14 lane places can hold 47 of the 48 handlers. Of the 14 places,
-`discovery` has 4 and `delivery` 2; the other 8 are Komga's (D4). Work that takes
-long, as D5's and D6's does, must therefore run as a job: the request starts it
-and returns. A new lane needs a place taken from another one.
+The budget is full: 3 uploads, 12 event streams, 6 downloads, 12 `Live`
+connections and 31 lane places can hold 64 of the 65 handlers. A new or larger
+lane needs `Limits.unlocked` raised with it; the handler count follows, and a
+[server test](../../app/server/site_tests.blood) adds the lanes up. Work that
+takes long must run as a job: the request starts it and returns.
 
 A claimed request goes through `http.dispatch` as any other does, so route
 precedence, `Browser`, request logging and 404, 405 and `HEAD` answers are

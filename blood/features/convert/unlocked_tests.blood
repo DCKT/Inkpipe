@@ -338,6 +338,106 @@ test "a queued request is refused when its wait ends, at shutdown, or when all l
     }
 }
 
+test "a place freed after a queued client has left is not given to it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let silent = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, silent), FixedSettings(cbz_settings()), TwoLanes(8000), NoLive } {
+            scope {
+                let server = fork { run_marking(listener, data, test_limits()) }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                defer mark("${data}/release")
+                defer thaw(data)
+                let held = open_socket(port)?
+                defer held.close()
+                send_get(port, mut held, "/slow")?
+                await_file("${data}/waiting")?
+                unmark("${data}/waiting")
+                mark("${data}/freeze")
+                {
+                    let leaving = open_socket(port)?
+                    defer leaving.close()
+                    send_get(port, mut leaving, "/silent")?
+                    await_file("${data}/queued")?
+                }
+                // The place comes free before the queued request has looked again.
+                mark("${data}/release")
+                assert read_reply(mut held)?.status == 200
+                unmark("${data}/freeze")
+                await_file("${data}/finished")?
+                // Refused, not run.
+                assert present("${data}/left") && !present("${data}/waiting")
+            }
+        }
+    }
+}
+
+/// Keeps the first request to look for a place again asleep while `<data>/freeze` exists.
+/// Every later look, by any other request, leaves `<data>/looked`.
+priv layer HoldFirstQueued(data: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+    fn sleep(time: std.time.Duration) {
+        if time.ns == 5_000_000 && present("${data}/freeze") {
+            let first = try { std.sys.Fs.create_dir("${data}/asleep")?; true } catch { std.sys.IoError { .. } => false }
+            if first { while present("${data}/freeze") { std.sys.Clock.sleep(std.time.millis(7)) } }
+            else { mark("${data}/looked") }
+        }
+        std.sys.Clock.sleep(time)
+    }
+    ..
+}
+
+test "queued requests run in the order they came" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (temp, data) = private_temp()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), SlowPages(data, 1), FixedSettings(cbz_settings()), WideLane, NoLive } {
+            scope {
+                let server = fork {
+                    provide { HoldFirstQueued(data) } { run_server(listener, data, "", test_limits(), "") }
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                defer mark("${data}/release")
+                defer thaw(data)
+                let first = ask_slow(port, data, "waiting")?
+                defer first.close()
+                let second = ask_slow(port, data, "waiting")?
+                defer second.close()
+                let third = ask_slow(port, data, "waiting")?
+                defer third.close()
+                mark("${data}/freeze")
+                let earlier = open_socket(port)?
+                defer earlier.close()
+                send_get(port, mut earlier, "/slow")?
+                await_file("${data}/asleep")?
+                let later = ask_slow(port, data, "looked")?
+                defer later.close()
+
+                // Places come free while the earlier one sleeps. The later one leaves them.
+                mark("${data}/release")
+                assert answered(mut first)? == 200 && answered(mut second)? == 200 && answered(mut third)? == 200
+                for _ in 0..3 {
+                    if present("${data}/looked") { unmark("${data}/looked") }
+                    await_file("${data}/looked")?
+                }
+                assert !present("${data}/waiting")
+                thaw(data)
+                assert answered(mut earlier)? == 200 && answered(mut later)? == 200
+            }
+        }
+    }
+}
+
 /// Three places and three in the queue.
 priv layer WideLane: Unlocked {
     fn lane(_method: http.Method, path: str) -> Option<Lane> {

@@ -238,11 +238,14 @@ test "idle, partial and stalled connections delay ordinary requests only briefly
                 defer stop_server(data)
                 await_ready(port)?
                 let stalled = "POST /api/settings HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx"
+                // Fewer connections than handlers, then more than handlers but not refused.
+                let spare = Limits {}.workers - 8
+                let beyond = Limits {}.workers + 8
                 for (count, sent, within) in [
-                    (40u64, "", 1_000_000_000u64),
-                    (56u64, "", 4_000_000_000u64),
-                    (56u64, "GET / HT", 4_000_000_000u64),
-                    (56u64, stalled, 4_000_000_000u64),
+                    (spare, "", 1_000_000_000u64),
+                    (beyond, "", 4_000_000_000u64),
+                    (beyond, "GET / HT", 4_000_000_000u64),
+                    (beyond, stalled, 4_000_000_000u64),
                 ] {
                     let crowd = idle_crowd(port, count, sent)?
                     defer leave(move crowd)
@@ -272,7 +275,9 @@ test "a connection is refused only when every place is taken, and a freed place 
         std.sys.Net.set_nonblocking(listener, true)?
         let port = std.sys.Net.local_port(listener)?
         // No handler runs, so every admitted connection stays queued.
-        // The server's own door for its shipped limits: 48 handlers and 16 waiting.
+        // The server's own door for its shipped limits, every handler they ask for.
+        assert handler_count(Limits {}) == Limits {}.workers
+        let places = Limits {}.workers + PENDING_CONNECTIONS
         let door = Door.new(handler_count(Limits {}))
         defer Door.close(move door)
         let shed = Shed { older: Vec.new_linear<std.os.Fd>(), newer: Vec.new_linear<std.os.Fd>() }
@@ -281,12 +286,12 @@ test "a connection is refused only when every place is taken, and a freed place 
             close_all(move older)
             close_all(move newer)
         }
-        let waiting = idle_crowd(port, 64, "")?
+        let waiting = idle_crowd(port, places, "")?
         defer leave(move waiting)
         let refused = idle_crowd(port, 1, "")?
         defer leave(move refused)
-        accept_all(listener, door, mut shed, 65)
-        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 1
+        accept_all(listener, door, mut shed, places + 1)
+        assert std.sync.Channel.len(door.pending) == places && shed.newer.len() == 1
         for fd in refused { assert answer_of(fd)?.starts_with("HTTP/1.1 503 ") }
 
         // What a handler does when it has finished with a connection.
@@ -295,12 +300,12 @@ test "a connection is refused only when every place is taken, and a freed place 
         free_slot(door.open)
         let next = idle_crowd(port, 1, "")?
         defer leave(move next)
-        accept_all(listener, door, mut shed, 65)
-        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 1
+        accept_all(listener, door, mut shed, places + 1)
+        assert std.sync.Channel.len(door.pending) == places && shed.newer.len() == 1
         let last = idle_crowd(port, 1, "")?
         defer leave(move last)
-        accept_all(listener, door, mut shed, 66)
-        assert std.sync.Channel.len(door.pending) == 64 && shed.newer.len() == 2
+        accept_all(listener, door, mut shed, places + 2)
+        assert std.sync.Channel.len(door.pending) == places && shed.newer.len() == 2
     }
 }
 
@@ -330,11 +335,12 @@ test "crowds that leave while the next one arrives take no place with them" {
                 defer stop_server(data)
                 await_ready(port)?
                 let stalled = "POST /api/settings HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx"
-                // Hundreds of departures against 64 places: losing one now and then would
-                // soon leave none.
+                // Hundreds of departures against a few dozen places: losing one now and then
+                // would soon leave none.
+                let crowd = Limits {}.workers + 8
                 for _ in 0..4 {
                     for sent in ["", "GET / HT", stalled.clone()] {
-                        leave(idle_crowd(port, 56, sent)?)
+                        leave(idle_crowd(port, crowd, sent)?)
                     }
                     assert answers_again(port)
                 }
@@ -368,7 +374,7 @@ test "a closed connection frees its place before its fault is logged" {
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let limits = test_limits()
-        // One handler, so 17 places.
+        // One handler, so one place more than may wait for it.
         limits.workers = 1
         std.sys.write_text("${data}/held", "")?
         provide { FileStop("${data}/stop"), Pages, FixedSettings(cbz_settings()), NoUnlocked, NoLive } {
@@ -381,7 +387,7 @@ test "a closed connection frees its place before its fault is logged" {
                 leave(idle_crowd(port, 1, "")?)
                 await_file("${data}/logging")?
                 // The handler is still writing, so these all wait.
-                let admitted = idle_crowd(port, 17, "")?
+                let admitted = idle_crowd(port, 1 + PENDING_CONNECTIONS, "")?
                 defer leave(move admitted)
                 let refused = idle_crowd(port, 1, "")?
                 defer leave(move refused)
