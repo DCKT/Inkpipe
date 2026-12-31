@@ -6,13 +6,13 @@ medium effort implements, a fresh Astra at medium effort reviews**. Read
 
 ## State
 
-| Branch         | Worktree            | State                                                                                                                                                         |
-| -------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `blood/wave-2` | the main checkout   | C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are integrated. F2 is approved at `ee9a44f723`, with hosted Linux CI pending. E3 browser push remains pending. |
-| `blood/d3`     | Removed after merge | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`.                                                                                               |
-| `blood/d4`     | Removed after merge | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`.                                                                                                   |
-| `blood/e5`     | Removed after merge | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed.                                                                               |
-| `blood/f1`     | Removed after merge | Astra approved `516b29048f`. Merged as `14aeb78719`. Integration checks passed.                                                                               |
+| Branch         | Worktree            | State                                                                                                                                                                         |
+| -------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `blood/wave-2` | the main checkout   | C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are integrated. F2 is approved at `ee9a44f723`; fixes for hosted Linux failures await review. E3 browser push remains pending. |
+| `blood/d3`     | Removed after merge | Copyparty. Astra approved `d73424dc26`. Merged as `5860c0d6a3`.                                                                                                               |
+| `blood/d4`     | Removed after merge | Komga. Astra approved `4e6f02acc5`. Merged as `736abc4280`.                                                                                                                   |
+| `blood/e5`     | Removed after merge | Astra approved `13cf7de8ef`. Merged as `ea17c15a2e`. Integration checks passed.                                                                                               |
+| `blood/f1`     | Removed after merge | Astra approved `516b29048f`. Merged as `14aeb78719`. Integration checks passed.                                                                                               |
 
 D3 and D4 merged in order. The D4 merge conflict was limited to the migration plan.
 `assets_data.blood` is generated: rerun `blood run inkpipe.embed.main` when its source changes.
@@ -369,6 +369,11 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   Decide the restart policy before F4 cutover.
 - The owner approved pushing `blood/wave-2` and opening a pull request to run
   hosted CI. Merging, deployment, F3, F4 and E3 still need approval.
+- Hosted CI ran on PR 6 at `899f9d23d9`. Linux artifacts and Tests passed;
+  Blood workspace failed two tests. Claude Sonnet 5.6 fixed both (connection
+  admission in `features/convert/server.blood`; descriptor accounting in
+  `app/server/komga_tests.blood`), review pending. Not pushed. See
+  [the plan](../blood-migration.md#wave-5-progress).
 
 ## D3 resolution
 

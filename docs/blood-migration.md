@@ -18,8 +18,9 @@ database to schedule enabled watches. Use the Bun app for normal work.
 
 C5, D1–D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`.
 [F2 packaging](../blood/release/README.md) was approved at `c25db9401d` for its
-code and local macOS evidence. The later fixes for that review's findings await
-review. Linux acceptance in hosted CI is pending, so F2 is not yet complete.
+code and local macOS evidence, and the fixes for that review's findings at
+`ee9a44f723`. Hosted CI ran at `899f9d23d9` and failed two Blood tests on Linux.
+Their fixes await review and another hosted run, so F2 is not yet complete.
 E3 browser push and the two-channel acceptance case remain pending. See the
 [Codex handoff](agents/handoff-wave-3.md) for review history and owner decisions.
 
@@ -405,6 +406,22 @@ since no Blood source changed. The reviewer's open findings:
 Still unverified: Linux amd64 and arm64 builds and smokes, the 3001 to 3000
 proxy, the systemd lifecycle, the runbook on a real Ubuntu host and a real
 telemetry collector. LAN or public exposure awaits an owner decision.
+
+Hosted CI then ran on [PR 6](https://github.com/DCKT/Inkpipe/pull/6) at
+`899f9d23d9`. Blood Linux artifacts (both architectures: build, packaged smoke,
+systemd lifecycle) and Tests passed. Blood workspace failed its test step in
+runs 52989938041 (305/306) and 52989958056 (304/306). Its later steps have not
+run. Fixes, review pending:
+
+1. Connection admission (product). A burst within 48 handlers and 16 waiting
+   places could get 503 while handlers were idle but not yet running, because
+   only the 16-place queue was counted. The server now counts open connections.
+   The new burst test fails without the fix on macOS.
+2. Cover descriptor test (test only). On Linux a waiting socket also holds an
+   `eventfd`, so the fake's three held connections cost nine descriptors, not
+   six (read in the Blood 0.0.25 source and matching `22 > 19`). The test now
+   counts after the fake has closed its own, and allows no increase. Hosted
+   Linux has to confirm this.
 
 ### Wave 0 baseline
 
