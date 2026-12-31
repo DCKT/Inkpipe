@@ -45,7 +45,7 @@ fn operations() -> Vec<Operation> {
         Operation { path: "/api/watches/{id}/alerts", method: "get", id: "watches.listAlerts", summary: "List watch alerts", success: 200, errors: [400, 403, 404, 500, 503] },
         Operation { path: "/api/watches/{id}/alerts/{alertId}/acknowledge", method: "post", id: "watches.acknowledgeAlert", summary: "Acknowledge one alert", success: 200, errors: [400, 403, 404, 500, 503] },
         Operation { path: "/api/watches/{id}/alerts/acknowledge-all", method: "post", id: "watches.acknowledgeAllAlerts", summary: "Acknowledge all alerts for a watch", success: 200, errors: [400, 403, 404, 500, 503] },
-        Operation { path: "/api/watches/{id}/trigger", method: "post", id: "watches.trigger", summary: "Run a watch immediately", success: 200, errors: [400, 403, 404, 500, 503] },
+        Operation { path: "/api/watches/{id}/trigger", method: "post", id: "watches.trigger", summary: "Run a watch immediately", success: 200, errors: [400, 403, 404, 409, 500, 503] },
         Operation { path: "/api/telegram/test", method: "post", id: "telegram.test", summary: "Send a test message with saved Telegram settings", success: 200, errors: [403, 500, 502, 503] },
     ]
 }
@@ -86,6 +86,7 @@ fn error_description(status: u16) -> str {
         400 => "Invalid request or job not ready",
         403 => "Local, same-origin request required",
         404 => "Resource not found",
+        409 => "The watch or Prowlarr settings changed during the search",
         413 => "Request too large",
         415 => "Unsupported request media type",
         422 => "Request failed domain validation",

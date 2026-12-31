@@ -167,7 +167,7 @@ const API_SCHEMAS: str = r##"
       "seeders":{"type":"number"},"indexer":{"type":"string"},"matchedAt":{"type":"integer"},"acknowledged":{"type":"boolean"}
     }
   },
-  "Matches": {"type":"object","required":["matches"],"properties":{"matches":{"type":"integer","minimum":0}}},
+  "Matches": {"type":"object","description":"Provider failures return zero matches.","required":["matches"],"properties":{"matches":{"type":"integer","minimum":0}}},
   "Started": {"type": "object", "required": ["started"], "properties": {"started": {"type": "integer", "minimum": 0}}},
   "ConversionId": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "format": "uuid"}}},
   "Unread": {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer", "minimum": 0}}}

@@ -183,7 +183,7 @@ priv fn held_watch_search(listener: std.os.Fd, data: str)
     } catch { _ => assert false }
 }
 
-test "a watch search discards obsolete work after pause or Prowlarr credential replacement" {
+test "a watch search discards obsolete work after query edits, pause or Prowlarr credential replacement" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
@@ -191,7 +191,7 @@ test "a watch search discards obsolete work after pause or Prowlarr credential r
             defer std.sys.Net.close_quiet(move provider)
             let provider_port = std.sys.Net.local_port(provider)?
             point_at(port, provider_port)?
-            for change in ["pause", "configuration"] {
+            for change in ["query", "pause", "configuration"] {
                 let case_dir = "${data}/${change}"
                 std.sys.Fs.create_dir(case_dir)?
                 scope {
@@ -199,7 +199,10 @@ test "a watch search discards obsolete work after pause or Prowlarr credential r
                     defer std.tasks.Task.join_ok(move fake)
                     let trigger = fork { manual_match(port) }
                     settle("${case_dir}/held")
-                    if change == "pause" {
+                    if change == "query" {
+                        let edit = watch_request(port, "PUT", "/api/watches/1", "{\"query\":\"new query\"}") ?? "The fixture request failed."
+                        assert edit.starts_with("HTTP/1.1 200 ")
+                    } else if change == "pause" {
                         let pause = watch_request(port, "POST", "/watches/1/pause") ?? "The fixture request failed."
                         assert pause.starts_with("HTTP/1.1 303 ")
                     } else {
@@ -209,7 +212,7 @@ test "a watch search discards obsolete work after pause or Prowlarr credential r
                     }
                     mark("${case_dir}/reply")
                     let reply = std.tasks.Task.join_ok(move trigger)
-                    assert reply.starts_with("HTTP/1.1 409 ") && !reply.contains("fixture-prowlarr")
+                    assert reply.starts_with("HTTP/1.1 409 ") && reply.contains("WatchStoreError") && !reply.contains("fixture-prowlarr")
                 }
                 assert fetch(port, "/api/watches/unread-count")?.contains("\"count\":0")
             }
@@ -248,6 +251,25 @@ test "watches protect cross-site reads and writes and show provider failure on t
             assert api.starts_with("HTTP/1.1 200 ") && api.contains("\"matches\":0")
             let page = watch_request(port, "POST", "/watches/1/trigger")?
             assert page.starts_with("HTTP/1.1 503 ") && page.contains("Prowlarr is not configured")
+            let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer std.sys.Net.close_quiet(move provider)
+            point_at(port, std.sys.Net.local_port(provider)?)?
+            scope {
+                let fake = fork {
+                    try {
+                        for _ in 0..2 {
+                            let socket = http.Socket.from_fd(std.sys.Net.accept(provider)?)?
+                            defer socket.close()
+                            let _ = provider_head(mut socket)?
+                            socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", std.sys.Clock.now() + 5_000_000_000)?
+                        }
+                    } catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move fake)
+                let failed = manual_match(port)
+                assert failed.starts_with("HTTP/1.1 200 ") && failed.contains("\"matches\":0")
+                assert watch_request(port, "POST", "/watches/1/trigger")?.starts_with("HTTP/1.1 502 ")
+            }
             assert watch_request(port, "POST", "/watches/1/alerts/1/acknowledge")?.starts_with("HTTP/1.1 303 ")
             assert !fetch(port, "/")?.contains("class=\"count watch-count\"")
         })?

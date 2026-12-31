@@ -76,6 +76,8 @@ test "operational inventory reconciles every captured A1 operation and defers ex
             assert paths.get(path)?.get("post")?.get("responses")?.get_view("500").is_some()
         }
         assert paths.get("/api/copyparty/folders")?.get("delete")?.get("responses")?.get_view("500").is_some()
+        let trigger = paths.get("/api/watches/{id}/trigger")?.get("post")?.get("responses")?
+        assert trigger.get_view("409").is_some() && trigger.get_view("502") is .None
         let release = schemas.get("Release")?.get("properties")?
         assert release.get("magnetUrl")?.get("type")?.at(1)?.as_str() == .Some("null")
         assert release.get("categories")?.get("items")?.get("type")?.as_str() == .Some("string")
@@ -147,6 +149,96 @@ test "debug is opt-in and its one local read projects only the unread count" {
             assert !result.contains("fixture-only-secret")
             assert answer.header("Cache-Control") == .Some("no-store")
             assert std.sys.Fs.exists(marker)?
+        }
+    }
+}
+
+priv fn received_signal(listener: std.os.Fd, route: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = http.poll.wait_once(mut poll, mut events, .Some(5_000_000_000))?
+    if events.is_empty() { fail std.sys.io(.TimedOut, "missing collector signal") }
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let bytes = std.bytes.Bytes.new()
+    let scan = 0u64
+    let until = std.sys.Clock.now() + 2_000_000_000
+    try {
+        loop {
+            match http.next_request(bytes.view_of(), mut scan, 32 * 1024) {
+                .Whole { req } => {
+                    let request = http.Request.from_wire(req, move bytes)
+                    assert request.path() == std.bytes.of_str(route).view_of()
+                    let body = std.json.Value.parse_bytes(request.body_bytes())?
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", until)?
+                    return body
+                },
+                .More => (),
+                .Refused { .. } => fail std.sys.io(.Invalid, "bad collector request"),
+            }
+            if socket.read(mut bytes, 4096, until)? == 0 { fail std.sys.io(.Invalid, "missing collector request") }
+        }
+    } catch { _ => fail std.sys.io(.Invalid, "unreadable collector request") }
+}
+
+test "conversion refusals and routed responses count once without exposing request data" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-ops")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let telemetry = inkpipe.ops.Telemetry.new(.Server, true)
+        defer inkpipe.ops.Telemetry.close(move telemetry)
+        provide { FileStop("${data}/stop"), LocalSettings(data), EmptyApi, inkpipe.ops.Routes(false),
+            ShellBrowser, Site(.None, false), Observed(telemetry), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork {
+                    let config = inkpipe.convert.Config { data_dir: data.clone(), converter: "" }
+                    let intake = inkpipe.download.Intake.new()
+                    defer inkpipe.download.Intake.release(move intake)
+                    try { inkpipe.convert.serve_observed(listener, config, { move queue => intake.set_queue(move queue) }, telemetry)? }
+                    catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                for path in ["/api/convert/start", "/api/convert/progress", "/api/convert/download", "/docs"] {
+                    let method = if path.ends_with("start") { "POST" } else { "GET" }
+                    let reply = text_wire(port, "${method} ${path}?id=fixture-private HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://foreign.invalid\r\nAuthorization: Bearer fixture-private\r\nContent-Length: 0\r\n\r\n")?
+                    assert reply.starts_with("HTTP/1.1 403 ")
+                }
+            }
+        }
+        let receiver = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move receiver)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(receiver)?}"
+        scope {
+            let stop = std.tasks.scope_token()
+            let exporter = fork { inkpipe.ops.export(telemetry, base) }
+            defer std.tasks.Task.join_ok(move exporter)
+            defer stop.cancel()
+            let logs = received_signal(receiver, "/v1/logs")?
+            let records = logs.get("resourceLogs")?.at(0)?.get("scopeLogs")?.at(0)?.get("logRecords")?
+            assert records.len() == 4 && !std.json.encode(logs).contains("fixture-private")
+            let paths = ["/api/convert/start", "/api/convert/progress", "/api/convert/download", "/docs"]
+            for i in 0..records.len() {
+                let fields = records.at(i)?.get("attributes")?
+                assert fields.at(0)?.get("value")?.get("stringValue")?.as_str() == .Some(paths[i].clone())
+                assert fields.at(1)?.get("value")?.get("intValue")?.as_str() == .Some("403")
+            }
+            let metrics = received_signal(receiver, "/v1/metrics")?
+            let counters = metrics.get("resourceMetrics")?.at(0)?.get("scopeMetrics")?.at(0)?.get("metrics")?
+            for i in 0..2 {
+                let point = counters.at(i)?.get("sum")?.get("dataPoints")?.at(0)?
+                assert point.get("asInt")?.as_str() == .Some("4")
+            }
+            let traces = received_signal(receiver, "/v1/traces")?
+            assert !std.json.encode(traces).contains("fixture-private")
         }
     }
 }

@@ -136,6 +136,7 @@ fn upload(hub: Hub, mut socket: http.Socket, start: RequestStart, browser: bool)
     let request = request_of(start, b"")
     let none = inkpipe.settings.ConverterPatch {}
     if !allowed_upload(request, browser) {
+        inkpipe.ops.request(hub.telemetry, if browser { "/convert" } else { "/api/convert/start" }, 403, timer.elapsed_ns())
         send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits)?
         linger(mut socket, start)?
         return
@@ -315,10 +316,12 @@ fn events(hub: Hub, mut socket: http.Socket, start: RequestStart, page: bool)
     let request = request_of(start, b"")
     let route = if page { "/convert/events" } else { "/api/convert/progress" }
     if !(start.head.method is .Get) {
+        inkpipe.ops.request(hub.telemetry, route, 405, timer.elapsed_ns())
         send(mut socket, http.Response.wrong_method("GET"), hub.limits, body_mode(start))?
         return
     }
     if !inkpipe.settings.local_request(request) {
+        inkpipe.ops.request(hub.telemetry, route, 403, timer.elapsed_ns())
         send(mut socket, http.Response.status(403), hub.limits)?
         return
     }
@@ -373,14 +376,17 @@ fn download(hub: Hub, mut socket: http.Socket, start: RequestStart)
     let route = "/api/convert/download"
     let request = request_of(start, b"")
     if !(start.head.method is .Get) {
+        inkpipe.ops.request(hub.telemetry, route, 405, timer.elapsed_ns())
         send(mut socket, http.Response.wrong_method("GET"), hub.limits, body_mode(start))?
         return
     }
     if !inkpipe.settings.local_request(request) {
+        inkpipe.ops.request(hub.telemetry, route, 403, timer.elapsed_ns())
         send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits)?
         return
     }
     if !take_slot(hub.downloads, hub.limits.downloads) {
+        inkpipe.ops.request(hub.telemetry, route, 503, timer.elapsed_ns())
         send(mut socket, api_failure(503, "Too many downloads are in progress. Try again shortly."), hub.limits)?
         return
     }
@@ -415,11 +421,14 @@ fn convert_browser(hub: Hub, mut socket: http.Socket, start: RequestStart)
     }
     let mode = body_mode(start)
     let request = request_of(start, b"")
+    let route = "/convert"
     if !(method is .Get || method is .Head) {
+        inkpipe.ops.request(hub.telemetry, route, 405, timer.elapsed_ns())
         send(mut socket, http.Response.wrong_method("GET, HEAD, POST"), hub.limits)?
         return
     }
     if !inkpipe.settings.local_request(request) {
+        inkpipe.ops.request(hub.telemetry, route, 403, timer.elapsed_ns())
         send(mut socket, inkpipe.settings.no_store(http.Response.status(403)), hub.limits, mode)?
         return
     }
@@ -567,6 +576,7 @@ fn application(hub: Hub, client: i32, mut socket: http.Socket, start: RequestSta
         body.push_bytes(chunk)
     })?
     if status != 200 {
+        inkpipe.ops.request(hub.telemetry, "request_body", status, timer.elapsed_ns())
         send(mut socket, http.Response.status(status), hub.limits)?
         linger(mut socket, start)?
         return
@@ -606,9 +616,11 @@ fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
     let client = peer.borrow().raw_fd()
     let socket = http.Socket.from_fd(move peer)?
     defer socket.close()
+    let timer = std.time.Timer.start()
     let start = match move read_head(mut socket, std.sys.Clock.now() + hub.limits.head_timeout_ns)? {
         .Ok(value) => move value,
         .Err(status) => {
+            inkpipe.ops.request(hub.telemetry, "request_head", status, timer.elapsed_ns())
             send(mut socket, http.Response.status(status), hub.limits)?
             return
         },
@@ -618,6 +630,7 @@ fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
         "/api/convert/start" => if start.head.method is .Post {
             upload(hub, mut socket, start, false)?
         } else {
+            inkpipe.ops.request(hub.telemetry, "/api/convert/start", 405, timer.elapsed_ns())
             send(mut socket, http.Response.wrong_method("POST"), hub.limits, body_mode(start))?
         },
         "/api/convert/progress" => events(hub, mut socket, start, false)?,
