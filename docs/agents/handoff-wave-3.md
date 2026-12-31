@@ -247,8 +247,19 @@ D3 and D4 merged in order. The D4 merge conflict was limited to the migration pl
   the legacy schema.
 - `gpt-6.2-sol` at medium effort started Telegram-only E5 in
   `../inkpipe-blood-e5` on `blood/e5` at base
-  `0ddd41b7c6d62a64ee948b363232b05369289629`. The row still needs its
-  acceptance runs and independent `gpt-6.3-astra` review at medium effort.
+  `0ddd41b7c6d62a64ee948b363232b05369289629`. The owner confirmed that
+  watch alerts without a safely stored link keep the prototype's hidden
+  web actions.
+- `gpt-6.3-astra` at medium effort requested changes at
+  `a51301fa85602f9d2b9038c85424eb3a85778659`. The independent native
+  fixture passed the scheduled/manual race, Telegram save and pause,
+  replay after restart, and same-release deduplication. Frozen check,
+  20/20 focused tests, and Chrome at 320, 390, 768, and 1440 px passed.
+  Astra reproduced wrong-release saves with lossy GUIDs, upload-root
+  delivery from a typed `%2F` folder, and a stale Telegram overflow
+  summary after the alerts were read. Frozen lint failed on three
+  `silent_catch` warnings. Sol is correcting the findings. A fresh
+  review and complete checks are required on the corrected head.
 
 ## D3 resolution
 
