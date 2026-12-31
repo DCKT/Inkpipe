@@ -19,18 +19,18 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 - A follow-up after an audit, ending at `3d7c48962c`: the Telegram poller retries and logs;
   connection admission and its queue come from one number; a gate script, a CI cache for the
   converter, the htmx files in the bundle, and these documents. A review returned **revise**.
-- Its fixes, **not yet re-reviewed or run on hosted CI**: leaving a library page no longer refuses
-  the next page's covers; the gates fail when the tree changes under them and keep the suite lock
-  until their processes have stopped; the converter cache key includes the build recipe.
+- Its fixes, **not yet run on hosted CI**. Reviews found no fault in the product code at
+  `ad108446de` and approved the gate script at `b1bef7c9d4`, where the full gate passed: leaving a library page no longer refuses
+  the next page's covers; the gates fail when the tree changes under them and stop their processes before
+  releasing the suite lock (one gap is listed below); the converter cache key includes the build recipe.
 
 ## Branch and pull request
 
-`blood/wave-2`, [PR 6](https://github.com/DCKT/Inkpipe/pull/6) into `main`. The commits after
-`7719f5aa77` are local until the review passes. `git log` is the record.
+`blood/wave-2`, [PR 6](https://github.com/DCKT/Inkpipe/pull/6) into `main`. `git log` is the record.
 
 ## Open
 
-F2 is complete when the follow-up is reviewed and the hosted runs pass on it. Then:
+F2 is complete when the hosted runs pass on the reviewed follow-up. Then:
 
 - E3 browser push, and the two-channel acceptance case that needs it.
 - F3 rehearsal of cutover and rollback, then F4.
@@ -44,6 +44,8 @@ F2 is complete when the follow-up is reviewed and the hosted runs pass on it. Th
 
 Smaller findings from reviews, none blocking:
 
+- Interrupting `gates.sh` during a suite can leave a test process running after the lock is released.
+  Check for leftovers before the next run. To be fixed before the Blood upgrade.
 - `wait_closed` in the CI lifecycle check passes if `ss` itself fails.
 - `systemd-analyze verify` can exit 0 despite warnings. The start and restart checks carry the proof.
 - Interrupting the backup block in zsh leaves a private `.partial.` directory.

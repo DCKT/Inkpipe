@@ -349,9 +349,9 @@ submission. Pre-dispatch connection shedding falls outside HTTP request
 counters. Real collector interoperability, Linux and hosted CI remain
 unverified.
 
-| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                    | Review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F2         | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted CI at `899f9d23d9` (run 52989937990) passed both Linux builds, packaged smokes and the systemd lifecycle with its 3001 to 3000 proxy. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. A second fresh Claude Opus at medium effort approved the fixes at `ee9a44f723a48ad09aa319b2aba34a4a054c2526` with five non-blocking findings, on the same terms. A fresh Claude Opus at medium effort reviewed the hosted test fixes at `c0bcbd1862` and returned revise; re-review pending. |
+| Assignment | Evidence                                                                                                                                                                                                                                                                                                                                                                                                    | Review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F2         | [Native prerelease packaging and rehearsal runbook](../blood/release/README.md) with Ubuntu amd64 and arm64 artifact jobs, extracted artifact smoke and a systemd lifecycle check. Ingress stays on loopback; LAN or public exposure awaits an owner decision. Hosted CI at `899f9d23d9` (run 52989937990) passed both Linux builds, packaged smokes and the systemd lifecycle with its 3001 to 3000 proxy. | A fresh Claude Opus at medium effort, chosen by the owner in place of Astra, approved `c25db9401de555d5731290462be1412045b24db0` with six non-blocking findings. The approval covers the code and local macOS evidence only. A second fresh Claude Opus at medium effort approved the fixes at `ee9a44f723a48ad09aa319b2aba34a4a054c2526` with five non-blocking findings, on the same terms. A fresh Claude Opus at medium effort reviewed the hosted test fixes at `c0bcbd1862` and returned revise. A fresh Claude Opus at medium effort then approved `967af2be33`. The audit follow-up has [its own record](#f2-follow-up-and-its-review). |
 
 F2 was committed directly on `blood/wave-2`. On arm64 macOS at `c25db9401d`,
 five locked, uncached suites passed 306/306. Pinned fetch, frozen check and
@@ -460,7 +460,7 @@ retries, one number for connection admission and its queue, the Komga test
 tests, the htmx files in the bundle and the current-state page.
 
 A fresh Claude Opus at medium effort reviewed it and returned revise at
-`3d7c48962c`. Findings and what was done; **re-review pending**:
+`3d7c48962c`. Findings and what was done (the re-review follows the list):
 
 1. Leaving a library page broke most covers on the next one (product, blocking).
    The cover lane had 3 running and 3 waiting places, departed requests kept
@@ -490,6 +490,38 @@ A fresh Claude Opus at medium effort reviewed it and returned revise at
    hash of `blood/Makefile`. Not run on hosted CI.
 5. The current-state page lacked the hosted results and owner decisions, and this
    log still called the hosted run pending. Fixed here.
+
+A fresh Claude Opus at medium effort re-reviewed the fixes at
+`ad108446ded5a26044c818ddce6ad2ee43aa16b2` and returned revise. It found no fault in
+the product code. In headless Chrome at 0.05, 0.3 and 1 s a cover, no cover broke
+after one page change, three quick ones, or a change in two tabs. With Komga stuck
+and 60 covers waiting, the other pages answered in 2 to 44 ms. All eight mutations
+failed a test. The owner had asked to skip the full gate for this review, so it ran
+targeted tests only. Its blocking finding: `gates.sh full` called a function that
+`dee2153017` had removed, so full mode always failed after the suites, from
+`dee2153017` through `ad108446de`. It could not pass by mistake.
+
+The owner's Codex session fixed that in
+`b1bef7c9d4449b9bd056739950f2fa2ad677363a`, which changes only
+`blood/tools/gates.sh` and also overlaps independent steps. Its full gate passed on
+that commit with a clean tree: five uncached Blood suites at 314/314, Bun tests
+1,132/1,132, Wasm and native builds, SQLite probes, both smokes and packaging. A
+fresh Claude Opus at medium effort approved the commit after stubbed runs: none of
+45 with an injected failure passed. The owner then merged it.
+
+Open from these two reviews, none blocking:
+
+- Interrupting `gates.sh` during a suite can leave a test process running after the
+  lock is released, because the process groups are read once before TERM. With
+  stubs, 16 of 16 interrupted runs left one at up to 100 new processes a second, 6
+  of 16 at 10, and 1 of 16 at 4. An interrupted run always ends in FAIL. Stopping
+  the groups and rescanning before TERM left none in 32 trial runs. Until then,
+  finding 3 above is only partly fixed.
+- A signal between starting a step and recording its PID loses that step. Seen only
+  with an injected delay.
+- A parallel group prints no result until its members finish, in start order.
+- The test that adds up every lane lists the lanes by hand, so a new one can be
+  missed.
 
 ### Wave 0 baseline
 
