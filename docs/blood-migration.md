@@ -118,7 +118,7 @@ Other measurements at `cdac5a92d1`:
 
 Open limitations:
 
-- Nothing has run on Linux or in hosted CI.
+- As of that commit, nothing had run on Linux or in hosted CI.
 - A download cut off by its ten-minute limit loses the book.
 - Reconnecting mid-conversion was exercised with the gated test child. The real
   converter finishes the synthetic book too quickly to interrupt.
@@ -432,7 +432,19 @@ run. Fixes:
 
 A fresh Claude Opus at medium effort reviewed `c0bcbd1862` and returned revise:
 the product change was sound, the tests and documents needed fixes. Those are
-made; the re-review is pending.
+made.
+A fresh Claude Opus at medium effort approved
+`967af2be33ef889c8628b903c04d1504ee43d5a7` after its own 308/308 suite, an
+overload probe and wiring mutations. Open, none blocking:
+
+- The admission test covers the helper and the counter, not the server's own
+  queue size. Setting that one line back to 16 places passes every test.
+- A slot is freed just after the socket closes. More than seven late releases
+  in the "idle, partial and stalled" test would give a 503 on correct code.
+  Seen only with an injected delay; look here first if it fails again.
+- The crowd test detects steady slot leaks, not rare ones.
+
+The hosted run on the fixed commit is pending.
 
 ### Wave 0 baseline
 
