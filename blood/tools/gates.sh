@@ -3,7 +3,7 @@
 #
 # quick: checks, lint, one suite (cached verdicts allowed) and the Bun checks. A dirty tree is
 # fine, and the last line says so. Either mode fails if HEAD or the tree changes during the run.
-# HUP, INT and TERM stop every step's process group before the suite lock is released.
+# HUP, INT and TERM stop everything the steps started before the suite lock is released.
 # full: the evidence for a commit, on a clean tree, with five uncached suites, every
 # build, probe, smoke and guard.
 #
@@ -106,20 +106,43 @@ note "logs $logs"
 failed=0
 # Step jobs not yet waited for, as "pid:name". Each leads its own process group.
 running=
+groups=
 owned=
 
-alive() {
-  local entry
+# The process group of each step and of everything it has started: the Blood test runner puts
+# its test processes in groups of their own. Read while the parents still live.
+step_groups() {
+  local entry roots=
   for entry in $running; do
-    kill -0 -- "-${entry%%:*}" 2>/dev/null && return 0
+    roots="$roots ${entry%%:*}"
+  done
+  {
+    printf '%s\n' $roots
+    ps -axo pid=,ppid=,pgid= | awk -v roots="$roots" -v self=$$ '
+      { parent[$1] = $2; group[$1] = $3 }
+      END {
+        split(roots, list, " ")
+        for (i in list) step[list[i]] = 1
+        for (pid in parent)
+          for (up = pid; up > 1; up = parent[up])
+            if (up in step) { if (group[pid] != group[self]) print group[pid]; break }
+      }'
+  } | sort -u
+}
+alive() {
+  local group
+  for group in $groups; do
+    kill -0 -- "-$group" 2>/dev/null && return 0
   done
   return 1
 }
-# Only groups this script started. Fails if one outlives SIGKILL.
+# Only what this script started. Fails if something outlives SIGKILL.
 stop_steps() {
-  local signal entry attempt
+  local signal group attempt
+  [[ -n $running ]] || return 0
+  groups=$(step_groups)
   for signal in TERM KILL; do
-    for entry in $running; do kill "-$signal" -- "-${entry%%:*}" 2>/dev/null; done
+    for group in $groups; do kill "-$signal" -- "-$group" 2>/dev/null; done
     for ((attempt = 0; attempt < 100; attempt++)); do
       alive || return 0
       sleep 0.1
@@ -140,7 +163,7 @@ summary() {
     release_lock
   else
     failed=1
-    note "still running, so $lock is kept:$running"
+    note "still running, so $lock is kept: process groups" $groups
   fi
   for name in $planned; do
     grep -q "^$name exit=" "$logs/status.txt" || { note "$name not-run"; failed=1; }
