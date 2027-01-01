@@ -128,6 +128,11 @@ pub layer Concurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked 
     }
 }
 
+/// The navigation's unread count. Zero when it cannot be read.
+pub fn unread_alerts(path: str) -> i64 needs { inkpipe.db.Native, std.Unsafe } {
+    with_db(path, SHORT_BUSY_MS, { db => inkpipe.store.unread_count(mut db)? }) ?? 0
+}
+
 pub layer Badge(path: str): inkpipe.convert.Live needs { inkpipe.convert.Live, inkpipe.db.Native, std.Unsafe } {
     fn claims(target: str) -> bool { inkpipe.convert.Live.claims(target) }
 
@@ -138,9 +143,7 @@ pub layer Badge(path: str): inkpipe.convert.Live needs { inkpipe.convert.Live, i
     fn decorate(req: http.Request, move response: http.Response) -> http.Response {
         let page = inkpipe.convert.Live.decorate(req, move response)
         if !inkpipe.web.shell.wants_watch_count(page) { return move page }
-        let count = if !inkpipe.settings.local_request(req) { 0 } else {
-            with_db(path, SHORT_BUSY_MS, { db => inkpipe.store.unread_count(mut db)? }) ?? 0
-        }
+        let count = if !inkpipe.settings.local_request(req) { 0 } else { unread_alerts(path) }
         inkpipe.web.shell.with_watch_count(move page, count)
     }
 }

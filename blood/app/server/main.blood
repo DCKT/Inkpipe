@@ -84,6 +84,17 @@ priv fn run_server(telegram: inkpipe.telegram.Client, provider: inkpipe.download
     let watch_providers = WatchActionProviders { debrid: provider.clone(), telegram: telegram.clone() }
     let database = "${data}/inkpipe.db"
     let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+    let reader_downloads = inkpipe.discovery.enabled_downloads(snapshots.share())
+    // Off unless asked for, and then only with a reader built from these sources.
+    let reader: Option<ReaderAssets> = if std.sys.Env.var("INKPIPE_WASM_UI") != .Some("1") { .None } else {
+        match reader_assets(root.clone()) {
+            .Ok(found) => .Some(move found),
+            .Err(why) => {
+                std.sys.Stdio.eprintln("The Wasm reader is off: ${why}")
+                .None
+            },
+        }
+    }
     let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
     let archive_intake = inkpipe.annas.Intake.new()
     defer inkpipe.annas.Intake.close(move archive_intake)
@@ -102,6 +113,7 @@ priv fn run_server(telegram: inkpipe.telegram.Client, provider: inkpipe.download
         inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}),
         inkpipe.ops.Routes(std.sys.Env.var("INKPIPE_DEVELOPMENT") == .Some("1")
             && std.sys.Env.var("NODE_ENV") != .Some("production")),
+        ReaderPages(reader, inkpipe.discovery.ProviderLimits {}, move reader_downloads, "${data}/inkpipe.db"),
         ShellBrowser, Site(root.clone(), false), Observed(telemetry),
         inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
         inkpipe.watches.Badge("${data}/inkpipe.db"),
@@ -115,6 +127,7 @@ priv fn run_server(telegram: inkpipe.telegram.Client, provider: inkpipe.download
         inkpipe.komga.Concurrent,
         inkpipe.watches.Concurrent,
         inkpipe.telegram.Concurrent,
+        ReaderConcurrent,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)

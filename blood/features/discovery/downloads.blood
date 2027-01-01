@@ -26,7 +26,7 @@ pub fn disabled_downloads() -> std.sync.Shared<std.sync.Mutex<Option<Downloads>>
     std.sync.Shared.new_mutex(Option<Downloads>.None)
 }
 
-priv fn close_downloads(move holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>) {
+pub fn close_downloads(move holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>) {
     std.sync.Shared.release_mutex_with(move holder) { move downloads => close_options(move downloads) }
 }
 
@@ -126,8 +126,28 @@ pub fn submitted_link(link: str, config: inkpipe.domain.ProwlarrConfig) -> str {
     checked_link(link, web_target(config.url.trim()), keys.view_of())
 }
 
+/// A result list ready to be shown.
+pub enum Retained {
+    Empty { now_ms: i64 }
+    Kept { list: ResultList, token: str }
+    /// No room to keep it for a download.
+    Full
+}
+
 priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing, text: str,
     items: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.AppConfig) -> http.Response
+    needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
+    match retain(downloads, listing, text, items, config) {
+        .Empty { now_ms } => page(200, listing, text, .Results { items: [], now_ms }),
+        .Kept { list, token } => result_page(list, token),
+        .Full => page(503, listing, text, .Failed { message: NOT_RETAINED }),
+    }
+}
+
+priv const NOT_RETAINED: str = "Could not retain these releases. Try again."
+
+priv fn retain(downloads: Downloads, listing: inkpipe.web.shell.Listing, text: str,
+    items: [inkpipe.domain.ProwlarrResult], config: inkpipe.domain.AppConfig) -> Retained
     needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
     let seen = Set<str>.new()
     let shown = Vec<inkpipe.domain.ProwlarrResult>.new()
@@ -154,14 +174,14 @@ priv fn browser_results(downloads: Downloads, listing: inkpipe.web.shell.Listing
         shown.push(move row)
     }
     let now = std.sys.Clock.wall().ns / 1_000_000
-    if shown.len() == 0 { return page(200, listing, text, .Results { items: move shown, now_ms: now }) }
+    if shown.len() == 0 { return .Empty { now_ms: now } }
     let owned = inkpipe.results.owned(shown.view_of(), config)
     for row in mut shown { row.title = short_text(row.title) }
     let selected = settings_picker(config.copyparty, downloads.delivery)
     let profile = profile_name(config.kcc.profile)
     let result = ResultList { listing, query: text.clone(), shown: move shown, links: move links, owned: move owned, picker: move selected, profile, now_ms: now }
-    let token = Snapshots.remember(downloads.snapshots, result) ?? return page(503, listing, text, .Failed { message: "Could not retain these releases. Try again." })
-    result_page(result, token)
+    let token = Snapshots.remember(downloads.snapshots, result) ?? return .Full
+    .Kept { list: move result, token: token.clone() }
 }
 
 priv fn profile_name(profile: str) -> str {
@@ -214,6 +234,14 @@ pub fn stale_results(where: inkpipe.web.shell.Listing = .Search) -> http.Respons
     page(400, where, "", .Failed { message: "These results expired. Load the releases again." })
 }
 
+priv fn started_notice(query: str) -> str {
+    match std.url.query_param(query, "started") ?? "" {
+        "saved" => "Saved to AllDebrid.",
+        "jobs" => "Download started. Follow progress in Jobs.",
+        _ => "",
+    }
+}
+
 priv fn retained(req: http.Request, downloads: Option<Downloads>, where: inkpipe.web.shell.Listing) -> Option<http.Response>
     needs { std.sys.Clock } {
     let .Some(enabled) = downloads else { return .None }
@@ -223,12 +251,7 @@ priv fn retained(req: http.Request, downloads: Option<Downloads>, where: inkpipe
     let same = match (where, result.listing) { (.Search, .Search) | (.Latest, .Latest) => true, _ => false }
     if !same { return .Some(stale_results(where)) }
     let all = (std.url.query_param(query, "select") ?? "") == "all"
-    let notice = match std.url.query_param(query, "started") ?? "" {
-        "saved" => "Saved to AllDebrid.",
-        "jobs" => "Download started. Follow progress in Jobs.",
-        _ => "",
-    }
-    .Some(result_page(result, token, all, 200, notice))
+    .Some(result_page(result, token, all, 200, started_notice(query)))
 }
 
 pub fn result_address(list: ResultList, token: str, outcome: str) -> str {

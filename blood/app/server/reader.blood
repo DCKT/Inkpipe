@@ -1,0 +1,279 @@
+namespace inkpipe.server
+
+// The Wasm reader: Search and Jobs as one page. Off unless INKPIPE_WASM_UI=1, and then only
+// for local requests. Every other request, and anything the reader cannot show, is answered
+// by the application beneath, as when it is off.
+
+priv const READER_SEARCH: u32 = 700
+priv const READER_JOBS: u32 = 701
+priv const READER_WASM: u32 = 702
+priv const READER_CSS: u32 = 703
+priv const READER_SCRIPT: u32 = 704
+
+priv const MAX_WASM: u64 = 4_000_000
+
+/// What the reader is made of, read once at startup.
+pub struct ReaderAssets {
+    pub wasm: Vec<u8>,
+    pub wasm_path: str,
+    pub style_path: str,
+    pub scripts: Vec<inkpipe.web.shell.ReaderScript>,
+}
+
+priv fn short_digest(bytes: [u8]) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+    digest[0..12].clone()
+}
+
+priv fn carries(bytes: [u8], marker: str) -> bool {
+    let wanted = std.bytes.of_str(marker)
+    let len = wanted.len()
+    if bytes.len < len { return false }
+    for at in 0..(bytes.len - len + 1) {
+        if bytes[at] != wanted[0] { continue }
+        if (for i in 1..len { if bytes[at + i] != wanted[i] { break false } } else { true }) { return true }
+    }
+    false
+}
+
+priv fn text_bytes(text: str) -> Vec<u8> { std.slice.to_vec(std.bytes.of_str(text).view_of()) }
+
+/// The reader built from these sources, from `reader.wasm` in the asset directory. A file of
+/// another build is refused, so a page never mixes two.
+pub fn reader_assets(asset_dir: Option<str>) -> Result<ReaderAssets, str> needs { std.sys.Fs } {
+    let .Some(dir) = asset_dir else { return .Err("INKPIPE_ASSET_DIR is not set") }
+    let wasm = try { std.sys.Fs.read("${dir}/reader.wasm")? } catch {
+        std.sys.IoError { .. } => return .Err("reader.wasm is missing from INKPIPE_ASSET_DIR"),
+    }
+    if wasm.len() > MAX_WASM || !carries(wasm.view_of(), "\0asm") { return .Err("reader.wasm is not the reader") }
+    if !carries(wasm.view_of(), inkpipe.web.reader.BUILD) {
+        return .Err("reader.wasm was built from other sources than this server")
+    }
+    let scripts = try { inkpipe.web.shell.reader_scripts()? } catch {
+        std.NotFound { .. } => return .Err("the framework's scripts are missing"),
+    }
+    let style = short_digest(std.bytes.of_str(inkpipe.web.shell.READER_STYLE).view_of())
+    let wasm_path = "/reader/reader-${short_digest(wasm.view_of())}.wasm"
+    .Ok(ReaderAssets { wasm: move wasm, wasm_path, style_path: "/reader/reader-${style}.css", scripts: move scripts })
+}
+
+/// `/reader/search` asks providers, so it shares the search lane.
+pub layer ReaderConcurrent: inkpipe.convert.Unlocked needs { inkpipe.convert.Unlocked } {
+    fn lane(method: http.Method, path: str) -> Option<inkpipe.convert.Lane> {
+        if path != "/reader/search" { return inkpipe.convert.Unlocked.lane(method, path) }
+        .Some(inkpipe.convert.Lane { name: "discovery", running: 4 })
+    }
+
+    fn busy(req: http.Request) -> http.Response {
+        if req.path() != b"/reader/search" { return inkpipe.convert.Unlocked.busy(req) }
+        inkpipe.settings.no_store(http.Response.status(503))
+    }
+}
+
+pub layer ReaderPages(assets: Option<ReaderAssets>, limits: inkpipe.discovery.ProviderLimits,
+    move holder: std.sync.Shared<std.sync.Mutex<Option<inkpipe.discovery.Downloads>>>, database: str): http.App
+    needs { http.App, inkpipe.settings.Settings, inkpipe.jobs.Jobs, inkpipe.db.Native, std.Unsafe,
+        std.sys.Clock, std.sys.Process, std.sys.Random } {
+    defer inkpipe.discovery.close_downloads(move holder)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        let .Some(files) = assets else { return }
+        b.add(.Get, "/reader/search", READER_SEARCH)?
+        b.add(.Get, "/reader/jobs", READER_JOBS)?
+        b.add(.Get, files.wasm_path, READER_WASM)?
+        b.add(.Get, files.style_path, READER_CSS)?
+        for i in 0..files.scripts.len() { b.add(.Get, "/reader/${files.scripts[i].file}", READER_SCRIPT + i.to_u32())? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let .Some(files) = assets else { return http.App.handle(mut req) }
+        let route = req.route_id()
+        if route == READER_WASM {
+            return asset(files.wasm.clone(), "application/wasm")
+        }
+        if route == READER_CSS {
+            return asset(text_bytes(inkpipe.web.shell.READER_STYLE), "text/css; charset=utf-8")
+        }
+        if route >= READER_SCRIPT && route < READER_SCRIPT + files.scripts.len().to_u32() {
+            for i in 0..files.scripts.len() {
+                if (std.bytes.to_str(req.path()) ?? "") == "/reader/${files.scripts[i].file}" {
+                    return asset(text_bytes(files.scripts[i].body), "text/javascript; charset=utf-8")
+                }
+            }
+            return http.Response.status(404)
+        }
+        if route == READER_SEARCH || route == READER_JOBS {
+            if !inkpipe.settings.local_request(req) { return inkpipe.settings.no_store(http.Response.status(403)) }
+            return data(limits, req, holder, database, route == READER_SEARCH)
+        }
+        page(files, limits, req, holder, database) ?? http.App.handle(mut req)
+    }
+}
+
+priv fn asset(move bytes: Vec<u8>, kind: str) -> http.Response {
+    http.Response.bytes(200, move bytes)
+        .with_header("Content-Type", kind)
+        .with_header("Cache-Control", "public, max-age=31536000, immutable")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// The page's address, when it is one the reader draws and this request may have it.
+priv fn reader_url(req: http.Request) -> Option<str> {
+    if !(req.method() is .Get) && !(req.method() is .Head) { return .None }
+    let path = std.bytes.to_str(req.path()) ?? return .None
+    if path != "/search" && path != "/jobs" { return .None }
+    let query = std.bytes.to_str(req.query()) ?? return .None
+    let url = if query == "" { path.clone() } else { "${path}?${query}" }
+    // Titles stay private to local pages, and a link from another site asks no provider.
+    if !inkpipe.web.reader.owns(url) || !inkpipe.settings.local_request(req) || inkpipe.discovery.from_another_site(req) {
+        return .None
+    }
+    .Some(move url)
+}
+
+priv fn page(files: ReaderAssets, limits: inkpipe.discovery.ProviderLimits, req: http.Request,
+    holder: std.sync.Shared<std.sync.Mutex<Option<inkpipe.discovery.Downloads>>>, database: str) -> Option<http.Response>
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let url = reader_url(req) ?? return .None
+    let jobs = inkpipe.web.reader.path_of(url) == "/jobs"
+    let status = 200u16
+    let search = inkpipe.web.reader.Search {}
+    if !jobs {
+        let found = inkpipe.discovery.search_for_reader(limits, req, holder) ?? return .None
+        status = found.status
+        search = shown(found)
+    }
+    let props = inkpipe.web.reader.Props {
+        url: url.clone(), search: move search, jobs: reader_jobs(),
+        unread: unread(database),
+    }
+    let src = files.wasm_path.clone()
+    let island = web.render_html { v =>
+        v.mount(inkpipe.web.reader.app().with(props.clone()), web.MountOptions {
+            src, build_id: inkpipe.web.reader.BUILD, class: "island",
+        })
+    }
+    let host = std.text.ascii_lower_str(req.header("Host") ?? "")
+    let origin = "http://${host}"
+    let scripts = Vec<str>.new()
+    for i in 0..files.scripts.len() { scripts.push("${origin}/reader/${files.scripts[i].file}") }
+    let connects = [
+        "${origin}${files.wasm_path}", "${origin}/reader/search", "${origin}/reader/jobs", "${origin}/api/jobs",
+        "${origin}/api/jobs/active", "ws://${host}/api/jobs/ws",
+    ]
+    let policy = inkpipe.web.shell.reader_policy(origin, files.style_path, scripts.view_of(), connects)
+    let document = inkpipe.web.shell.ReaderDocument {
+        title: inkpipe.web.reader.title(url),
+        stock: inkpipe.web.reader.stock(url),
+        plain: inkpipe.web.reader.plain(url),
+        style: files.style_path.clone(),
+        boot: "/reader/${files.scripts[0].file}",
+    }
+    .Some(inkpipe.web.shell.reader_page(status, document, move island, policy))
+}
+
+/// The data the reader fetches after a page change, in the framework's binary form.
+priv fn data(limits: inkpipe.discovery.ProviderLimits, req: http.Request,
+    holder: std.sync.Shared<std.sync.Mutex<Option<inkpipe.discovery.Downloads>>>, database: str, searching: bool) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let answer = inkpipe.web.reader.Answer { build: inkpipe.web.reader.BUILD.clone(), unread: unread(database) }
+    let jobs = reader_jobs()
+    answer.jobs_unavailable = jobs.unavailable
+    answer.jobs_notice = jobs.notice.clone()
+    if searching {
+        // Another site's link reaches the search page, never this address.
+        answer.search = match inkpipe.discovery.search_for_reader(limits, req, holder) {
+            .Some(found) => shown(found),
+            .None => inkpipe.web.reader.Search {
+                phase: inkpipe.web.reader.FAILED.clone(),
+                message: "These results expired. Load the releases again.",
+            },
+        }
+    }
+    inkpipe.settings.no_store(asset_free(web.encode(answer)))
+}
+
+priv fn asset_free(move bytes: Vec<u8>) -> http.Response {
+    http.Response.bytes(200, move bytes).with_header("Content-Type", "application/octet-stream")
+}
+
+priv fn unread(database: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } {
+    let count = inkpipe.watches.unread_alerts(database)
+    if count > 0 { count.to_u64() } else { 0 }
+}
+
+priv fn reader_jobs() -> inkpipe.web.reader.Jobs needs { inkpipe.jobs.Jobs, std.sys.Clock } {
+    let read = inkpipe.jobs.reader_jobs()
+    let jobs = Vec<inkpipe.web.reader.Job>.new()
+    for job in read.jobs {
+        jobs.push(inkpipe.web.reader.Job {
+            id: job.id.value,
+            title: job.title.clone(),
+            stage: inkpipe.store.stage_name(job.stage),
+            percent: inkpipe.web.reader.whole_percent(job.progress),
+            error: job.error.clone() ?? "",
+            started_ms: job.started_at,
+        })
+    }
+    inkpipe.web.reader.Jobs { jobs: move jobs, unavailable: read.unavailable, notice: read.notice.clone(), now_ms: read.now_ms }
+}
+
+/// A search as the reader shows it, worded as the search page words it.
+priv fn shown(found: inkpipe.discovery.Searched) -> inkpipe.web.reader.Search {
+    let search = inkpipe.web.reader.Search { query: found.query.clone(), phase: inkpipe.web.reader.RESULTS.clone() }
+    match found.found {
+        .Idle => search.phase = inkpipe.web.reader.IDLE.clone(),
+        .Unconfigured => search.phase = inkpipe.web.reader.UNCONFIGURED.clone(),
+        .Failed { message } => {
+            search.phase = inkpipe.web.reader.FAILED.clone()
+            search.message = message.clone()
+        },
+        .Empty => (),
+        .Listed { list, token, all, notice } => search.results = results_of(list, token, all, notice),
+    }
+    move search
+}
+
+priv fn results_of(list: inkpipe.discovery.ResultList, token: str, all: bool, notice: str) -> inkpipe.web.reader.Results {
+    let rows = Vec<inkpipe.web.reader.Row>.new()
+    for i in 0..list.shown.len() {
+        let item = list.shown[i].clone()
+        let age = inkpipe.web.shell.release_age(list.now_ms, item.publish_date)
+        let (relative, date): (str, str) = match age {
+            .Some(found) => (found.relative.clone(), found.full.clone()),
+            .None => ("", ""),
+        }
+        let owned: Option<inkpipe.domain.ReleaseOwnership> = if i < list.owned.len() { list.owned[i].clone() } else { .None }
+        let library = match owned {
+            .Some(hit) => "In Komga: ${hit.series_name}, ${hit.books_count} ${if hit.books_count == 1 { "book" } else { "books" }}",
+            .None => "",
+        }
+        rows.push(inkpipe.web.reader.Row {
+            title: item.title.clone(),
+            size: inkpipe.web.shell.format_size(item.size),
+            seeders: "${item.seeders}",
+            tone: inkpipe.web.shell.seeder_tone(item.seeders),
+            indexer: item.indexer.clone(),
+            age: move relative,
+            date: move date,
+            categories: std.text.join(item.categories, ", "),
+            owned: library,
+            available: i < list.links.len() && list.links[i] != "",
+        })
+    }
+    let folders = Vec<inkpipe.web.reader.Folder>.new()
+    for (value, label) in inkpipe.web.shell.folder_options(list.picker) {
+        folders.push(inkpipe.web.reader.Folder { value: value.clone(), label: label.clone() })
+    }
+    let picker = inkpipe.web.reader.Picker { folders: move folders, listed: list.picker.folders is .Some(_) }
+    match list.picker.problem {
+        .Some(.Unconfigured) => picker.unconfigured = true,
+        .Some(.ListFailed { message }) => picker.failure = message.clone(),
+        .Some(.NewName { .. }) | .None => (),
+    }
+    inkpipe.web.reader.Results {
+        rows: move rows, token: token.clone(), profile: list.profile.clone(), picker: move picker,
+        notice: notice.clone(), all,
+    }
+}

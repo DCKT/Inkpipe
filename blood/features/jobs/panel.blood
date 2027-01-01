@@ -79,3 +79,24 @@ fn current_panel() -> inkpipe.web.shell.JobsPanel needs { Jobs, std.sys.Clock } 
     if owner is .Unlockable { panel.notice = LOCK_FAILED.clone() }
     move panel
 }
+
+/// The jobs as the Wasm reader shows them, read as the panel reads them.
+pub struct ReaderJobs {
+    pub jobs: Vec<inkpipe.store.Job> = [],
+    pub unavailable: bool = false,
+    pub notice: str = "",
+    pub now_ms: i64 = 0,
+}
+
+pub fn reader_jobs() -> ReaderJobs needs { Jobs, std.sys.Clock } {
+    let owner = Jobs.claim()
+    let found = ReaderJobs { now_ms: std.sys.Clock.wall().ns / 1_000_000 }
+    try { found.jobs = Jobs.list()? } catch {
+        JobFailure.Unavailable => found.unavailable = true,
+        JobFailure.Busy => found.unavailable = true,
+        JobFailure.NotOwner => found.unavailable = true,
+    }
+    if owner is .Elsewhere { found.notice = READ_ONLY.clone() }
+    if owner is .Unlockable { found.notice = LOCK_FAILED.clone() }
+    move found
+}

@@ -1,0 +1,83 @@
+namespace inkpipe.web.shell
+
+// The document around the Wasm reader, its content policy and the framework's scripts.
+
+/// The reader's own rules. The island's wrapper takes no box, so the body's grid places the
+/// navigation, panel and main column as on any other page.
+pub const READER_STYLE: str = ".island { display: contents; }\n.island-plain { margin-left: auto; font-size: .875rem; }\n"
+
+/// The way out of a page that has stopped: a server-rendered page of the same address.
+pub struct ReaderDocument {
+    pub title: str,
+    pub stock: str,
+    pub plain: str,
+    /// Where `READER_STYLE` is served.
+    pub style: str,
+    /// Where the framework's boot script is served.
+    pub boot: str,
+}
+
+/// `island` is the framework's rendering of the reader, which escapes all it was given.
+pub fn reader_page(status: u16, page: ReaderDocument, move island: str, policy: str) -> http.Response {
+    let name = inkpipe.domain.name()
+    let body = """
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+      <title>${html_escape(page.title)}</title>
+      <link rel="stylesheet" href="${STYLE_URL}">
+      <link rel="stylesheet" href="${page.style}">
+      <noscript><link rel="stylesheet" href="${NOSCRIPT_URL}"></noscript>
+      <script type="module" src="${page.boot}"></script>
+    </head>
+    <body data-stock="${page.stock}">
+      <a class="skip rev" data-stock="overview" href="#content">Skip to content</a>
+      <header class="top" data-stock="overview">
+        <a class="brand" href="/">${name}</a>
+        <a class="island-plain" href="${html_escape(page.plain)}">Plain page</a>
+      </header>
+      ${island}
+    </body>
+    </html>
+    """
+    page_response(status, move body).with_header("Content-Security-Policy", policy)
+}
+
+/// `scripts` and `connects` are exact addresses. Wasm may be compiled, and nothing else may
+/// run from text.
+pub fn reader_policy(origin: str, style: str, scripts: [str], connects: [str]) -> str {
+    let styles = sources(origin, [STYLE_URL, STILL_URL, NOSCRIPT_URL])
+    styles.push(" ${origin}${style}")
+    let fonts = sources(origin, [DELA_URL, KANJI_URL, ARCHIVO_URL])
+    let images = sources(origin, [RAMP_URL])
+    "default-src 'none'; script-src ${std.text.join(std.slice.to_vec(scripts), " ")} 'wasm-unsafe-eval'; connect-src ${std.text.join(std.slice.to_vec(connects), " ")}; style-src ${styles}; font-src ${fonts}; img-src ${images}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+/// One of the framework's scripts, as its package embeds it.
+pub struct ReaderScript {
+    pub file: str,
+    pub body: str,
+}
+
+/// Boot first. Boot loads the other two by these names, from its own directory.
+pub fn reader_scripts() -> Vec<ReaderScript> fails { std.NotFound } {
+    let out = Vec<ReaderScript>.new()
+    for url in [web.runtime.boot_url(""), web.runtime.net_url(""), web.runtime.host_url("")] {
+        let file = url[1..url.len()].clone()
+        let found = web.runtime.lookup(file) ?? fail std.NotFound {}
+        out.push(ReaderScript { file: file.clone(), body: found.body.clone() })
+    }
+    out
+}
+
+/// The folder list of a picker: each value with what it reads as.
+pub fn folder_options(picker: FolderPicker) -> Vec<(str, str)> {
+    let out = Vec<(str, str)>.new()
+    if picker.folders is .Some(folders) {
+        let shown = labels(folders.view_of())
+        for i in 0..folders.len() { out.push((folders[i].clone(), shown[i].clone())) }
+    }
+    out
+}

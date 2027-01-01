@@ -1,0 +1,222 @@
+namespace inkpipe.server
+
+priv const HOSTILE: str = "<img src=x onerror=alert(1)> 日本語の長い題名"
+
+/// A stand-in `reader.wasm` that carries this build's name.
+priv fn stand_in(data: str) -> ReaderAssets needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.write_text("${data}/reader.wasm", "\0asm${inkpipe.web.reader.BUILD}")?
+    match reader_assets(.Some(data.clone())) {
+        .Ok(found) => move found,
+        .Err(why) => { assert why == ""; ReaderAssets { wasm: [], wasm_path: "", style_path: "", scripts: [] } },
+    }
+}
+
+/// Answers one search with a release whose links carry the provider's key.
+priv fn release_once(listener: std.os.Fd) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let _ = provider_head(mut socket)?
+        let body = "[{\"title\":\"<img src=x onerror=alert(1)> 日本語の長い題名\",\"guid\":\"one\",\"size\":1572864,\"seeders\":30,\"indexer\":\"fixture-prowlarr idx\",\"publishDate\":\"2026-12-30T00:00:00Z\",\"magnetUrl\":\"magnet:?xt=urn:btih:aaaa\",\"downloadUrl\":\"http://127.0.0.1:1/dl?apikey=fixture-prowlarr\",\"categories\":[{\"id\":7000,\"name\":\"Books\"}]}]"
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+        socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)?
+    } catch { _ => assert false }
+}
+
+priv fn header_of(reply: str, name: str) -> str {
+    let head = reply[0..(reply.find("\r\n\r\n") ?? reply.len())].clone()
+    for line in std.text.split(head, "\r\n") {
+        let text = line.clone()
+        let colon = text.find(":") ?? continue
+        if text[0..colon].eq_ignore_ascii_case(name) { return text[colon + 1..text.len()].trim().clone() }
+    }
+    ""
+}
+
+/// The reply without what differs between any two answers.
+priv fn steady(reply: str) -> str {
+    let out = ""
+    for line in std.text.split(reply, "\r\n") {
+        let text = line.clone()
+        if !text.starts_with("Date:") && !text.starts_with("date:") { out.push("${text}\r\n") }
+    }
+    out
+}
+
+/// What a browser without the reader asks for, and the addresses the reader would add.
+priv fn plain_answers(port: u16, wasm_path: str) -> Vec<str> needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let out = Vec<str>.new()
+    for target in ["/", "/search", "/search?q=dune", "/search?q=dune&plain=1", "/jobs", "/latest", "/reader/search?q=dune",
+        "/reader/jobs", wasm_path.clone(), "/nowhere"] {
+        out.push(steady(get(port, target)).replace(":${port}", ":PORT"))
+    }
+    out
+}
+
+test "with the switch off every page, header and policy is as without the reader" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-reader-off")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let wasm_path = stand_in(data)?.wasm_path.clone()
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        let before = Vec<str>.new()
+        let first = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move first)
+        let port = std.sys.Net.local_port(first)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes,
+            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.enabled_downloads(snapshots.share())),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent,
+            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}), inkpipe.watches.Badge(database) } {
+            // Finished, so that the second server's start does not change it.
+            let job = inkpipe.jobs.Jobs.create(HOSTILE)?
+            assert inkpipe.jobs.Jobs.update(job.id, inkpipe.store.JobUpdate { stage: .Some(.Done), progress: .Some(100.0) })?
+            scope {
+                let server = fork { run_converting_server(first, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                before = plain_answers(port, wasm_path)
+            }
+        }
+        std.sys.Fs.remove("${data}/stop")?
+        let second = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move second)
+        let other = std.sys.Net.local_port(second)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes,
+            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.enabled_downloads(snapshots.share())),
+            ReaderPages(Option<ReaderAssets>.None, inkpipe.discovery.ProviderLimits {},
+                inkpipe.discovery.enabled_downloads(snapshots.share()), database),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, ReaderConcurrent,
+            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}), inkpipe.watches.Badge(database) } {
+            scope {
+                let server = fork { run_converting_server(second, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let after = plain_answers(other, wasm_path)
+                assert after.len() == before.len()
+                for i in 0..before.len() { assert after[i] == before[i] }
+            }
+        }
+    }
+}
+
+test "with the switch on Search and Jobs carry the reader, under its guards and policy" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-reader-on")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let files = stand_in(data)?
+        let wasm_path = files.wasm_path.clone()
+        let style_path = files.style_path.clone()
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes,
+            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.enabled_downloads(snapshots.share())),
+            ReaderPages(.Some(move files), inkpipe.discovery.ProviderLimits {},
+                inkpipe.discovery.enabled_downloads(snapshots.share()), database),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, ReaderConcurrent,
+            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}), inkpipe.watches.Badge(database) } {
+            let _ = inkpipe.jobs.Jobs.create(HOSTILE)?
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                point_at(port, provider_port)?
+
+                let jobs = get(port, "/jobs")
+                assert jobs.starts_with("HTTP/1.1 200 ") && jobs.contains("data-bw-island=\"inkpipe-reader\"")
+                assert jobs.contains("data-bw-src=\"${wasm_path}\"") && jobs.contains("data-bw-build=\"${inkpipe.web.reader.BUILD}\"")
+                assert jobs.contains("&lt;img src=x") && !jobs.contains("<img")
+                assert jobs.contains("href=\"/jobs?plain=1\">Plain page</a>")
+                assert header_of(jobs, "cache-control") == "no-store"
+                let origin = "http://127.0.0.1:${port}"
+                let policy = header_of(jobs, "content-security-policy")
+                let boot = "${origin}${web.runtime.boot_url("/reader")}"
+                let net = "${origin}${web.runtime.net_url("/reader")}"
+                let host = "${origin}${web.runtime.host_url("/reader")}"
+                assert policy.starts_with("default-src 'none'; script-src ${boot} ${net} ${host} 'wasm-unsafe-eval'; connect-src ${origin}${wasm_path} ${origin}/reader/search ${origin}/reader/jobs ${origin}/api/jobs ${origin}/api/jobs/active ws://127.0.0.1:${port}/api/jobs/ws; style-src ")
+                assert !policy.contains("'unsafe-eval'") && !policy.contains("unsafe-inline") && !policy.contains("*") && !policy.contains("'self'; connect")
+                assert policy.ends_with("base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+                let wasm = get(port, wasm_path)
+                assert header_of(wasm, "content-type") == "application/wasm"
+                assert header_of(wasm, "cache-control") == "public, max-age=31536000, immutable"
+                assert header_of(wasm, "x-content-type-options") == "nosniff"
+                assert header_of(get(port, style_path), "content-type") == "text/css; charset=utf-8"
+                for url in [web.runtime.boot_url("/reader"), web.runtime.net_url("/reader"), web.runtime.host_url("/reader")] {
+                    let script = get(port, url)
+                    assert script.starts_with("HTTP/1.1 200 ") && header_of(script, "content-type") == "text/javascript; charset=utf-8"
+                }
+
+                // Not the reader: a plain page, Anna's Archive, another Host, another site.
+                for target in ["/search?plain=1", "/search?source=annas", "/"] {
+                    assert !get(port, target).contains("data-bw-island")
+                }
+                for headers in ["Host: evil.example", "Host: 127.0.0.1:${port}\r\nSec-Fetch-Site: cross-site",
+                    "Host: 127.0.0.1:${port}\r\nOrigin: http://evil.example"] {
+                    let refused = get_as(port, "/jobs", headers)
+                    assert !refused.contains("data-bw-island") && !refused.contains("&lt;img")
+                    assert get_as(port, "/reader/jobs", headers).starts_with("HTTP/1.1 403 ")
+                    assert get_as(port, "/reader/search?q=x", headers).starts_with("HTTP/1.1 403 ")
+                }
+                let followed_link = text_wire(port, followed(port, "/search?q=dune", "cross-site", "navigate", "document"))?
+                assert followed_link.contains("You followed a link from another site") && !followed_link.contains("data-bw-island")
+
+                let provided = fork { release_once(provider) }
+                let page = get(port, "/search?q=dune")
+                std.tasks.Task.join_ok(move provided)
+                assert page.starts_with("HTTP/1.1 200 ") && page.contains("data-bw-island")
+                assert page.contains("&lt;img src=x") && !page.contains("<img")
+                assert page.contains("1.5 MB") && page.contains("action=\"/download\"")
+                // Neither the key nor a target reaches the page, its props included.
+                let hidden_key = std.enc.hex_str(std.bytes.of_str("fixture-prowlarr").view_of())
+                let hidden_link = std.enc.hex_str(std.bytes.of_str("urn:btih").view_of())
+                assert !page.contains("fixture-prowlarr") && !page.contains(hidden_key)
+                assert !page.contains("urn:btih") && !page.contains(hidden_link)
+            }
+        }
+    }
+}
+
+test "a reader of another build, or none, is refused" {
+    provide { std.sys.SystemFs } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-reader-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        assert reader_assets(.None) is .Err(_)
+        assert reader_assets(.Some(data.clone())) is .Err(_)
+        for content in ["", "\0asm inkpipe-reader-000000000000", "not wasm ${inkpipe.web.reader.BUILD}"] {
+            std.sys.write_text("${data}/reader.wasm", content)?
+            assert reader_assets(.Some(data.clone())) is .Err(_)
+        }
+    }
+}
+
+// Net and host are the pinned commit's `js/*.min.js` byte for byte. Boot is the same commit's
+// boot with its two imports renamed to the hashed names, as its own package does.
+test "the framework's scripts are served unmodified" {
+    let scripts = inkpipe.web.shell.reader_scripts()?
+    let digests = Vec<str>.new()
+    for script in scripts { digests.push(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(script.body).view_of()))) }
+    assert digests[0] == "d9caaf5012af455f214ea800b218570eaf8642c313faf9152ec3b0f81efc9f1a"
+    assert digests[1] == "fbf1ab349b114d8d9609e6c7aa94fc47b88b50791088cc6ad7bd56c23274a18a"
+    assert digests[2] == "92b47b098b684803b1031bee98939d07d0e57a6373bbe341d3253f6c35ca7356"
+}
