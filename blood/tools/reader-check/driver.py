@@ -136,7 +136,9 @@ class World:
 
 
 class Browser:
-    def __init__(self):
+    def __init__(self, timing=False):
+        """`timing` draws frames as soon as they are asked for and keeps no accessibility tree,
+        so that neither adds to what is timed."""
         self.profile = tempfile.mkdtemp(prefix='inkpipe-reader-chrome-')
         args = [CHROME, '--remote-debugging-pipe', '--headless=new', '--user-data-dir=' + self.profile,
                 '--disable-sync', '--disable-component-update', '--no-default-browser-check', '--no-first-run',
@@ -144,6 +146,8 @@ class Browser:
                 '--disable-gpu', '--disable-breakpad', '--disable-extensions', '--disable-background-networking',
                 '--disable-default-apps', '--no-proxy-server', '--disable-domain-reliability',
                 '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1280,900', 'about:blank']
+        if timing:
+            args[1:1] = ['--disable-frame-rate-limit', '--disable-gpu-vsync']
         read, self.w = os.pipe()
         self.r, write = os.pipe()
 
@@ -159,7 +163,7 @@ class Browser:
         self.version = self.call('Browser.getVersion')['product']
         target = self.call('Target.createTarget', url='about:blank')['targetId']
         self.session = self.call('Target.attachToTarget', targetId=target, flatten=True)['sessionId']
-        for domain in ['Page', 'Runtime', 'Network', 'DOM', 'Log', 'Performance', 'Accessibility']:
+        for domain in ['Page', 'Runtime', 'Network', 'DOM', 'Log', 'Performance'] + ['Accessibility'] * (not timing):
             self.call(domain + '.enable')
         self.viewport(1280, 900)
 

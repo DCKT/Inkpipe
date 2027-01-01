@@ -1,4 +1,4 @@
-import gzip, json, re, statistics, subprocess, sys, time
+import gzip, json, os, re, statistics, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import *
@@ -19,85 +19,114 @@ def condition(b, profile):
                downloadThroughput=profile['down'], uploadThroughput=profile['up'])
 
 
+# Both editions are timed with this process's clock, from the input to a frame drawn after the
+# content is in the document. A screenshot of one corner is answered once such a frame exists.
+def frame(b):
+    b.call('Page.captureScreenshot', format='png', clip=dict(x=0, y=0, width=16, height=16, scale=1))
+
+
+def contentful(b, loader):
+    return any(e['name'] == 'firstContentfulPaint' and e['loaderId'] == loader for e in b.of('Page.lifecycleEvent'))
+
+
+def painted(b, start, marks, before=None):
+    """Milliseconds from `start` until each of `marks` has been drawn. With `before`, the
+    content is looked for in the document that replaces that one."""
+    out, waiting = [], list(marks)
+    loader = None
+    while waiting:
+        assert clock() - start < 90, (waiting, b.logs()[-3:])
+        if before and loader is None:
+            current = b.loader()
+            # A new document is on screen only after its first contentful paint.
+            loader = current if current != before and contentful(b, current) else None
+        if (not before or loader) and b.node(waiting[0]):
+            frame(b)
+            out.append((clock() - start) * 1000)
+            waiting.pop(0)
+        else:
+            b.pump(0.002)
+    return out
+
+
 def hydrated(b):
     return b.node('.island[data-bw-hydrated] #jobs-live')
 
 
-def timed(b, act, check):
-    start = clock()
-    act()
-    end = start + 60
-    while clock() < end:
-        if check():
-            return (clock() - start) * 1000
-        b.pump(0.002)
-    raise TimeoutError(str(b.logs()[-3:]))
-
-
-def paint(b):
-    marks = {}
-    for e in b.of('Page.lifecycleEvent'):
-        if e['name'] in ('init', 'firstContentfulPaint'):
-            marks[(e['loaderId'], e['name'])] = e['timestamp']
-    loader = b.loader()
-    return (marks[(loader, 'firstContentfulPaint')] - marks[(loader, 'init')]) * 1000
-
-
 def loaded(b):
-    loader = b.loader()
-    return any(e['name'] == 'load' and e['loaderId'] == loader for e in b.of('Page.lifecycleEvent'))
+    return any(e['name'] == 'load' and e['loaderId'] == b.loader() for e in b.of('Page.lifecycleEvent'))
+
+
+def live(b, start, new):
+    while not (hydrated(b) if new else loaded(b)):
+        assert clock() - start < 90, b.logs()[-3:]
+        b.pump(0.002)
+    return (clock() - start) * 1000
+
+
+JOBS = '.jobs-page #jobs-list li'
+ROWS = ['main tbody tr', 'main .picks .tray']
 
 
 def run(world, new, profile):
-    b = Browser()
+    b = Browser(timing=True)
     try:
         b.call('Page.setLifecycleEventsEnabled', enabled=True)
         condition(b, profile)
         out = {}
-        ready = (lambda: hydrated(b)) if new else (lambda: loaded(b))
-        for name, path, marker in [('jobs', '/jobs', '#jobs-list'), ('search', QUERY, 'tbody tr')]:
-            b.open('about:blank'); b.pump(0.2); b.call('Network.clearBrowserCache'); b.events.clear()
+
+        def visit(name, path, marks, labels, cold=True):
+            b.open('about:blank'); b.pump(0.3)
+            if cold:
+                b.call('Network.clearBrowserCache')
+            b.events.clear()
+            before = b.loader()
             start = clock()
             b.open(world.url(path))
-            while not (b.node(marker) and ready()):
-                assert clock() - start < 60, (name, b.logs()[-3:])
-                b.pump(0.002)
-            out[f'first visit {name}: ready'] = (clock() - start) * 1000
+            for label, value in zip(labels, painted(b, start, marks, before)):
+                out[f'{name}: {label}'] = value
+            out[f'{name}: controls live'] = live(b, start, new)
             b.pump(1.0)
-            out[f'first visit {name}: first paint'] = paint(b)
-        # A repeat visit, with assets cached.
-        b.open('about:blank'); b.pump(0.2); b.events.clear()
-        start = clock(); b.open(world.url(QUERY))
-        while not (b.node('tbody tr') and ready()):
-            assert clock() - start < 60
-            b.pump(0.002)
-        out['repeat visit search: ready'] = (clock() - start) * 1000
-        b.pump(1.5)
 
-        def leave(selector, marker):
-            # The link is in view, so the click alone is timed.
+        visit('first visit jobs', '/jobs', [JOBS], ['content'])
+        visit('first visit search', QUERY, ROWS, ['first row', 'all rows'])
+        visit('repeat visit search', QUERY, ROWS, ['first row', 'all rows'], cold=False)
+
+        def step(act, marks):
+            # Only today's pages replace the document.
+            before = None if new else b.loader()
+            start = clock()
+            act()
+            values = painted(b, start, marks, before)
+            if not new:
+                live(b, start, new)
+            b.pump(1.0)
+            return values
+
+        def press(selector):
             b.call('DOM.scrollIntoViewIfNeeded', nodeId=b.wait(selector)); b.pump(0.4)
-            before = b.loader()
-            check = (lambda: b.node(marker)) if new else (lambda: b.loader() != before and loaded(b) and b.node(marker))
-            value = timed(b, lambda: b.press(selector), check)
-            b.pump(1.0)
-            return value
+            return lambda: b.press(selector)
 
-        out['page change search to jobs'] = leave('.jobs-slot h2 a', '.jobs-page')
-        out['page change jobs to search'] = leave('nav a[href="/search"]', 'main input#q')
-        before = b.loader()
-        b.wait('input#q')
-        check = (lambda: b.node('tbody tr')) if new else (lambda: b.loader() != before and loaded(b) and b.node('tbody tr'))
-        out['new search'] = timed(b, lambda: b.search('dune'), check)
-        b.pump(1.0)
-        before = b.loader()
-        check = (lambda: b.node('.jobs-page') is not None and not b.node('tbody tr') and b.node('.jobs-page')) if new else (lambda: b.loader() != before and b.node('.jobs-page'))
-        b.call('DOM.scrollIntoViewIfNeeded', nodeId=b.wait('.jobs-slot h2 a')); b.pump(0.3)
-        b.press('.jobs-slot h2 a'); b.wait('.jobs-page'); b.pump(1.0)
-        before = b.loader()
-        check = (lambda: b.node('tbody tr')) if new else (lambda: loaded(b) and b.node('tbody tr'))
-        out['back to results'] = timed(b, b.back, check)
+        out['page change search to jobs'], = step(press('.jobs-slot h2 a'), [JOBS])
+        out['page change jobs to search'], = step(press('nav a[href="/search"]'), ['main input#q'])
+        b.wait('input#q'); b.pump(0.3)
+        out['new search: first row'], out['new search: all rows'] = step(lambda: b.search('dune'), ROWS)
+        step(press('.jobs-slot h2 a'), [JOBS])
+        out['back to results: first row'], out['back to results: all rows'] = step(b.back, ROWS)
         return out
+    finally:
+        b.close()
+
+
+def overhead():
+    """What the screenshot that ends each timing costs on an idle page."""
+    b = Browser(timing=True)
+    try:
+        b.pump(0.5)
+        values = []
+        for _ in range(20):
+            start = clock(); frame(b); values.append((clock() - start) * 1000)
+        return statistics.median(values)
     finally:
         b.close()
 
@@ -121,7 +150,7 @@ def sizes(world, new):
     return seen
 
 
-def stable(world, rounds=100):
+def stable(world, rounds):
     """Memory and DOM size over repeated page changes and searches in one document."""
     b = Browser()
     try:
@@ -141,7 +170,7 @@ def stable(world, rounds=100):
             b.press('.jobs-slot h2 a'); b.wait('.jobs-page'); b.pump(0.05)
             b.press('nav a[href="/search"]'); b.wait('main input#q'); b.pump(0.05)
             b.search(f'dune {i}'); b.wait('tbody tr'); b.pump(0.05)
-            if i in (1, 10, 25, 50, 75, 100):
+            if i in (1, 10, 50, 100, rounds) or i % 250 == 0:
                 b.pump(0.5); sample(i)
         documents = [r for r in b.of('Network.requestWillBeSent') if r.get('type') == 'Document']
         print('documents loaded:', len(documents), '| sockets opened:', len(b.of('Network.webSocketCreated')),
@@ -164,15 +193,16 @@ try:
     for new in (False, True):
         print('sizes', 'new' if new else 'today', json.dumps(sizes(worlds[new], new)))
     chosen = sys.argv[2:] or [*PROFILES, 'stable']
+    print(f'screenshot alone: {overhead():.0f} ms; load {os.getloadavg()[0]:.1f}')
     if 'stable' in chosen:
-        stable(worlds[True])
+        stable(worlds[True], int(os.environ.get('ROUNDS', 100)))
     for label in [name for name in chosen if name != 'stable']:
         results = {False: {}, True: {}}
         for i in range(RUNS):
             for new in ([False, True] if i % 2 == 0 else [True, False]):
                 for key, value in run(worlds[new], new, PROFILES[label]).items():
                     results[new].setdefault(key, []).append(value)
-        print('==', label, f'(medians of {RUNS}, ms: today / new; range)')
+        print('==', label, f'(medians of {RUNS}, ms: today / new; range; load {os.getloadavg()[0]:.1f})')
         for key in results[False]:
             a, b_ = results[False][key], results[True][key]
             print(f'{key:34s} {statistics.median(a):8.0f} [{min(a):.0f}-{max(a):.0f}]   {statistics.median(b_):8.0f} [{min(b_):.0f}-{max(b_):.0f}]', flush=True)

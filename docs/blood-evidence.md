@@ -846,3 +846,28 @@ reviewer ran `blood pkg fetch`, `check`, `lint`, `test` and `build` with it: eac
 workspace, so nothing was built on the wrong version. `gates.sh` and the Makefile now select 0.0.28
 by name. Still open: `release/package.sh` and `tools/smoke-native.sh` use whatever is in `dist/`, and
 `BUILD.txt` does not record the Blood version. The gate and CI build before they package.
+
+## Wasm reader prototype
+
+[How to try it and what it does](blood-wasm-ui.md).
+
+- A fresh Claude Opus returned **revise** on `43fd8d985f`: no exploitable, data-losing or switch-off
+  defect. Its logs and probes were in `/private/tmp/inkpipe-wasm-review.Vj1qh4`.
+- What it confirmed by running it: the Chrome check at 56/56; the packaged smoke with the reader off and
+  on; hostile titles, indexers, categories, job names and folder names shown as text and nothing
+  executed, both server-rendered and after a search in the page; `innerHTML` received the title only
+  inside two attributes, escaped; an open page reloading once to a new build after an upgrade; 503 for a
+  fifth concurrent reader search, and a free slot after aborts; and a trap with a clear pending sending
+  one `DELETE`.
+- Its findings: today's pages and the reader were timed to different events; remote titles did reach
+  `template.innerHTML`, against what the page said; a comment claimed a test that did not exist; a
+  restart with the switch off left open pages dead; two mutations survived ("Force clear active" wired to
+  the completed endpoint, and the `/reader/search` lane removed); the island carried the whole job
+  history; the keyboard's place was lost after a clear; one check was redundant; and the documents
+  missed the heap's lack of a plateau (1.11 to 13.6 MB over 4,500 changes), `reader.wasm` in the release
+  runbook and `run-reader` in the Blood README.
+- All were confirmed and fixed in `75185a4bb8` and the commits after it. The redundant check was
+  `from_another_site`: it needs `Sec-Fetch-Site` to be `cross-site` or `same-site`, and `local_request`
+  refuses every value but `same-origin` and `none`. The fixes have not been reviewed.
+- Not checked by the review: CI and the Linux artifacts (never run on these commits), a real device or
+  network, screen readers, reduced motion, and browsers other than Chrome.
