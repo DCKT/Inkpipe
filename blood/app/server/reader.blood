@@ -4,11 +4,11 @@ namespace inkpipe.server
 // for local requests. Every other request, and anything the reader cannot show, is answered
 // by the application beneath, as when it is off.
 
-priv const READER_SEARCH: u32 = 700
-priv const READER_JOBS: u32 = 701
-priv const READER_WASM: u32 = 702
-priv const READER_CSS: u32 = 703
-priv const READER_SCRIPT: u32 = 704
+priv const READER_SEARCH: u32 = 900
+priv const READER_JOBS: u32 = 901
+priv const READER_WASM: u32 = 902
+priv const READER_CSS: u32 = 903
+priv const READER_SCRIPT: u32 = 904
 
 priv const MAX_WASM: u64 = 4_000_000
 

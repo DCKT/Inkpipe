@@ -33,6 +33,8 @@ pub struct State {
     pub scroll: f32 = 0.0
     /// Where to scroll once the fetched results are in.
     pub restore: f32 = 0.0
+    /// Where the next frame scrolls to.
+    pub settle: f32 = 0.0
     pub search_request: u64 = 0
     pub head_request: u64 = 0
     pub clear_request: u64 = 0
@@ -64,6 +66,7 @@ pub enum Msg {
     Beat
     Visible(bool)
     Clock(i64)
+    Settle
 }
 
 /// The two addresses the page renders itself.
@@ -150,6 +153,8 @@ fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.every("beat", std.time.millis(BEAT_MS), .Beat)
     sub.visible { shown => .Visible(shown) }
     sub.clock("age") { now => .Clock(now.epoch_ms) }
+    // The next frame: the new page is then in the document, and tall enough to scroll.
+    sub.frame("settle") { _ => .Settle }
 }
 
 priv fn cancel_search(mut s: State, mut c: web.Cmds<Msg>) {
@@ -222,11 +227,12 @@ priv fn visit(mut s: State, url: str, pushed: bool, mut c: web.Cmds<Msg>) {
         s.announce = "Jobs"
     }
     s.scroll = now
+    s.settle = now
     c.set_title(title(url))
     c.set_attr(.Doc("body"), "data-stock", stock(url))
     c.set_attr(.Doc("a.island-plain"), "href", plain(url))
-    c.focus_target(.Id(web.Id.root().child("heading")), prevent_scroll: true)
-    c.scroll_to(0.0, now)
+    c.focus_target(.Select("h1"), prevent_scroll: true)
+    c.request_frame("settle")
 }
 
 priv fn submit(mut s: State, payload: str, mut c: web.Cmds<Msg>) {
@@ -301,7 +307,8 @@ priv fn answered(mut s: State, id: u64, move result: Result<web.Response, web.Ne
                 s.search = answer.search.clone()
                 s.announce = spoken(s.search)
                 s.scroll = s.restore
-                if s.restore > 0.0 { c.scroll_to(0.0, s.restore) }
+                s.settle = s.restore
+                if s.restore > 0.0 { c.request_frame("settle") }
             } else if answer.jobs_unavailable {
                 s.jobs.unavailable = true
             }
@@ -319,6 +326,8 @@ priv fn socket(mut s: State, move event: web.SocketEvent, mut c: web.Cmds<Msg>) 
         .Open { .. } => {
             s.connection = LIVE
             s.synced = false
+            // Replaced at once, so that a shown "disconnected" goes away.
+            s.beat += 1
             // After a break the server may be another build, or no longer own the jobs.
             if s.connected_before && s.head_request == 0 {
                 s.head_request = c.fetch(web.Request.get("/reader/jobs")).raw()
@@ -358,7 +367,7 @@ pub fn reduce(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if url == s.url {
                 // The link to the page itself, such as "Try again", reloads it.
                 if path_of(url) == "/search" { load(mut s, mut c) }
-                c.focus_target(.Id(web.Id.root().child("heading")), prevent_scroll: true)
+                c.focus_target(.Select("h1"), prevent_scroll: true)
                 return
             }
             s.pushing = true
@@ -392,5 +401,9 @@ pub fn reduce(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             c.clock("age")
         },
         .Clock(now) => s.jobs.now_ms = now,
+        .Settle => {
+            c.scroll_to(0.0, s.settle)
+            s.scroll = s.settle
+        },
     }
 }

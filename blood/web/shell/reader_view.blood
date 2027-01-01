@@ -4,7 +4,7 @@ namespace inkpipe.web.shell
 
 /// The reader's own rules. The island's wrapper takes no box, so the body's grid places the
 /// navigation, panel and main column as on any other page.
-pub const READER_STYLE: str = ".island { display: contents; }\n.island-plain { margin-left: auto; font-size: .875rem; }\n"
+pub const READER_STYLE: str = ".island { display: contents; }\n.island-plain { align-self: flex-end; margin-inline-start: auto; padding: 0 .75rem .6rem 0; font-size: .75rem; white-space: nowrap; }\n@media (max-width: 63.999rem) { .island-plain { margin-inline-start: 0; align-self: center; padding: 0 .5rem; } }\n"
 
 /// The way out of a page that has stopped: a server-rendered page of the same address.
 pub struct ReaderDocument {

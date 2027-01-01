@@ -171,7 +171,12 @@ test "a reconnection asks the server whether the page still holds" {
     t.send(.Socket(.Open { protocol: "" }))
     assert t.fetches().len == 0
     t.send(.Socket(.Closed { code: 1006, reason: "", clean: false }))
+    let beat = t.state().beat
+    t.send(.Beat)
+    // Nothing moves while the socket is down, so the styles reveal the loss.
+    assert t.state().beat == beat
     t.send(.Socket(.Open { protocol: "" }))
+    assert t.state().beat > beat
     assert t.fetches().len == 1 && t.fetches()[0].1.url == "/reader/jobs"
 }
 
