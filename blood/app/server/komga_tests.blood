@@ -931,8 +931,7 @@ test "a staggered silent cover burst asks four times, three at once, and is then
                 }
                 settle("${data}/held-3")
                 // Well before the first times out: no fourth request, and other pages answer.
-                std.sys.Clock.sleep(std.time.millis(500))
-                assert !exists("${data}/held-4")
+                stays_absent("${data}/held-4")
                 assert get(port, "/settings").starts_with("HTTP/1.1 200 ")
                 assert std.tasks.Task.join_ok(move first) == 502
                 let timed_out = 1u64
@@ -952,6 +951,15 @@ test "a staggered silent cover burst asks four times, three at once, and is then
             }
         }
     }
+}
+
+/// Watches for half a second that a mark does not appear.
+priv fn stays_absent(path: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } {
+    for _ in 0..10u64 {
+        assert !exists(path)
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    assert !exists(path)
 }
 
 /// Asks until the server refuses without asking Komga. A cover that had to wait for the
