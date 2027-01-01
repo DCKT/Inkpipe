@@ -31,14 +31,13 @@ run:
 		INKPIPE_DATA_DIR="$$scratch/data" PORT="$(PORT)" INKPIPE_KCC_BINARY="$(KCC_BINARY)" \
 		INKPIPE_ASSET_DIR="$(CURDIR)/release/assets" ./dist/inkpipe-server
 
-# The same with the Wasm reader on. WASM_CC is a clang with the wasm32 backend, WASM_LD is wasm-ld.
+# The same with the Wasm reader on. tools/wasm-toolchain.sh finds its compiler and linker.
 run-reader:
 	@test -x "$(KCC_BINARY)" || { echo "Missing $(KCC_BINARY): run make -C blood kcc" >&2; exit 1; }
-	@test -n "$(WASM_CC)" -a -n "$(WASM_LD)" || { echo "Set WASM_CC and WASM_LD" >&2; exit 1; }
 	blood --frozen build inkpipe.server.main -o dist/inkpipe-server
 	@scratch=$$(cd "$$(mktemp -d)" && pwd -P) && echo "Data directory: $$scratch/data" && \
 		mkdir "$$scratch/assets" && cp release/assets/* "$$scratch/assets/" && \
-		BLOOD_CC="$(WASM_CC)" BLOOD_WASM_LD="$(WASM_LD)" tools/reader-wasm.sh "$$scratch/assets/reader.wasm" && \
+		env -u BLOOD_CC -u BLOOD_WASM_LD tools/reader-wasm.sh "$$scratch/assets/reader.wasm" && \
 		INKPIPE_DATA_DIR="$$scratch/data" PORT="$(PORT)" INKPIPE_KCC_BINARY="$(KCC_BINARY)" \
 		INKPIPE_ASSET_DIR="$$scratch/assets" INKPIPE_WASM_UI=1 ./dist/inkpipe-server
 

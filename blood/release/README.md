@@ -21,6 +21,11 @@ KCC handles RAR in the converter process. `assets/` holds the unmodified
 place. The server unit points `INKPIPE_ASSET_DIR` at them, and pages still work
 without scripts.
 
+`assets/reader.wasm` is the [Wasm reader prototype](../../docs/blood-wasm-ui.md) of
+Search and Jobs. It is off unless `/etc/inkpipe/blood.env` sets `INKPIPE_WASM_UI=1`.
+If the server cannot use the file, it says so at startup and serves the usual pages.
+After switching it off, reload any tab left open on Search or Jobs.
+
 From the directory where you downloaded the tarball and its checksum, set
 `archive` to the downloaded filename and verify both checksum files.
 

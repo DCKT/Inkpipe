@@ -114,15 +114,21 @@ file dist/inkpipe-web.wasm
 
 ### One command
 
-| Command                  | Does                                                                      |
-| ------------------------ | ------------------------------------------------------------------------- |
-| `make -C blood run`      | Builds and starts the server with a new data directory (`PORT`, 3000)     |
-| `make -C blood check`    | `blood check` and `blood lint`                                             |
-| `make -C blood test`     | Builds the test child and runs the tests (`FILTER=text` for some of them) |
-| `make -C blood gates`    | [`tools/gates.sh`](tools/gates.sh) `full` (`MODE=quick` while working)    |
+| Command                    | Does                                                                      |
+| -------------------------- | ------------------------------------------------------------------------- |
+| `make -C blood run`        | Builds and starts the server with a new data directory (`PORT`, 3000)     |
+| `make -C blood run-reader` | The same with the [Wasm reader](../docs/blood-wasm-ui.md) on              |
+| `make -C blood check`      | `blood check` and `blood lint`                                            |
+| `make -C blood test`       | Builds the test child and runs the tests (`FILTER=text` for some of them) |
+| `make -C blood gates`      | [`tools/gates.sh`](tools/gates.sh) `full` (`MODE=quick` while working)    |
 
 On macOS `gates` keeps an idle machine awake until it ends, because a pause of a few seconds
 fails timed tests. Closing the lid still sleeps the Mac.
+
+Packaging ([release/package.sh](release/package.sh)) needs the Wasm reader built beside the
+binaries: `tools/reader-wasm.sh dist/reader.wasm`. It and `run-reader` need a clang with the
+wasm32 backend and `wasm-ld`; [tools/wasm-toolchain.sh](tools/wasm-toolchain.sh) says where they
+are looked for.
 
 None of them compiles KCC. `tools/smoke-native.sh` and `tools/sqlite-checks.sh` are the
 same scripts CI runs.

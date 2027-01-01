@@ -40,14 +40,7 @@ kcc=${INKPIPE_KCC_BINARY:-$blood/dist/bin/kcc-rust}
 [[ -x $kcc && -x $blood/dist/bin/kcc-rust ]] ||
   refuse "the KCC binary is missing: $kcc. Build it once with: make -C blood kcc"
 if [[ $mode = full ]]; then
-  if [[ -n ${WASI_SDK:-} ]]; then
-    wasm_cc=${WASM_CC:-$WASI_SDK/bin/clang}
-    wasm_ld=${WASM_LD:-$WASI_SDK/bin/wasm-ld}
-  else
-    wasm_cc=${WASM_CC:-$HOME/Library/Android/sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang}
-    rust_host=$(rustc -vV | sed -n 's/^host: //p')
-    wasm_ld=${WASM_LD:-$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/gcc-ld/wasm-ld}
-  fi
+  . "$blood/tools/wasm-toolchain.sh"
   [[ -x $wasm_cc ]] || refuse "the Wasm toolchain is missing: no clang at $wasm_cc. Set WASI_SDK, or WASM_CC and WASM_LD"
   [[ -x $wasm_ld ]] || refuse "the Wasm toolchain is missing: no wasm-ld at $wasm_ld. Set WASI_SDK, or WASM_CC and WASM_LD"
   blood_source=${BLOOD_SOURCE:-/private/tmp/inkpipe-blood-v0.0.28}

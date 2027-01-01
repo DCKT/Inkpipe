@@ -2,7 +2,7 @@
 # Usage: tools/reader-check/run.sh [check|measure [PROFILE...]]
 # Builds the server and the Wasm reader into a temporary directory and drives the installed
 # Chrome against them with synthetic providers on loopback. Not part of the gates: it needs
-# macOS, Google Chrome and Python 3. BLOOD_CC and BLOOD_WASM_LD as for reader-wasm.sh.
+# macOS, Google Chrome and Python 3. It finds the Wasm tools as reader-wasm.sh does.
 # check takes an optional part (pages, fallbacks). measure takes profiles
 # (unthrottled, 'slow phone', remote, stable).
 set -euo pipefail
