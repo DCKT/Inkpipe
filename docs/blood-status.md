@@ -23,7 +23,7 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   14 s) and Tests (run 53047644447). The converter cache missed there, built and tested from source and
   saved; a cache hit has not been seen.
 
-- **Blood 0.0.28** is pinned, reviewed at `80cfc2da98` and passed hosted CI at `6d0523e87d`: Blood
+- **Blood 0.0.28** is pinned (the tools select it by name, since the Mac's default may differ), reviewed at `80cfc2da98` and passed hosted CI at `6d0523e87d`: Blood
   workspace (run 53128874969, 316/316 and every later step, with the first converter cache hit),
   Linux artifacts on both architectures (run 53128874980) and Tests (run 53128874966). See
   [the evidence](blood-evidence.md#blood-0028-upgrade).
@@ -36,7 +36,8 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   Mac awake for a gate (`caffeinate -i`). `gates.sh` now does that on macOS, though closing the
   lid still sleeps it.
 - The cover gate now waits for four timeouts, so three slow covers or one Komga pause cost only
-  those covers. Not reviewed, and the full gate has not run on it.
+  those covers. Reviewed at `ca1d07e433`: no defect in the product change, one test that depended on
+  timing, since fixed. Hosted CI has not run it.
 
 ## Branch and pull request
 

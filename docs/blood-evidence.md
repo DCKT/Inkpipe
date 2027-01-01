@@ -763,7 +763,7 @@ The owner approved it on 2027-01-01.
 
 The gate now goes quiet after four consecutive timeouts of different covers instead of three, with
 still at most three probes at once. The streak has a third bit in the packed word, below the quiet
-deadline and above the two bits of pending probes. Not reviewed; the full gate has not run on it.
+deadline and above the two bits of pending probes. Its review is at the end of this section.
 
 Tests changed because the rule did:
 
@@ -775,7 +775,7 @@ Tests changed because the rule did:
   probe start": after one timeout a third probe may now start.
 - New: "a long silence spills into neither the pending probes nor the quiet time".
 - "four silent thumbnails" (was three): the fourth is still asked, and three more after an answer. It
-  has `@timeout(ms: 60_000)`, since eight silent covers of 4 s outlast the default 30 s.
+  has `@timeout(ms: 60_000)`, since seven silent covers of 4 s and the quiet time outlast the default 30 s.
 - The staggered burst now expects four requests, the fourth only after the first timeout, refusal
   within three timeouts, and another page answering meanwhile.
 
@@ -799,16 +799,41 @@ its expiry only frees a responder.
 
 Four slow covers with no answer between them, or a pause longer than about 16 s, still refuse the
 rest until the page is loaded again after 10 s. A single cover that timed out is still not asked for
-again for 5 minutes.
+again for 5 minutes. The 16 s hold when several covers are asked for at once; one connection asking
+in turn would take about 32 s (reasoned, not measured).
+
+Gates and review on 2027-01-01:
+
+- The full gate on `cce098b933` stopped at `blood lint`: the burst test had a fixed sleep in its
+  body. `ca1d07e433` moved it into a helper, and the full gate passed there
+  (`/private/tmp/inkpipe-gate5.HNzJQb/full`): five suites at 318/318, Bun tests 1,082/1,082.
+- A fresh Claude Opus at medium effort returned revise at `ca1d07e433`. It found no defect in the
+  product change, the Bun test or `gates.sh`, and confirmed the table on a native server, at most
+  three requests at Komga and no harm to other features. With three browsers on a silent Komga, 14
+  of 108 covers were answered "Too many library requests", against none before.
+- Blocking: the burst test depended on timing. On a throttled CPU (`taskpolicy -b`) it failed 6 of 6
+  on correct code, because the watch for a fourth request could outlast the first 3 s timeout. That
+  timeout is now 6 s: 6 of 6 in the reviewer's copy and 3 of 3 here, throttled.
+- The burst test alone does not catch a fourth probe at once, because the lane also allows three.
+  Two unit tests do.
 
 ### The gates keep the Mac awake
 
 On macOS `gates.sh` starts `caffeinate -i -w` on its own process and nothing else changes: it is not
 a step, and the clean-up never signals the script's own group. It does not stop a closed lid from
-sleeping the Mac. Not reviewed.
+sleeping the Mac. The same review covered it and found no defect.
 
 A copy of the script with stub `blood` and `bun` and a private lock was run: passing, failing, HUP,
 INT and TERM to the script, INT and TERM to its group, and KILL. One `caffeinate` was there during
 each run and none after it, and apart from KILL, which cannot be trapped, no step or lock was left.
 With a stub `uname` saying Linux it was not called; without it on `PATH` the run passed; a pipe
 reading the output closed when the script ended.
+
+### Blood 0.0.30 as the Mac's default
+
+On 2027-01-01 another of the owner's agents installed Blood 0.0.30 and made it the default. Its
+launcher does not follow our workspace pin, so the first gate on `cce098b933` refused to start. The
+reviewer ran `blood pkg fetch`, `check`, `lint`, `test` and `build` with it: each refused this
+workspace, so nothing was built on the wrong version. `gates.sh` and the Makefile now select 0.0.28
+by name. Still open: `release/package.sh` and `tools/smoke-native.sh` use whatever is in `dist/`, and
+`BUILD.txt` does not record the Blood version. The gate and CI build before they package.
