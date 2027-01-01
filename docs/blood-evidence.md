@@ -569,9 +569,12 @@ At the owner's request, the owner's Codex session (GPT-6.3 Astra, high effort) r
 51 Bun test cases that duplicate named Blood tests, in `fe6fbbdec49e`. Its draft
 removed 140; it restored 89 after a second look. The baseline had 1,132 cases and
 1,081 remain, in 62 files. It reported `bun run test` 1,081/1,081, typecheck, lint
-and `format:check` passing. The Blood tests check the Blood implementation, so these
-51 behaviours are no longer checked against the Bun code, which is still the active
-runtime.
+and `format:check` passing. The Blood tests check the Blood implementation, not
+the Bun code, which is still the active runtime. A reviewer mutated that Bun code 28
+times: the remaining tests caught 19. Nothing now checks, in Bun, `cleanTitle` for a
+`v01` marker, the `.cbr` and `.pdf` extensions and repeated spaces; case in title
+matching; the values of `formatSize`; and `formatRelativeTime` at 360 to 364 days.
+Restoring those is an open owner decision.
 
 Removed cases and the Blood test that covers each group, as it reported them (line
 numbers are those of `1fa7b093f3`):
@@ -671,3 +674,60 @@ CSP, and logged the same lines apart from timings. Shutdown with clients attache
 
 Not rechecked on 0.0.28: the variadic C call problem behind the system curl, and the browser host's
 push gap in a real browser.
+
+### The first full gate at `80cfc2da98`
+
+The first full run (`/private/tmp/inkpipe-0028.zEUubu/full`) failed: suites 1 and 2 passed 316/316
+and suite 3 had 315/316, so later steps did not run. The test was "one thumbnail that never answers
+costs one cover, however fast the others and after a reload" (`komga_tests.blood:1043`, `9 != 1`).
+A second run on the same commit (`full-2`) passed, with five suites at 316/316 and every later step.
+The log does not say which shelf or which statuses. Ten whole suites alternating between 0.0.25 and
+0.0.28 did not reproduce it.
+
+The owner's Codex session diagnosed it. The test's fake Komga answered one connection at a time.
+One connection holding an unfinished request head then stalls the covers queued behind it past
+their timeout, and after three the health gate refuses the rest: 9 of 12 missing, as in the gate.
+This was forced on `7719f5aa77`, `d6be5c24b2` (both 0.0.25) and `80cfc2da98`, so neither the
+upgrade nor `303a930c3e` is needed for it. With a fake that answers side by side, the same unfinished
+connection costs only the silent cover. What stalled the fake during the gate run is not proven.
+
+The same Codex session wrote the fix, `6957944498`, which changes only the test: an unfinished
+request stays open during it, and four responders answer side by side, one for that request and one
+for each cover that may run. With one responder the test fails; with four it passes. Four mutations
+were each caught: a silent cover asked for twice, its refusal removed, a second missing cover, and
+the health gate closing after one timeout. It passed three of three runs alone and three of three
+beside moderate load. The full gate and the review of `6957944498` are recorded with its push.
+
+### Review of the 0.0.28 batch
+
+A fresh Claude Opus at medium effort approved `80cfc2da980d598d906cdc50efdad3eeede7089a`, without
+the failure above, with no blocking finding. Its own run passed: the quick gate, one uncached suite
+(316/316), native and Wasm builds, packaging and the bundle smoke. A 0.0.25 server and this one
+answered 245 requests alike apart from port and date. It confirmed at most one wake handle per
+thread, and caught a leaked socket, file, pipe and poller by mutation on macOS. Its findings:
+
+- Some Bun code lost its only test (see [Bun test cleanup](#bun-test-cleanup)).
+- On macOS a poller leaked only when a lane is full, or when a client leaves while queued, would be
+  missed. One `defer` covers those paths today, and the Linux test should see it.
+- `features/convert/server.blood` opens one poller per server lifetime and never closes it. It
+  predates this batch and has no practical effect.
+
+### Slow covers and the health gate
+
+Measured on a native build of `80cfc2da98` with a loopback Komga that answers side by side, and a
+client holding six connections that does not retry. Time spent waiting for a place or a probe does
+not count against the 8 s cover timeout: 18 covers of 7 s each all showed, in 42 s.
+
+| Case, 36 covers                | First load | Reload after 11 s |
+| ------------------------------ | ---------- | ----------------- |
+| 0.2 to 2 s, a few of 5 to 7 s  | 36 shown   |                   |
+| One cover of 10 s              | 35         | 35                |
+| Three covers of 10 s, apart    | 33         | 33                |
+| Three covers of 10 s, together | 6          | 33                |
+| No answer for the first 9 s    | 0          | 33                |
+
+In the last two rows a reload before 10 s changes nothing, and the three covers stay blank for
+5 minutes. The legacy server has no cover timeout or health gate. A candidate change, quiet after
+four timeouts instead of three, showed 33 of 36 on the first load in both rows. It makes a silent
+Komga take 16 s instead of 8 s to be given up on, and needs the gate's tests and README changed. It
+is not applied or reviewed.

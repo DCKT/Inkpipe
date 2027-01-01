@@ -25,8 +25,10 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 
 ## Waiting for review
 
-- Blood is pinned to **0.0.28** in local commits on `blood/wave-2`. Not reviewed, not pushed, and
-  hosted CI has not run it. See [the evidence](blood-evidence.md#blood-0028-upgrade).
+- Blood is pinned to **0.0.28** on `blood/wave-2`. Approved by review at
+  `80cfc2da98`. Hosted CI has not run it. See [the evidence](blood-evidence.md#blood-0028-upgrade).
+- Its first full gate failed one cover test and the second passed on the same commit. The cause is
+  in the test's fake Komga, fixed in `6957944498`.
 
 ## Branch and pull request
 
@@ -42,13 +44,17 @@ Not started and not approved:
 - Restart policy for real use (the units have none; legacy Compose uses `unless-stopped`).
 - A distinct user for `inkpipe-blood.service`: `DynamicUser=yes` resolves to the static account.
 - LAN or public exposure. Until decided, ingress stays on loopback.
-- Wasm UI architecture: Blood's canvas toolkit, or Blood Wasm driving the DOM.
+- Wasm UI architecture: Blood's canvas toolkit, or Blood Wasm driving the DOM. A
+  [blood-web spike](blood-wasm-spike.md) recommends a reversible two-page DOM prototype, with
+  rollout blocked on recovery after a Wasm trap.
 - Wasm UI: whether a small handwritten JavaScript bridge is allowed. Today none is.
 - Never run: the runbook on a real Ubuntu host, GNU tar in the backup steps, a real telemetry
   collector, `gates.sh` interruption on Linux.
 
 Smaller findings from reviews, none blocking:
 
+- A few Bun behaviours lost their only test in the duplicate cleanup: title cleaning, case in title
+  matching, and size formatting. Restoring them is an owner decision.
 - Interrupting `gates.sh` cannot reach a process in a group of its own whose parent already exited. A
   runner that catches TERM, starts such a group and exits leaves a process after the lock is released
   (6 of 6 with a stub; never with the real Blood runner in 27 interruptions).
@@ -56,6 +62,9 @@ Smaller findings from reviews, none blocking:
 - `systemd-analyze verify` can exit 0 despite warnings. The start and restart checks carry the proof.
 - Interrupting the backup block in zsh leaves a private `.partial.` directory.
 - The crowd admission test detects steady slot leaks, not rare ones.
+- Three covers that each take more than 8 s in the three running places, or one Komga pause of
+  that length, leave the rest of a library page blank until it is reloaded 10 s later, and those
+  three blank for 5 minutes. Reproduced; not changed. See the evidence.
 - Every library page reads the whole Komga series list. Read `elapsedMs` for `/komga` in the F3
   rehearsal logs before considering a cache.
 
@@ -68,7 +77,7 @@ built from source.
 
 - **2026-12-31: a full WebAssembly UI, seamless and fast.** Not started. The shipped UI is
   server-rendered HTML.
-- 2026-12-31: upgrade Blood to 0.0.28. Done locally, waiting for review.
+- 2026-12-31: upgrade Blood to 0.0.28. Done and reviewed.
 - 2026-12-31: ship htmx until the new UI replaces it.
 - 2026-12-31: cache the converter in CI tests only.
 - 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as
