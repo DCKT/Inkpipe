@@ -99,7 +99,7 @@ kcc_before=$(shasum -a 256 "$blood/dist/bin/kcc-rust")
 if [[ $mode = full ]]; then
   planned='version pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
     test-child lint suite-1 suite-2 suite-3 suite-4 suite-5 bun-test
-    http-proof wasm-web wasm-preview native-build sqlite-recovery sqlite-ledger
+    http-proof wasm-web reader-wasm wasm-preview native-build sqlite-recovery sqlite-ledger
     ci-smoke package bundle-smoke forward-guard dirty-guard kcc-unchanged tree-unchanged'
 else
   planned='version pkg-fetch lockfile bun-install check format-check bun-lint bun-typecheck diff-check
@@ -296,6 +296,10 @@ wasm_web() {
   file dist/inkpipe-web.wasm | grep -F WebAssembly
 }
 
+reader_wasm() {
+  BLOOD_CC="$wasm_cc" BLOOD_WASM_LD="$wasm_ld" "$blood/tools/reader-wasm.sh" "$blood/dist/reader.wasm"
+}
+
 wasm_preview() {
   local preview="$logs/preview"
   mkdir -p "$preview/source"
@@ -407,6 +411,7 @@ if [[ $mode = full ]]; then
   start bun-test in_repo bun run test
   start http-proof in_blood blood --frozen build inkpipe.platform.http.main -o dist/inkpipe-http-proof
   start wasm-web wasm_web
+  start reader-wasm reader_wasm
   start native-build native_build
   start sqlite-recovery "$blood/tools/sqlite-checks.sh" recovery
   start sqlite-ledger "$blood/tools/sqlite-checks.sh" ledger

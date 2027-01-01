@@ -23,7 +23,7 @@ trap 'exit 1' INT TERM
 for name in inkpipe-server inkpipe-watcher kcc-rust inkpipe-ready; do
   test -x "$bundle/bin/$name" || { echo "Missing executable: $name" >&2; exit 1; }
 done
-for name in htmx.min.js sse.js ws.js LICENSES.txt; do
+for name in htmx.min.js sse.js ws.js reader.wasm LICENSES.txt; do
   test -s "$bundle/assets/$name" || { echo "Missing asset: $name" >&2; exit 1; }
 done
 
@@ -55,6 +55,7 @@ start_server() {
   : > "$scratch/port"
   env -i PATH="$scratch/path" HOME="$scratch" INKPIPE_DATA_DIR="$data" PORT="${1:-0}" \
     INKPIPE_KCC_BINARY="$bundle/bin/kcc-rust" INKPIPE_ASSET_DIR="$bundle/assets" \
+    INKPIPE_WASM_UI="${wasm_ui:-}" \
     "$bundle/bin/inkpipe-server" > "$scratch/port" &
   server=$!
   await_file "$scratch/port" "$server"
@@ -128,6 +129,12 @@ fi
 start_watcher
 
 request --fail "$base/api/watches" | jq -e '.watches == []'
+# Off by default: no page names the reader.
+request --fail "$base/jobs" -o "$scratch/jobs.html"
+if grep -Fq '/reader/' "$scratch/jobs.html"; then
+  echo 'The Wasm reader is on without INKPIPE_WASM_UI=1' >&2
+  exit 1
+fi
 for name in htmx.min.js sse.js ws.js; do
   request --fail "$base/$name" -o "$scratch/asset"
   cmp "$scratch/asset" "$bundle/assets/$name"
@@ -175,6 +182,24 @@ request --fail "$base/api/settings/export" |
   jq -e '.general.publicUrl == "https://books.example.invalid" and .kcc.engine == "kcc-rust"'
 stop_process "$watcher"
 watcher=
+stop_process "$server"
+server=
+
+# Switched on, the packaged server accepts the packaged reader and serves all it names.
+wasm_ui=1
+start_server
+request --fail "$base/jobs" -o "$scratch/jobs.html"
+assets=$(grep -oE '/reader/[A-Za-z0-9._-]+\.(wasm|css|js)' "$scratch/jobs.html" | sort -u)
+test "$(grep -c '\.wasm$' <<<"$assets")" = 1
+for path in $assets; do
+  request --fail "$base$path" -o "$scratch/asset"
+  if [[ $path = *.wasm ]]; then cmp "$scratch/asset" "$bundle/assets/reader.wasm"; fi
+  if [[ $path = */blood-boot-* ]]; then
+    for script in $(grep -oE 'blood-(net|host)\.[0-9a-f]+\.js' "$scratch/asset" | sort -u); do
+      request --fail "$base/reader/$script" -o /dev/null
+    done
+  fi
+done
 stop_process "$server"
 server=
 echo 'Extracted artifact startup, conversion, shutdown and restore passed'

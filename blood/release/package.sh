@@ -44,6 +44,12 @@ install -m 755 "$binaries/inkpipe-server" "$binaries/inkpipe-watcher" "$stage/bi
 install -m 755 "$binaries/bin/kcc-rust" "$blood/release/inkpipe-ready" "$stage/bin/"
 install -m 644 "$blood/release/systemd/"* "$stage/systemd/"
 install -m 644 "$blood/release/assets/"* "$stage/assets/"
+# The Wasm reader, built by tools/reader-wasm.sh. The server refuses one of other sources.
+reader=$(sed -n 's/^pub const BUILD: str = "\(.*\)"$/\1/p' "$blood/web/reader/build_id.blood")
+test -n "$reader"
+LC_ALL=C grep -qaF "$reader" "$binaries/reader.wasm" ||
+  { echo "Build $reader first: tools/reader-wasm.sh $binaries/reader.wasm" >&2; exit 1; }
+install -m 644 "$binaries/reader.wasm" "$stage/assets/"
 install -m 644 "$blood/release/README.md" "$stage/"
 kcc_version=$(env -i PATH= "$stage/bin/kcc-rust" --version)
 test "$kcc_version" = 'kcc-cli 0.1.0'
@@ -53,6 +59,8 @@ test "$kcc_version" = 'kcc-cli 0.1.0'
   printf 'KCC revision: %s\nKCC tree: %s\nKCC version: %s\n' \
     785c992d2ac32bd581e1d2e6c72bf36b0149c95c "$kcc_tree" "$kcc_version"
   printf 'Scripts: htmx.org 2.0.11, htmx-ext-sse 2.2.4, htmx-ext-ws 2.0.4 (0BSD, assets/LICENSES.txt)\n'
+  printf 'Wasm reader: %s, off unless INKPIPE_WASM_UI=1\n' "$reader"
+  printf 'blood-web revision: %s (MIT, assets/LICENSES.txt)\n' 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa
   for name in inkpipe-server inkpipe-watcher kcc-rust; do
     binary="$stage/bin/$name"
     printf '\n%s\n' "$name"

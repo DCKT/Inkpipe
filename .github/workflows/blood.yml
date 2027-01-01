@@ -177,6 +177,13 @@ jobs:
             -o dist/inkpipe-web.wasm
           file dist/inkpipe-web.wasm | grep -F 'WebAssembly'
 
+      - name: Build and check the Wasm reader
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.wasi.outcome == 'success' }}
+        run: |
+          BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \
+          BLOOD_WASM_LD="$RUNNER_TEMP/wasi-sdk/bin/wasm-ld" \
+            tools/reader-wasm.sh dist/reader.wasm
+
       - name: Compile the browser fixture using the pinned Blood preview host
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.wasi.outcome == 'success' }}
         run: |
