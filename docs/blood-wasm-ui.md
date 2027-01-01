@@ -3,7 +3,7 @@
 A prototype for the owner to try before deciding on a WebAssembly UI for the whole app. It uses
 [blood-web](https://github.com/anomalyco/blood-web) at `6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa`
 (MIT, its licence is in the bundle's `assets/LICENSES.txt`) and no handwritten JavaScript. It is
-**off by default**. An independent review returned it for changes; the fixes are not reviewed yet
+**off by default**. An independent review approved it at `a8460afb5d`, after returning it once
 ([evidence](blood-evidence.md#wasm-reader-prototype)).
 
 ## Try it
@@ -29,20 +29,20 @@ it on Jobs from a second tab; stop and restart the server; narrow the window.
 
 ## What works in the page, and what falls back
 
-| Action                                            | In the Wasm page                                                                                                        |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Search (Prowlarr)                                 | Yes, without reload, on today's GET addresses. A new search or leaving cancels the old one; a late answer is ignored    |
-| Back and forward                                  | Query, results and scroll position, for the last 8 addresses                                                            |
-| Loading, empty, failed, unconfigured, "Try again" | Yes                                                                                                                     |
-| Search and Jobs links                             | Without reload; title, heading focus and active section follow                                                          |
-| Job list and progress                             | Live over one `/api/jobs/ws` socket, reconnecting with backoff. The page carries the 50 listed jobs and counts the rest |
-| Clear completed, force clear                      | One `DELETE` to the guarded endpoint, never retried; a failure is shown, and the keyboard stays on the control          |
-| Download, save, batch download                    | Today's native form post, which leaves the page                                                                         |
-| Select all, clear retained results                | Full server page                                                                                                        |
-| Anna's Archive source                             | Full server page                                                                                                        |
-| Other sections                                    | Normal links                                                                                                            |
-| Scripts off, Wasm or scripts blocked              | Today's forms and links                                                                                                 |
-| Server restarted with the switch off              | The open page loads its plain page at the next request or reconnection                                                  |
+| Action                                            | In the Wasm page                                                                                                                          |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Search (Prowlarr)                                 | Yes, without reload, on today's GET addresses. A new search or leaving cancels the old one; a late answer is ignored                      |
+| Back and forward                                  | Query, results and scroll position, for the last 8 addresses                                                                              |
+| Loading, empty, failed, unconfigured, "Try again" | Yes                                                                                                                                       |
+| Search and Jobs links                             | Without reload; title, heading focus and active section follow                                                                            |
+| Job list and progress                             | Live over one `/api/jobs/ws` socket, reconnecting with backoff. The page carries the 50 listed jobs and counts the rest                   |
+| Clear completed, force clear                      | One `DELETE` to the guarded endpoint, never retried; a failure is shown, and the keyboard stays on the control                            |
+| Download, save, batch download                    | Today's native form post, which leaves the page                                                                                           |
+| Select all, clear retained results                | Full server page                                                                                                                          |
+| Anna's Archive source                             | Full server page                                                                                                                          |
+| Other sections                                    | Normal links                                                                                                                              |
+| Scripts off, Wasm or scripts blocked              | Today's forms and links                                                                                                                   |
+| Server restarted with the switch off              | The open page loads its plain page at the next request or reconnection. A reload on reconnection loses a half-typed query and ticked rows |
 
 Today's page has no sorting or filtering, so none was added. No partial-provider state exists: as
 today, only Komga ownership and folder-list failures are reported. Magnet links are not offered in
@@ -87,7 +87,10 @@ Recovery without a reload needs an upstream change or handwritten JavaScript.
 Apple M1 Pro, Chrome 159, loopback, synthetic data (60 releases, 8 finished jobs), medians of 7 runs
 alternating between the two UIs. The machine was shared (load 6 to 10). Both are timed with the same
 clock, from the input to a frame drawn after the content is in the document. "Controls live" is the one
-row that differs: the load event for today's pages, the end of hydration for the reader. Times in ms,
+row that differs: the load event for today's pages, the end of hydration for the reader. Chrome ran
+**without its 60 Hz frame limit and vsync**. On an ordinary display the unthrottled gain between
+Search and Jobs shrinks to between nothing and about one frame, which nobody will notice: with the
+normal frame rate the reviewer measured 36 / 35 and 42 / 29. Times in ms,
 today / reader; **bold** where the reader is slower.
 
 |                                     | Unthrottled   | Slow phone      | Remote        |
@@ -111,7 +114,8 @@ Slow phone: CPU 4x slower, 150 ms latency, 1.6 Mbit/s down. Remote: 80 ms, 10 Mb
 Chrome's emulation, not a device or a real link. Small gaps, unthrottled above all, are within the
 spread between runs.
 
-**Faster:** page changes, back, and a whole new result list. **Slower:** on a first visit the content
+**Faster:** page changes and a whole new result list on a slow phone or a remote link, and going back
+to results everywhere. **Slower:** on a first visit the content
 appears as soon, but what the page draws itself waits about twice as long on the slow phone; and on a
 repeat visit, or a new search on the slow phone, the first row shows a little later, because today's
 page paints rows as they arrive.
@@ -159,6 +163,10 @@ Repeat with `blood/tools/reader-check/run.sh measure` (`ROUNDS=1500` for the lon
 
 - A trap leaves a dead island (above).
 - The heap grows with use, without limit (above).
+- A page that reloads by itself, after the switch is turned off or after an upgrade, loses a half-typed
+  query and ticked rows.
+- If a clear is slow, focus jumps to its button when it ends, even while the reader is typing.
+- `tools/wasm-toolchain.sh` calls `rustc` even when `WASM_CC` and `WASM_LD` are both set.
 - The job socket carries no "jobs unavailable" or ownership notice. The page asks again only after
   reconnecting.
 - All result rows travel in the island's attributes, and the socket still sends every job.
@@ -168,7 +176,7 @@ Repeat with `blood/tools/reader-check/run.sh measure` (`ROUNDS=1500` for the lon
 
 1. Go on to the whole UI with blood-web, or not? It buys fast page changes and costs the first visit.
 2. Should the server compress? It would help today's pages too, and cut the reader's first visit to
-   about a third.
+   about a third of the bytes. Recommended as the next step.
 3. Is a trap that needs a reload acceptable? If not: ask upstream for recovery, or allow a small
    handwritten script. Nobody upstream was contacted.
 4. Should download and save move into the page, or stay native forms?

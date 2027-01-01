@@ -868,6 +868,16 @@ by name. Still open: `release/package.sh` and `tools/smoke-native.sh` use whatev
   runbook and `run-reader` in the Blood README.
 - All were confirmed and fixed in `75185a4bb8` and the commits after it. The redundant check was
   `from_another_site`: it needs `Sec-Fetch-Site` to be `cross-site` or `same-site`, and `local_request`
-  refuses every value but `same-origin` and `none`. The fixes have not been reviewed.
+  refuses every value but `same-origin` and `none`.
 - Not checked by the review: CI and the Linux artifacts (never run on these commits), a real device or
-  network, screen readers, reduced motion, and browsers other than Chrome.
+  network, screen readers, and browsers other than Chrome. With reduced motion the reader ran the same
+  animations as today's pages.
+- The full gate passed on `a8460afb5d`: five uncached suites at 341/341 and Bun 1,082/1,082
+  (`/private/tmp/inkpipe-wasm-ui.MubDcc`).
+- The same reviewer **approved** `a8460afb5d` on 2027-01-01. It repeated the slow-phone timings, saw no
+  remote text in a template with 44 hostile titles, got the same answers as `f8976ebc71` to 238 requests
+  with the switch off and the same refusals to 18 header variants with it on, and matched today's counts
+  and order with 81 jobs. It traced the disagreement on unthrottled timings to Chrome's frame limit.
+  Eight of its ten mutations were killed; the progress-bar key and the "same page" focus condition
+  survived. Its remaining findings are in the prototype's known problems.
+- Hosted CI passed on `a8460afb5d`: Blood workspace (run 53160132046, 341/341 on Linux amd64), Tests (run 53160131973) and Linux artifacts (run 53160132000: the reader build, then build and smoke on amd64 and arm64).

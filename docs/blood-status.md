@@ -5,6 +5,15 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 
 **Bun is still the active runtime.** Use the legacy app for normal work.
 
+## Paused
+
+The owner paused the project on 2027-01-01, after the Wasm prototype. Nothing is half done. To resume:
+
+1. Try the prototype: `make -C blood run-reader`, then `http://127.0.0.1:3000/search`.
+2. Recommended next step, not started: compress responses. It helps today's pages too.
+3. Then decide on the whole UI ([questions](blood-wasm-ui.md#for-the-owner)), and on the items under
+   [Open](#open).
+
 ## Done
 
 - C1 to C5, D1 to D7, E1, E2, E4, Telegram-only E5 and F1 are merged into `blood/wave-2`, each with an
@@ -28,7 +37,7 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   Linux artifacts on both architectures (run 53128874980) and Tests (run 53128874966). See
   [the evidence](blood-evidence.md#blood-0028-upgrade).
 
-## Waiting for review
+## Since then, on the same branch
 
 - Its first full gate failed one cover test and the second passed on the same commit. A
   weakness in the test's fake Komga was fixed in `6957944498`. The original cause is not proven: the
@@ -42,9 +51,7 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   architectures (run 53136869320).
 
 - The [Wasm reader prototype](blood-wasm-ui.md) (Search and Jobs, off unless `INKPIPE_WASM_UI=1`) is
-  built on this branch, in local commits after `f8976ebc71`. A review returned `43fd8d985f` for changes;
-  the fixes are [recorded](blood-evidence.md#wasm-reader-prototype) and not yet reviewed. Not pushed, no
-  hosted run.
+  approved at `a8460afb5d` and pushed. Hosted CI passed there: Blood workspace (run 53160132046, 341/341 on Linux amd64), Tests (run 53160131973) and Linux artifacts (run 53160132000: the reader build, then build and smoke on amd64 and arm64).
 
 ## Branch and pull request
 
@@ -60,9 +67,8 @@ Not started and not approved:
 - Restart policy for real use (the units have none; legacy Compose uses `unless-stopped`).
 - A distinct user for `inkpipe-blood.service`: `DynamicUser=yes` resolves to the static account.
 - LAN or public exposure. Until decided, ingress stays on loopback.
-- Wasm UI architecture: Blood's canvas toolkit, or Blood Wasm driving the DOM. A
-  [blood-web spike](blood-wasm-spike.md) recommends a reversible two-page DOM prototype, with
-  rollout blocked on recovery after a Wasm trap.
+- Wasm UI: whether the whole UI moves to blood-web, after the [prototype](blood-wasm-ui.md). Recovery
+  after a Wasm trap needs upstream or handwritten JavaScript.
 - Wasm UI: whether a small handwritten JavaScript bridge is allowed. Today none is.
 - Never run: the runbook on a real Ubuntu host, GNU tar in the backup steps, a real telemetry
   collector, `gates.sh` interruption on Linux.
@@ -98,7 +104,7 @@ built from source.
 - 2026-12-31: cache the converter in CI tests only.
 - 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as
   inspiration for the UI. After the upgrade, a Search and Jobs prototype with it, pinned to one
-  commit, is to be tried first ([built](blood-wasm-ui.md), its fixes awaiting review). The switch of the whole UI
+  commit, is to be tried first ([built and approved](blood-wasm-ui.md)). The switch of the whole UI
   is decided after it.
 - Ship the three unmodified htmx releases in the bundle. They are in `blood/release/assets`, so that
   packaging stays offline and reproducible.
