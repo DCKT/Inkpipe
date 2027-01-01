@@ -37,7 +37,9 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   lid still sleeps it.
 - The cover gate now waits for four timeouts, so three slow covers or one Komga pause cost only
   those covers. Reviewed at `ca1d07e433`: no defect in the product change, one test that depended on
-  timing, since fixed. Hosted CI has not run it.
+  timing, since fixed. Approved at `f8976ebc71`, where hosted CI passed: Blood workspace (run
+  53136869245, 318/318 on Linux amd64), Tests (run 53136869288) and Linux artifacts on both
+  architectures (run 53136869320).
 
 ## Branch and pull request
 

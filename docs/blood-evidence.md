@@ -820,6 +820,11 @@ Gates and review on 2027-01-01:
 
 - Approved at `f8976ebc71`, the commit that records the review. Its full gate passed
   (`/private/tmp/inkpipe-gate6.Tr5gKS/full`): five suites at 318/318 and Bun tests 1,082/1,082.
+- Hosted CI passed on `f8976ebc712016822580140c39c3e8af1570f66c`, with no skipped or failed step:
+  Blood workspace (run 53136869245, about 6 minutes, 318/318 on Linux amd64; the converter cache
+  missed as expected after the Makefile change, and a new verified converter was saved), Tests
+  (run 53136869288) and Blood Linux artifacts (run 53136869320, build and smoke on amd64 and arm64).
+  PR 6 is still a draft and unmerged.
 
 ### The gates keep the Mac awake
 
