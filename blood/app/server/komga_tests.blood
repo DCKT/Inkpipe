@@ -935,11 +935,9 @@ test "a staggered silent cover burst asks four times, three at once, and is then
                 stays_absent("${data}/held-4")
                 assert get(port, "/settings").starts_with("HTTP/1.1 200 ")
                 assert std.tasks.Task.join_ok(move first) == 502
-                let timed_out = 1u64
                 std.Vec.drain_with(move readers) { move reader =>
                     let status = std.tasks.Task.join_ok(move reader)
                     assert status == 502 || status == 503
-                    if status == 502 { timed_out += 1 }
                 }
                 // The fourth follows the first timeout, and its own ends the asking.
                 settle("${data}/held-4")

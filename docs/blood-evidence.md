@@ -808,7 +808,8 @@ Gates and review on 2027-01-01:
   body. `ca1d07e433` moved it into a helper, and the full gate passed there
   (`/private/tmp/inkpipe-gate5.HNzJQb/full`): five suites at 318/318, Bun tests 1,082/1,082.
 - A fresh Claude Opus at medium effort returned revise at `ca1d07e433`. It found no defect in the
-  product change, the Bun test or `gates.sh`, and confirmed the table on a native server, at most
+  product change, the Bun test or `gates.sh`, and confirmed on a native server the table's last two
+  rows and the silent Komga (not its other rows), at most
   three requests at Komga and no harm to other features. With three browsers on a silent Komga, 14
   of 108 covers were answered "Too many library requests", against none before.
 - Blocking: the burst test depended on timing. On a throttled CPU (`taskpolicy -b`) it failed 6 of 6
@@ -816,6 +817,9 @@ Gates and review on 2027-01-01:
   timeout is now 6 s: 6 of 6 in the reviewer's copy and 3 of 3 here, throttled.
 - The burst test alone does not catch a fourth probe at once, because the lane also allows three.
   Two unit tests do.
+
+- Approved at `f8976ebc71`, the commit that records the review. Its full gate passed
+  (`/private/tmp/inkpipe-gate6.Tr5gKS/full`): five suites at 318/318 and Bun tests 1,082/1,082.
 
 ### The gates keep the Mac awake
 
