@@ -39,6 +39,9 @@ pub struct State {
     pub head_request: u64 = 0
     pub clear_request: u64 = 0
     pub clear_error: str = ""
+    /// Which confirmation the clear in flight came from, and on which page.
+    pub clear_active: bool = false
+    pub clear_url: str = ""
     /// Counts finished clears, so that their open confirmations are drawn closed.
     pub cleared: u64 = 0
     pub connection: u8 = 0
@@ -254,6 +257,8 @@ priv fn clear(mut s: State, active: bool, mut c: web.Cmds<Msg>) {
     if s.clear_request != 0 { return }
     s.clear_error = ""
     let target = if active { "/api/jobs/active" } else { "/api/jobs" }
+    s.clear_active = active
+    s.clear_url = s.url.clone()
     s.clear_request = c.fetch(web.Request.delete(target)).raw()
 }
 
@@ -277,12 +282,21 @@ priv fn decoded(response: web.Response) -> Option<Answer> {
 priv fn answered(mut s: State, id: u64, move result: Result<web.Response, web.NetError>, mut c: web.Cmds<Msg>) {
     if id == s.clear_request {
         s.clear_request = 0
-        match result {
+        // The button was disabled and may be gone, which loses the keyboard's place.
+        let which = if s.clear_active { "last" } else { "first" }
+        let control = match result {
             .Ok(_) => {
                 s.cleared += 1
                 s.announce = "Jobs cleared"
+                "summary"
             },
-            .Err(error) => s.clear_error = "Could not clear jobs. ${net_failure(error)}",
+            .Err(error) => {
+                s.clear_error = "Could not clear jobs. ${net_failure(error)}"
+                "button"
+            },
+        }
+        if s.url == s.clear_url {
+            c.focus_target(.Select("#jobs .jobs-actions details:${which}-of-type ${control}"), prevent_scroll: true)
         }
         return
     }
@@ -314,6 +328,8 @@ priv fn answered(mut s: State, id: u64, move result: Result<web.Response, web.Ne
             }
         },
         .Err(.Aborted) => (),
+        // The server was restarted without the reader. Its plain page has none to ask again.
+        .Err(.Status(404, _)) => c.load(plain(s.url)),
         .Err(error) => if search {
             s.search = Search { query: s.search.query.clone(), phase: FAILED, message: net_failure(error) }
             s.announce = spoken(s.search)
@@ -337,6 +353,9 @@ priv fn socket(mut s: State, move event: web.SocketEvent, mut c: web.Cmds<Msg>) 
         .Text(text) => match frame(text) {
             .Snapshot { jobs } => {
                 s.jobs.jobs = move jobs
+                s.jobs.older_active = 0
+                s.jobs.older_finished = 0
+                s.jobs.older_failed = 0
                 s.jobs.unavailable = false
                 s.synced = true
             },

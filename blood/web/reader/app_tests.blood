@@ -193,3 +193,118 @@ test "addresses the page does not draw are left to the server" {
     assert !owns("/search?q=a&source=annas") && !owns("/search?plain=1") && !owns("/latest") && !owns("/")
     assert plain("/search") == "/search?plain=1" && plain("/search?q=a") == "/search?q=a&plain=1"
 }
+
+/// Six releases and six jobs whose titles would show as markup if anything built them into it.
+priv fn hostile() -> (Search, Jobs) {
+    let rows = Vec<Row>.new()
+    let jobs = Vec<Job>.new()
+    for i in 0u64..6 {
+        let row = row_of("<remote-${i}>")
+        row.indexer = "<remote-indexer>"
+        row.categories = "<remote-category>"
+        row.owned = "<remote-owned>"
+        rows.push(row)
+        jobs.push(Job { id: i.to_i64(), title: "<remote-job-${i}>", stage: "DOWNLOADING", percent: 5 })
+    }
+    (Search { query: "x", phase: RESULTS, results: Results { rows: move rows, token: "tok", profile: "KoCC" } },
+        Jobs { jobs: move jobs })
+}
+
+priv fn holds(bytes: [u8], text: str) -> bool { std.text.from_utf8_lossy(bytes).contains(text) }
+
+// The framework builds repeated shapes from HTML strings, in which `<` is written `&lt;`.
+// Text it sets on the page afterwards travels as it is.
+test "no remote text goes into an HTML template" {
+    let (search, jobs) = hostile()
+    let before = start(Props { url: "/search" })
+    let after = start(Props { url: "/search?q=x", search: search.clone(), jobs: jobs.clone() })
+    let page = web.internal.DiffHarness.new()
+    let first = web.internal.DiffHarness.commit<Msg>(mut page, { v => draw(before, mut v) })
+    // The results arrive, as after a search made on the page.
+    let next = web.internal.DiffHarness.commit<Msg>(mut page, { v => draw(after, mut v) })
+    assert holds(next.view_of(), "Select <remote-5>") && holds(next.view_of(), "<remote-job-5>")
+    assert holds(next.view_of(), "<td")
+    assert !holds(first.view_of(), "&lt;remote") && !holds(next.view_of(), "&lt;remote")
+}
+
+test "a reader request the server no longer knows loads the server's page" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    t.reply_error(pending(t, "/reader/search?q=dune"), .Status(404, ""))
+    assert t.loads().len == 1 && t.loads()[0] == "/search?q=dune&plain=1"
+
+    let t = mounted_at("/jobs")?
+    t.send(.Socket(.Open { protocol: "" }))
+    t.send(.Socket(.Closed { code: 1006, reason: "", clean: false }))
+    t.send(.Socket(.Open { protocol: "" }))
+    t.reply_error(pending(t, "/reader/jobs"), .Status(404, ""))
+    assert t.loads().len == 1 && t.loads()[0] == "/jobs?plain=1"
+}
+
+priv const OPEN: u32 = 1
+priv const COMMIT: u32 = 3
+priv const EVENT: u32 = 2
+priv const READ: u32 = 10
+
+priv fn call(op: u32, h: u64, input: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(1u64 << 20, 0u8)
+    let n = web.host.dispatch_prod(app(), op, h, 1u32, input, mut out)
+    out.truncate(n)
+    move out
+}
+
+/// The ids of the form submissions a page listens for, in the order of the page.
+priv fn submits(ops: [u8]) -> Vec<u64> {
+    let found = Vec<u64>.new()
+    // SET_HANDLERS, element, count 1, event 36 (submit), flags, handler id.
+    for at in 0..ops.len {
+        if at + 17 > ops.len { break }
+        if ops[at] != 12 || ops[at + 5] != 1 || ops[at + 6] != 0 || ops[at + 7] != 36 { continue }
+        let id = 0u64
+        for i in 0u64..8 { id = id | (ops[at + 9 + i].to_u64() << (i * 8).to_u32()) }
+        found.push(id)
+    }
+    move found
+}
+
+// Through the framework's own dispatcher, as the browser sends a submission.
+test "each confirmation clears what it names" {
+    let mount = web.WireOut.new()
+    mount.str("inkpipe-reader")
+    mount.u8(0u8)
+    mount.bytes(web.encode(Props { url: "/jobs" }).view_of())
+    let mount = mount.into_vec()
+    for (at, active) in [(0u64, false), (1, true)] {
+        let empty: [u8; 0] = []
+        let scratch: [u8; 16] = [0u8; 16]
+        let h = web.host.dispatch_prod(app(), 0u32, 0u64, 0u32, empty, mut scratch)
+        let _ = call(OPEN, h, mount.view_of())
+        let forms = submits(call(COMMIT, h, empty).view_of())
+        assert forms.len() == 2
+        let event = web.WireOut.new()
+        event.u8(1u8)
+        event.u32(0u32)
+        event.u8(36u8)
+        event.u64(forms[at])
+        event.bytes(empty)
+        let sent = call(EVENT, h, event.into_vec().view_of())
+        assert holds(sent.view_of(), "/api/jobs")
+        assert holds(sent.view_of(), "/api/jobs/active") == active
+    }
+}
+
+test "the page carries the listed jobs and counts the rest" {
+    let jobs = Vec<Job>.new()
+    for i in 0i64..53 {
+        jobs.push(Job { id: i, title: "Job ${i}", stage: if i == 51 { "DONE" } else if i == 52 { "FAILED" } else { "DOWNLOADING" } })
+    }
+    let short = shortened(Jobs { jobs: move jobs })
+    assert short.jobs.len() == 50 && short.older_active == 1 && short.older_finished == 2 && short.older_failed == 1
+    assert counts_label(short) == "51 active, 2 finished, 1 failed"
+    let t = web.TestApp.new(app(), Props { url: "/jobs", jobs: short.clone() })?
+    assert t.render_html().contains("3 older jobs are not shown.")
+    // The socket's snapshot is the whole list, so nothing is left to count apart.
+    t.send(.Socket(.Open { protocol: "" }))
+    t.send(.Socket(.Text(sent("init", 1, "5"))))
+    assert counts_label(t.state().jobs) == "1 active, 0 finished"
+}

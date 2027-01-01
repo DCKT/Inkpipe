@@ -126,6 +126,7 @@ def pages():
         check('clear completed is sent once', len(b.requests('DELETE', '/api/jobs')) == 1, len(b.requests('DELETE', '/api/jobs')))
         check('clear does not reload and closes', b.where() == '/jobs' and b.count('#jobs .jobs-actions details[open]') == 0)
         check('the removal arrived over the socket', 'No jobs yet' in b.html('#jobs-list'))
+        check('keyboard stays on the control after a clear', (b.focused() or ('', ''))[1] == 'Clear completed', b.focused())
 
         # A running job force-cleared.
         Fake.chunk_delay = 1.0
@@ -134,6 +135,8 @@ def pages():
         b.events.clear()
         b.press('#jobs .jobs-actions details:last-of-type button'); b.text('#jobs-counts', 'none')
         check('force clear is sent once', len(b.requests('DELETE', '/api/jobs/active')) == 1)
+        b.pump(0.5)
+        check('keyboard stays on the control after a force clear', (b.focused() or ('', ''))[1] == 'Force clear active', b.focused())
         Fake.chunk_delay = 0.25
 
         b.pump(1)
@@ -157,7 +160,10 @@ def pages():
         b.viewport(1280, 900)
 
         # The server goes away and comes back.
-        b.open(world.url('/jobs')); b.ready(); b.events.clear()
+        b.events.clear(); b.open(world.url('/jobs')); b.ready()
+        # The socket has to have been up for its return to be a reconnection.
+        b.until(lambda: b.of('Network.webSocketHandshakeResponseReceived'), 'connected'); b.pump(0.5)
+        b.events.clear()
         stop(world.server)
         b.pump(18)
         check('disconnected is shown', shown(b, '#jobs-live .lost'), b.html('#jobs-live'))
@@ -172,6 +178,18 @@ def pages():
         check('updates resume', True)
         errors = [l for l in b.logs() if 'WebSocket' not in l and 'favicon' not in l and 'ERR_CONNECTION_REFUSED' not in l]
         check('no other errors', not errors, errors[:5])
+
+        # The server comes back with the switch off: an open page must not stay dead.
+        b.open(world.url('/search?q=dune&source=prowlarr')); b.ready(); b.pump(1)
+        stop(world.server); world.wasm = False; b.pump(1); world.start()
+        try:
+            b.until(lambda: 'plain=1' in b.where(), 'the plain page', 25)
+        except TimeoutError:
+            pass
+        b.pump(1.5)
+        check('a restart without the reader loads the plain page',
+              b.where() == '/search?q=dune&source=prowlarr&plain=1' and not b.node('.island') and 'Dune volume 02' in b.html('main'),
+              (b.where(), b.html('main')[:200]))
     finally:
         b.close(); world.close()
 

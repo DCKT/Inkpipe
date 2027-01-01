@@ -285,7 +285,10 @@ class Browser:
         self.key('Enter', 'Enter', 13, text='\r')
 
     def where(self):
-        history = self.call('Page.getNavigationHistory')
+        try:
+            history = self.call('Page.getNavigationHistory')
+        except RuntimeError:  # Between two documents.
+            return ''
         url = history['entries'][history['currentIndex']]['url']
         return '/' + url.split('/', 3)[-1]
 

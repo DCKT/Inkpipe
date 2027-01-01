@@ -2,31 +2,8 @@ namespace inkpipe.web.reader
 
 // How a job reads, and the frames of `/api/jobs/ws`.
 
-/// The same words as the server's panel. A test compares them.
-pub fn stage_label(stage: str) -> str {
-    match stage {
-        "UPLOADING" => "Uploading to AllDebrid",
-        "DEBRID_PROCESSING" => "Debrid processing",
-        "DOWNLOADING" => "Downloading",
-        "CONVERTING" => "Converting to EPUB",
-        "UPLOADING_COPYPARTY" => "Uploading to Copyparty",
-        "DONE" => "Complete",
-        "FAILED" => "Failed",
-        _ => stage.clone(),
-    }
-}
-
-/// How many of the five pipeline stages are behind a job.
-pub fn stages_behind(stage: str) -> u64 {
-    match stage {
-        "DEBRID_PROCESSING" => 1,
-        "DOWNLOADING" => 2,
-        "CONVERTING" => 3,
-        "UPLOADING_COPYPARTY" => 4,
-        "DONE" => 5,
-        _ => 0,
-    }
-}
+/// The jobs panel lists this many jobs.
+pub const SHOWN: u64 = 50
 
 pub fn finished(stage: str) -> bool { stage == "DONE" || stage == "FAILED" }
 
@@ -104,4 +81,22 @@ pub fn merged(jobs: [Job], one: Job) -> Vec<Job> {
     if !known { out.push(one.clone()) }
     for i in 0..jobs.len { out.push(if jobs[i].id == one.id { one.clone() } else { jobs[i].clone() }) }
     out
+}
+
+/// The jobs as the page's markup carries them: those the panel lists, and the others counted.
+/// The socket's snapshot brings the whole list.
+pub fn shortened(jobs: Jobs) -> Jobs {
+    let out = Jobs { unavailable: jobs.unavailable, notice: jobs.notice.clone(), now_ms: jobs.now_ms,
+        older_active: jobs.older_active, older_finished: jobs.older_finished, older_failed: jobs.older_failed }
+    for i in 0..jobs.jobs.len() {
+        if i < SHOWN {
+            out.jobs.push(jobs.jobs[i].clone())
+        } else if finished(jobs.jobs[i].stage) {
+            out.older_finished += 1
+            if jobs.jobs[i].stage == "FAILED" { out.older_failed += 1 }
+        } else {
+            out.older_active += 1
+        }
+    }
+    move out
 }

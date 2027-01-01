@@ -86,6 +86,10 @@ pub struct Job {
 @derive(Eq, Show, web.Wire)
 pub struct Jobs {
     pub jobs: Vec<Job> = []
+    /// Jobs that are counted but not listed in `jobs`.
+    pub older_active: u64 = 0
+    pub older_finished: u64 = 0
+    pub older_failed: u64 = 0
     pub unavailable: bool = false
     /// Why this server's jobs cannot change, if they cannot.
     pub notice: str = ""

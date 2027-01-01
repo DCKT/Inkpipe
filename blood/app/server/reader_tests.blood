@@ -134,7 +134,10 @@ test "with the switch on Search and Jobs carry the reader, under its guards and 
                 inkpipe.discovery.enabled_downloads(snapshots.share()), database),
             ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, ReaderConcurrent,
             inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}), inkpipe.watches.Badge(database) } {
+            // The panel lists the newest fifty, so the first of these is only counted.
+            let _ = inkpipe.jobs.Jobs.create("left out")?
             let _ = inkpipe.jobs.Jobs.create(HOSTILE)?
+            for i in 0..49 { let _ = inkpipe.jobs.Jobs.create("filler ${i}")? }
             scope {
                 let server = fork { run_converting_server(listener, data, "") }
                 defer std.tasks.Task.join_ok(move server)
@@ -145,6 +148,10 @@ test "with the switch on Search and Jobs carry the reader, under its guards and 
                 assert jobs.starts_with("HTTP/1.1 200 ") && jobs.contains("data-bw-island=\"inkpipe-reader\"")
                 assert jobs.contains("data-bw-src=\"${wasm_path}\"") && jobs.contains("data-bw-build=\"${inkpipe.web.reader.BUILD}\"")
                 assert jobs.contains("&lt;img src=x") && !jobs.contains("<img")
+                assert jobs.contains("51 active, 0 finished") && jobs.contains("1 older jobs are not shown.")
+                // Nor do the island's attributes carry it.
+                let left_out = std.enc.hex_str(std.bytes.of_str("left out").view_of())
+                assert !jobs.contains("left out") && !jobs.contains(left_out)
                 assert jobs.contains("href=\"/jobs?plain=1\">Plain page</a>")
                 assert header_of(jobs, "cache-control") == "no-store"
                 let origin = "http://127.0.0.1:${port}"
@@ -219,4 +226,16 @@ test "the framework's scripts are served unmodified" {
     assert digests[0] == "d9caaf5012af455f214ea800b218570eaf8642c313faf9152ec3b0f81efc9f1a"
     assert digests[1] == "fbf1ab349b114d8d9609e6c7aa94fc47b88b50791088cc6ad7bd56c23274a18a"
     assert digests[2] == "92b47b098b684803b1031bee98939d07d0e57a6373bbe341d3253f6c35ca7356"
+}
+
+// A search through the reader asks providers, so it must not exceed what the search page may.
+test "the reader's searches wait in the search page's lane" {
+    provide { inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, ReaderConcurrent } {
+        for path in ["/search", "/reader/search"] {
+            let found = inkpipe.convert.Unlocked.lane(.Get, path)
+            assert found is .Some(_)
+            if found is .Some(lane) { assert lane.name == "discovery" && lane.running == 4 }
+        }
+        assert inkpipe.convert.Unlocked.lane(.Get, "/reader/jobs") is .None
+    }
 }

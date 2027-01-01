@@ -1,0 +1,28 @@
+namespace inkpipe.domain
+
+// A job's stored stage name as the jobs panel and the Wasm reader both show it.
+
+pub fn job_stage_label(stage: str) -> str {
+    match stage {
+        "UPLOADING" => "Uploading to AllDebrid",
+        "DEBRID_PROCESSING" => "Debrid processing",
+        "DOWNLOADING" => "Downloading",
+        "CONVERTING" => "Converting to EPUB",
+        "UPLOADING_COPYPARTY" => "Uploading to Copyparty",
+        "DONE" => "Complete",
+        "FAILED" => "Failed",
+        _ => stage.clone(),
+    }
+}
+
+/// How many of the five pipeline stages are behind a job.
+pub fn job_stages_behind(stage: str) -> u64 {
+    match stage {
+        "DEBRID_PROCESSING" => 1,
+        "DOWNLOADING" => 2,
+        "CONVERTING" => 3,
+        "UPLOADING_COPYPARTY" => 4,
+        "DONE" => 5,
+        _ => 0,
+    }
+}

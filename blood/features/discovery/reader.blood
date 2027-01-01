@@ -56,9 +56,6 @@ priv fn searched(limits: ProviderLimits, req: http.Request, enabled: Option<Down
     .Some(Searched { status, query: text.clone(), found: move shown })
 }
 
-/// Whether the request was a link from another site, which asks no provider.
-pub fn from_another_site(req: http.Request) -> bool { inkpipe.settings.linked_navigation(req) }
-
 priv fn listed_token(query: str) -> Option<str> {
     try { .Some(std.url.query_param(query, "list")?) } catch {
         NotFound => .None,

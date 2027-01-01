@@ -3,9 +3,6 @@ namespace inkpipe.web.reader
 // The same markup and class names as today's Search and Jobs pages, so one stylesheet serves
 // both. Every remote value is a text node or an attribute value: this page has no raw HTML.
 
-/// The jobs panel lists this many jobs.
-const SHOWN: u64 = 50
-
 pub fn draw(s: State, mut v: web.View<Msg>) {
     let jobs_page = path_of(s.url) == "/jobs"
     navigation(s, mut v)
@@ -241,15 +238,15 @@ priv fn cell(mut v: web.View<Msg>, class: str, label: str, body: (mut web.View<M
 }
 
 priv fn row(item: Row, index: u64, all: bool, mut v: web.View<Msg>) {
-    // The keys below keep the framework from building rows out of an HTML template, so that
-    // remote text only ever reaches the page as text.
+    // The framework builds repeated shapes from HTML templates, attributes included, unless a
+    // keyed element sits inside. Every attribute that holds remote text is on a keyed one.
     let key = "row-${index}"
     v.el("tr", web.Attrs { key, role: "row" }) { v =>
         cell(mut v, "pickcell", "") { v =>
             if item.available {
                 v.el("label", web.Attrs {}) { v =>
                     let id = "pick-${index}"
-                    v.el("input", web.Attrs { class: "pick", id }) { v =>
+                    v.el("input", web.Attrs { key: "pick", class: "pick", id }) { v =>
                         v.attr("type", "checkbox")
                         v.attr("name", "select")
                         v.attr("value", "${index}")
@@ -288,7 +285,7 @@ priv fn row(item: Row, index: u64, all: bool, mut v: web.View<Msg>) {
         cell(mut v, "act", "") { v =>
             if item.available {
                 let label = "Save to AllDebrid: ${item.title}"
-                v.el("button", web.Attrs { class: "row-save", label }) { v =>
+                v.el("button", web.Attrs { key: "save", class: "row-save", label }) { v =>
                     v.attr("type", "submit")
                     v.attr("formaction", "/download/save")
                     v.attr("name", "save")
@@ -370,24 +367,24 @@ priv fn folder_picker(picker: Picker, mut v: web.View<Msg>) {
 @derive(Copy)
 priv struct Counts { active: u64 = 0, finished: u64 = 0, failed: u64 = 0 }
 
-priv fn counted(jobs: [Job]) -> Counts {
-    let counts = Counts {}
-    for i in 0..jobs.len {
-        if finished(jobs[i].stage) { counts.finished += 1 } else { counts.active += 1 }
-        if jobs[i].stage == "FAILED" { counts.failed += 1 }
+priv fn counted(jobs: Jobs) -> Counts {
+    let counts = Counts { active: jobs.older_active, finished: jobs.older_finished, failed: jobs.older_failed }
+    for i in 0..jobs.jobs.len() {
+        if finished(jobs.jobs[i].stage) { counts.finished += 1 } else { counts.active += 1 }
+        if jobs.jobs[i].stage == "FAILED" { counts.failed += 1 }
     }
     counts
 }
 
 pub fn counts_label(jobs: Jobs) -> str {
-    let counts = counted(jobs.jobs.view_of())
+    let counts = counted(jobs)
     if jobs.unavailable { "unavailable" }
     else if counts.active == 0 && counts.finished == 0 { "none" }
     else if counts.failed == 0 { "${counts.active} active, ${counts.finished} finished" }
     else { "${counts.active} active, ${counts.finished} finished, ${counts.failed} failed" }
 }
 
-priv fn badge(jobs: Jobs) -> str { if jobs.unavailable { "!" } else { "${counted(jobs.jobs.view_of()).active}" } }
+priv fn badge(jobs: Jobs) -> str { if jobs.unavailable { "!" } else { "${counted(jobs).active}" } }
 
 priv fn panel(s: State, mut v: web.View<Msg>, on_page: bool) {
     let jobs = s.jobs
@@ -475,13 +472,13 @@ priv fn job(item: Job, now_ms: i64, mut v: web.View<Msg>) {
         cells(item, mut v)
         v.el("p", web.Attrs { class: "stage" }) { v =>
             text(mut v, "span", if failed { "job-error" } else { "" },
-                if done { stage_label(item.stage) } else { "${stage_label(item.stage)}, ${item.percent}%" })
+                if done { inkpipe.domain.job_stage_label(item.stage) } else { "${inkpipe.domain.job_stage_label(item.stage)}, ${item.percent}%" })
             text(mut v, "span", "num", "#${item.id}, started ${age(now_ms, item.started_ms)}")
         }
         // The cells are decoration; this carries the figure to assistive technology.
         if !done {
             let label = "${item.title} progress"
-            v.el("progress", web.Attrs { class: "vh", label }) { v =>
+            v.el("progress", web.Attrs { key: "progress", class: "vh", label }) { v =>
                 v.attr("max", "100")
                 v.attr("value", "${item.percent}")
                 v.text("${item.percent}%")
@@ -498,7 +495,7 @@ priv fn cells(item: Job, mut v: web.View<Msg>) {
         if item.stage == "FAILED" {
             v.el("i", web.Attrs { class: "bad" }) { _ => () }
         } else {
-            let behind = stages_behind(item.stage)
+            let behind = inkpipe.domain.job_stages_behind(item.stage)
             for stage in 0u64..5 {
                 let running = stage == behind && !finished(item.stage)
                 let class = if stage < behind { "was" } else if running && item.percent == 0 { "run" }
@@ -537,7 +534,7 @@ priv fn listing(jobs: Jobs, mut v: web.View<Msg>) {
     } else if jobs.jobs.len() == 0 {
         v.el("p", web.Attrs { key: "empty", class: "jobs-empty" }) { v => v.text("No jobs yet. Downloads will show up here.") }
     } else {
-        let counts = counted(jobs.jobs.view_of())
+        let counts = counted(jobs)
         let active = Vec<Job>.new()
         let done = Vec<Job>.new()
         let shown = if jobs.jobs.len() < SHOWN { jobs.jobs.len() } else { SHOWN }
@@ -546,8 +543,9 @@ priv fn listing(jobs: Jobs, mut v: web.View<Msg>) {
         }
         group("Active", counts.active, active.view_of(), jobs.now_ms, mut v)
         group("Finished", counts.finished, done.view_of(), jobs.now_ms, mut v)
-        if jobs.jobs.len() > shown {
-            v.el("p", web.Attrs { key: "older", class: "hint" }) { v => v.text("${jobs.jobs.len() - shown} older jobs are not shown.") }
+        let older = jobs.jobs.len() - shown + jobs.older_active + jobs.older_finished
+        if older > 0 {
+            v.el("p", web.Attrs { key: "older", class: "hint" }) { v => v.text("${older} older jobs are not shown.") }
         }
     }
 }

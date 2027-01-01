@@ -125,8 +125,9 @@ priv fn reader_url(req: http.Request) -> Option<str> {
     if path != "/search" && path != "/jobs" { return .None }
     let query = std.bytes.to_str(req.query()) ?? return .None
     let url = if query == "" { path.clone() } else { "${path}?${query}" }
-    // Titles stay private to local pages, and a link from another site asks no provider.
-    if !inkpipe.web.reader.owns(url) || !inkpipe.settings.local_request(req) || inkpipe.discovery.from_another_site(req) {
+    // Titles stay private to local pages. This also refuses a link followed from another site,
+    // so such a link asks no provider.
+    if !inkpipe.web.reader.owns(url) || !inkpipe.settings.local_request(req) {
         return .None
     }
     .Some(move url)
@@ -216,7 +217,8 @@ priv fn reader_jobs() -> inkpipe.web.reader.Jobs needs { inkpipe.jobs.Jobs, std.
             started_ms: job.started_at,
         })
     }
-    inkpipe.web.reader.Jobs { jobs: move jobs, unavailable: read.unavailable, notice: read.notice.clone(), now_ms: read.now_ms }
+    inkpipe.web.reader.shortened(inkpipe.web.reader.Jobs { jobs: move jobs, unavailable: read.unavailable,
+        notice: read.notice.clone(), now_ms: read.now_ms })
 }
 
 /// A search as the reader shows it, worded as the search page words it.

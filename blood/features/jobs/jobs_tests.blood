@@ -1081,7 +1081,7 @@ test "a change is refused until recovery has run, even once the database is free
 test "each stage fills its own cells" {
     let stages: Vec<inkpipe.store.JobStage> = [.Uploading, .DebridProcessing, .Downloading, .Converting, .UploadingCopyparty, .Done]
     for index in 0..stages.len() {
-        assert stages_behind(stages[index]) == index
+        assert inkpipe.domain.job_stages_behind(inkpipe.store.stage_name(stages[index])) == index
     }
 }
 
