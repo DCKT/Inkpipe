@@ -57,8 +57,6 @@ Not started and not approved:
 
 Smaller findings from reviews, none blocking:
 
-- A few Bun behaviours lost their only test in the duplicate cleanup: title cleaning, case in title
-  matching, and size formatting. Restoring them is an owner decision.
 - Interrupting `gates.sh` cannot reach a process in a group of its own whose parent already exited. A
   runner that catches TERM, starts such a group and exits leaves a process after the lock is released
   (6 of 6 with a stub; never with the real Blood runner in 27 interruptions).
@@ -79,6 +77,8 @@ built from source.
 
 ## Owner decisions
 
+- 2027-01-01: keep only really useful Bun tests. One compact title test covers the cleaning and
+  case gaps left by the cleanup. `formatSize` and `formatRelativeTime` stay untested.
 - **2026-12-31: a full WebAssembly UI, seamless and fast.** Not started. The shipped UI is
   server-rendered HTML.
 - 2026-12-31: upgrade Blood to 0.0.28. Done and reviewed.

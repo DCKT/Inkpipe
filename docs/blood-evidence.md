@@ -571,11 +571,17 @@ removed 140; it restored 89 after a second look. The baseline had 1,132 cases an
 1,081 remain, in 62 files. It reported `bun run test` 1,081/1,081, typecheck, lint
 and `format:check` passing. The Blood tests check the Blood implementation, not
 the Bun code, which is still the active runtime. A reviewer mutated that Bun code 28
-times: the remaining tests caught 19. Nothing now checks, in Bun, `cleanTitle` for a
+times: the remaining tests caught 19. Nothing then checked, in Bun, `cleanTitle` for a
 `v01` marker, the `.cbr` and `.pdf` extensions and repeated spaces; case in title
 matching; the values of `formatSize`; and `formatRelativeTime` at 360 to 364 days.
 The ninth survivor, no date sort at all in Prowlarr results, predates the cleanup: the removed
 test's data was already in order.
+
+On 2027-01-01 the owner decided to keep only really useful tests, so the removed cases stay
+removed. Title matching decides which Komga series a download is matched to, so one compact test in
+`packages/shared/src/titleMatch.test.ts` covers the `v01` marker, `.cbr`, `.pdf`, repeated spaces
+and case. Each of those five mutations passed all 1,081 tests before it and fails it now (1,082
+tests). `formatSize` and `formatRelativeTime` stay untested: they only affect display.
 
 Removed cases and the Blood test that covers each group, as it reported them (line
 numbers are those of `1fa7b093f3`):

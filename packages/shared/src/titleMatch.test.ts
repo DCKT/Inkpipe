@@ -10,6 +10,15 @@ describe("cleanTitle", () => {
   })
 })
 
+// A download is filed under the Komga series its cleaned title matches.
+describe("title noise and case", () => {
+  it("drops a v01 marker, .cbr and .pdf and repeated spaces, and matches in any case", () => {
+    expect(cleanTitle("Blue Box v01.cbr")).toBe("Blue Box")
+    expect(cleanTitle("Blue   Box.PDF")).toBe("Blue Box")
+    expect(trigramScore("BLUE BOX", "blue box")).toBe(1)
+  })
+})
+
 describe("trigramScore", () => {
   it("returns high score for similar strings", () => {
     expect(trigramScore("One Piece", "One Piece")).toBe(1)
