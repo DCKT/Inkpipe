@@ -42,7 +42,9 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   architectures (run 53136869320).
 
 - The [Wasm reader prototype](blood-wasm-ui.md) (Search and Jobs, off unless `INKPIPE_WASM_UI=1`) is
-  built on this branch, in local commits after `f8976ebc71`. Not reviewed, not pushed, no hosted run.
+  built on this branch, in local commits after `f8976ebc71`. A review returned `43fd8d985f` for changes;
+  the fixes are [recorded](blood-evidence.md#wasm-reader-prototype) and not yet reviewed. Not pushed, no
+  hosted run.
 
 ## Branch and pull request
 
@@ -96,7 +98,7 @@ built from source.
 - 2026-12-31: cache the converter in CI tests only.
 - 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as
   inspiration for the UI. After the upgrade, a Search and Jobs prototype with it, pinned to one
-  commit, is to be tried first ([built](blood-wasm-ui.md), awaiting review). The switch of the whole UI
+  commit, is to be tried first ([built](blood-wasm-ui.md), its fixes awaiting review). The switch of the whole UI
   is decided after it.
 - Ship the three unmodified htmx releases in the bundle. They are in `blood/release/assets`, so that
   packaging stays offline and reproducible.

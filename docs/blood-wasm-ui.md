@@ -139,7 +139,8 @@ fixes, to "controls live": today / today with gzip / reader / reader with gzip, 
 a node id, so the table holding them only lengthens. The reviewer measured 1.11 to 13.6 MB over 4,500
 page changes and searches in one document. DOM nodes, elements and listeners stay flat. A reload resets
 it.
-HEAPLINE
+Measured again after the fixes: 1.12 MB at the start, 2.28 after 300 changes, 6.62 after 1,500, 13.63
+after 3,750 and still 13.63 after 4,500. It rises in steps, as an array does when it is enlarged.
 
 Repeat with `blood/tools/reader-check/run.sh measure` (`ROUNDS=1500` for the long memory run).
 
