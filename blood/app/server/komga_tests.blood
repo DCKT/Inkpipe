@@ -187,7 +187,7 @@ priv fn komga_fake(listener: std.os.Fd, data: str) -> Vec<str>
                 }
                 if holds(mode, request) {
                     held.push_linear(move socket)
-                    mark("${data}/held-${held.len()}")
+                    if !mode.starts_with("stuck:") { mark("${data}/held-${held.len()}") }
                 } else {
                     let reply = komga_reply(mode, request)
                     try { socket.write_all(reply.view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
@@ -996,21 +996,34 @@ priv fn await_cover_error(port: u16, id: str) needs { tls.Tls, std.sys.Clock, st
     }
 }
 
-/// Twelve covers over six connections, `prefix3` among them. Returns those not shown.
-priv fn shelf_of_covers(port: u16, prefix: str) -> u64 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
+/// Twelve covers over six connections. Report all mismatches together, after joining the readers.
+priv fn shelf_of_covers(port: u16, prefix: str, reload: bool) -> u64 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
     scope {
-        let readers = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        let readers = Vec.new_linear<std.tasks.Task<(u64, str), std.tasks.NoError>>()
         for reader in 0..6u64 {
             readers.push_linear(fork {
                 let missed = 0u64
+                let errors = ""
                 for n in [reader, reader + 6] {
-                    if cover_status(port, "${prefix}${n}") != 200 { missed += 1 }
+                    let status = cover_status(port, "${prefix}${n}")
+                    let expected = if n != 3 { 200u16 } else if reload { 503u16 } else { 502u16 }
+                    if status != expected { errors.push(" ${prefix}${n}=${status} (expected ${expected})") }
+                    if status != 200 { missed += 1 }
                 }
-                missed
+                (missed, move errors)
             })
         }
         let missed = 0u64
-        std.Vec.drain_with(move readers) { move reader => missed += std.tasks.Task.join_ok(move reader) }
+        let errors = ""
+        std.Vec.drain_with(move readers) { move reader =>
+            let (count, failures) = std.tasks.Task.join_ok(move reader)
+            missed += count
+            errors.push(failures)
+        }
+        if errors != "" {
+            let pass = if reload { "reload" } else { "first load" }
+            std.test.fail_msg("${pass}, ${missed} missing:${errors}")
+        }
         missed
     }
 }
@@ -1028,8 +1041,6 @@ test "one thumbnail that never answers costs one cover, however fast the others 
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let limits = quick()
-        // Healthy replies are sent serially by the fake. Eleven at 200 ms
-        // must still fit if the full test suite is busy.
         limits.cover_timeout_ms = 4_000
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(limits, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
             scope {
@@ -1037,15 +1048,25 @@ test "one thumbnail that never answers costs one cover, however fast the others 
                 defer std.tasks.Task.join_ok(move server)
                 defer stop_server(data)
                 save_komga(port, komga_port, "")
-                let fake = fork { komga_fake(komga, data) }
+                // Leave one incomplete head ahead of the first shelf. It must not
+                // prevent the fake from answering healthy thumbnails.
+                let partial = dial(komga_port, "GET ")?
+                let workers = Vec.new_linear<std.tasks.Task<Vec<str>, std.tasks.NoError>>()
+                // One reader for that head and one per running thumbnail.
+                let responders = 4u64
+                for _ in 0..responders { workers.push_linear(fork { komga_fake(komga, data) }) }
                 for (prefix, mode) in [("a", "stuck:0"), ("b", "stuck:200")] {
                     answer_as(data, mode)
-                    assert shelf_of_covers(port, prefix) == 1
+                    assert shelf_of_covers(port, prefix, false) == 1
                     // A reload asks for them all again, and the silent one is not waited on.
-                    assert shelf_of_covers(port, prefix) == 1
+                    assert shelf_of_covers(port, prefix, true) == 1
                 }
-                stop_fake(komga_port)
-                let seen = std.tasks.Task.join_ok(move fake)
+                std.sys.Net.close_quiet(move partial)
+                for _ in 0..responders { stop_fake(komga_port) }
+                let seen = Vec<str>.new()
+                std.Vec.drain_with(move workers) { move worker =>
+                    for request in std.tasks.Task.join_ok(move worker) { seen.push(request.clone()) }
+                }
                 for stuck in ["/series/a3/thumbnail ", "/series/b3/thumbnail "] {
                     let asked = 0u64
                     for request in seen { if request.contains(stuck) { asked += 1 } }
