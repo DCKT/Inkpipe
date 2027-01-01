@@ -44,8 +44,9 @@ Not started and not approved:
 
 Smaller findings from reviews, none blocking:
 
-- Interrupting `gates.sh` cannot reach a process whose parent had already exited while it was in a
-  process group of its own. Nothing in the steps is known to do that.
+- Interrupting `gates.sh` cannot reach a process in a group of its own whose parent already exited. A
+  runner that catches TERM, starts such a group and exits leaves a process after the lock is released
+  (6 of 6 with a stub; never with the real Blood runner in 27 interruptions).
 - `wait_closed` in the CI lifecycle check passes if `ss` itself fails.
 - `systemd-analyze verify` can exit 0 despite warnings. The start and restart checks carry the proof.
 - Interrupting the backup block in zsh leaves a private `.partial.` directory.

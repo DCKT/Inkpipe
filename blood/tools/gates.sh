@@ -111,7 +111,9 @@ owned=
 
 # The process group of each step, of everything it has started and of the groups already found:
 # the Blood test runner puts its test processes in groups of their own. Read while the parents
-# still live, since a process is only traced to a step through them.
+# still live, since a process is only traced to a step through them. So a process in a group of
+# its own is missed if its parent exited first: a runner that catches TERM, starts one and exits
+# leaves it running after the lock is released.
 step_groups() {
   local entry roots=
   for entry in $running; do

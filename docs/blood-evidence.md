@@ -533,7 +533,7 @@ Open from these two reviews, none blocking:
 
 #### gates.sh interruption
 
-Two gaps from those reviews, fixed after `7236609ac2`; review pending. `gates.sh`
+Two gaps from those reviews, fixed after `7236609ac2`; approved at `1fa7b093f3`. `gates.sh`
 now stops the groups it finds (STOP), looks again until no new one appears, then
 sends TERM and CONT; before the KILL fallback it does the same again, so groups
 started while a process ignores TERM are found. `start` holds HUP, INT and TERM
@@ -550,11 +550,46 @@ own. "Left" counts interrupted runs with a process still running:
 | Runner and children ignore HUP, INT and TERM, churning | 9 of 9                  | 0 of 9    |
 | Signal between fork and recording the PID              | HUP, INT and TERM: left | none left |
 
-Every interrupted run ended in FAIL and released its own lock. After the fix, 27
-cases over every step group passed (HUP, INT, TERM and processes ignoring TERM);
-interrupting the lock holder or a waiting run left the other run's processes and
-lock alone; a foreign lock was kept. Not tried on Linux. A process in a group of
-its own whose parent has already exited still cannot be traced.
+Every interrupted run ended in FAIL and released its own lock. The 27 cases over
+every step group (HUP, INT, TERM and processes ignoring TERM) combine two passes:
+17 passed in the first, 10 had faults in the stub harness and passed when rerun.
+Interrupting the lock holder or a waiting run left the other run's processes and
+lock alone, and a foreign lock was kept. Not tried on Linux.
+
+A fresh Claude Opus at medium effort approved `1fa7b093f3`. It left one gap open: a
+process in a group of its own whose parent has already exited cannot be traced, so a
+runner that catches TERM, starts a new process group and exits leaves a process
+running after the lock is released. That happened in 6 of 6 runs with a stub, and
+never with the real Blood runner in 27 interruptions. A rescan while waiting would
+not close it reliably, so it is named here, in the current state and in the script.
+
+#### Bun test cleanup
+
+At the owner's request, the owner's Codex session (GPT-6.3 Astra, high effort) removed
+51 Bun test cases that duplicate named Blood tests, in `fe6fbbdec49e`. Its draft
+removed 140; it restored 89 after a second look. The baseline had 1,132 cases and
+1,081 remain, in 62 files. It reported `bun run test` 1,081/1,081, typecheck, lint
+and `format:check` passing. The Blood tests check the Blood implementation, so these
+51 behaviours are no longer checked against the Bun code, which is still the active
+runtime.
+
+Removed cases and the Blood test that covers each group, as it reported them (line
+numbers are those of `1fa7b093f3`):
+
+| Bun file                           | Removed cases                                                                                                                                                                                                                                     | Blood test and location                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Prowlarr.test.ts`                 | `sorts results by publishDate descending`                                                                                                                                                                                                         | releases sort newest first, stably, with undated ones last <br>`blood/features/discovery/discovery_tests.blood:212`                                  |
+| `TelegramCallbackListener.test.ts` | `parses a well-formed download callback`<br>`returns undefined for an unrecognized prefix`                                                                                                                                                        | Telegram strictly parses callback IDs and discards malformed or oversized replies <br>`blood/features/telegram/telegram_tests.blood:73`              |
+| `WatchNotifier.test.ts`            | `links the summary message to the watch's detail page when a public URL is configured`                                                                                                                                                            | Telegram formats five actionable messages and one escaped overflow with an optional public URL <br>`blood/features/telegram/telegram_tests.blood:29` |
+| `WatchStore.test.ts`               | `insertAlert dedups by (watchId, guid) via INSERT OR IGNORE`                                                                                                                                                                                      | watches and alerts round-trip legacy JSON and isolate scoped IDs and GUIDs <br>`blood/platform/store/repository_tests.blood:124`                     |
+| `annas-archive-client.test.ts`     | `moves French results to the front`                                                                                                                                                                                                               | archive parses the captured HTML and prefers French without changing other row order <br>`blood/features/annas/annas_tests.blood:19`                 |
+| `titleMatch.test.ts`               | `strips [bracketed] group tags`<br>`strips (parentheses) content`<br>`strips volume/chapter markers`<br>`strips resolution markers`<br>`strips file extensions`<br>`normalizes extra whitespace`<br>`replaces dashes and underscores with spaces` | release noise is stripped from a title <br>`blood/domain/titles_tests.blood:10`                                                                      |
+| `titleMatch.test.ts`               | `returns 1 for identical strings`<br>`returns near 0 for completely different strings`<br>`returns low score for dissimilar strings`<br>`is case-insensitive`                                                                                     | trigram scores separate similar and unrelated names <br>`blood/domain/titles_tests.blood:33`                                                         |
+| `titleMatch.test.ts`               | `returns null when all scores are below threshold`<br>`returns null for empty series list`                                                                                                                                                        | the best series is the first of the highest scores at the threshold or above <br>`blood/domain/title_vectors_tests.blood:1606`                       |
+| `folderSelect.test.ts`             | `decodes URI-encoded names`<br>`matches the decoded name, ignoring case and outer spaces, and returns the encoded original`                                                                                                                       | a name matches a listed folder as the legacy picker did <br>`blood/web/shell/folder_picker_tests.blood:13`                                           |
+| `folderSelect.test.ts`             | `nothing typed means no folder`<br>`an existing folder is sent in its encoded form and is not new`<br>`outer slashes are dropped from what is sent`<br>`a request names 'new' only when the existing folders are known`                           | a typed name wins, and newness is claimed only for a known list <br>`blood/web/shell/folder_picker_tests.blood:53`                                   |
+| `results.test.ts`                  | `formatSize` (9 sizes, 0 B, −5 B, 1 B, 1023 B, 1024 B, 1536 B, 50 MiB, 5 GiB and 5 TiB)                                                                                                                                                           | sizes read as the legacy list shows them <br>`blood/web/shell/discovery_tests.blood:5`                                                               |
+| `results.test.ts`                  | `formatRelativeTime` (16 ages, 10s, 59s, 60s, 59m, 1h, 23h, 1d, 6d, 7d, 34d, 35d, 359d, 360d, 364d, 365d and 800d)<br>`a date in the future is 'just now', not negative`                                                                          | ages read as the legacy list shows them <br>`blood/web/shell/discovery_tests.blood:19`                                                               |
 
 ### Wave 0 baseline
 
