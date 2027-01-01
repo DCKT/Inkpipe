@@ -1,0 +1,297 @@
+namespace inkpipe.discovery
+
+priv const KEY: str = "fixture-prowlarr"
+
+// The Prowlarr reply captured from the legacy server's provider, from fixtures/legacy/upstreams.json.
+priv const UPSTREAM: str = r#"[{"guid":"fixture-guid-1","title":"Synthetic Sequence v01 CBZ","magnetUrl":"magnet:?xt=urn:btih:0000000000000000000000000000000000000000","size":512,"seeders":12,"indexer":"Synthetic Index","categories":[{"id":7030,"name":"Comics"}],"publishDate":"2020-01-02T03:04:05Z"},{"guid":"fixture-guid-2","title":"Unrelated Sample","downloadUrl":"https://download.example.invalid/example.torrent","size":128,"seeders":3,"indexer":"Synthetic Index","categories":[]}]"#
+
+// The legacy API's answer to it, from fixtures/legacy/http.json.
+priv const LEGACY_BODY: str = r#"[{"title":"Synthetic Sequence v01 CBZ","guid":"fixture-guid-1","magnetUrl":"magnet:?xt=urn:btih:0000000000000000000000000000000000000000","downloadUrl":null,"size":512,"seeders":12,"indexer":"Synthetic Index","categories":["Comics"],"publishDate":"2020-01-02T03:04:05Z"},{"title":"Unrelated Sample","guid":"fixture-guid-2","magnetUrl":null,"downloadUrl":"https://download.example.invalid/example.torrent","size":128,"seeders":3,"indexer":"Synthetic Index","categories":[],"publishDate":null}]"#
+
+priv layer SavedProwlarr(url: str, key: str): inkpipe.settings.Settings {
+    fn load() -> inkpipe.domain.AppConfig fails { inkpipe.settings.StorageFailure } {
+        inkpipe.domain.AppConfig { prowlarr: inkpipe.domain.ProwlarrConfig { url: url.clone(), api_key: key.clone() } }
+    }
+    fn edit(_edit: inkpipe.settings.SectionEdit, _keep_secret: bool) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {}
+    fn replace(_config: inkpipe.domain.AppConfig) fails { inkpipe.settings.StorageFailure, inkpipe.settings.InvalidDocument } {}
+}
+
+priv layer Beneath: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut _req: http.Request) -> http.Response { http.Response.status(404) }
+}
+
+priv layer Full: http.App needs { inkpipe.convert.Unlocked } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/search", 1)?
+        b.add(.Get, "/search", 2)?
+        b.add(.Get, "/latest", 3)?
+    }
+    fn handle(mut req: http.Request) -> http.Response { inkpipe.convert.Unlocked.busy(req) }
+}
+
+priv fn reply(status: str, body: str, headers: str = "") -> str {
+    "HTTP/1.1 ${status}\r\n${headers}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+/// Answer one connection and return the request head it received.
+priv fn answer_once(listener: std.os.Fd, response: str) -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let head = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 5_000_000_000
+        while std.bytes.find(head.view_of(), 0, head.len(), b"\r\n\r\n") == head.len() {
+            if socket.read(mut head, 4096, until)? == 0 { break }
+        }
+        // A client that stops at its limit closes first.
+        try { socket.write_all(std.bytes.of_str(response).view_of(), until)? } catch { _ => { let _ = dbg("client closed early") } }
+        std.bytes.to_str(head.view_of()) ?? ""
+    } catch { _ => { assert false; "" } }
+}
+
+priv fn message_of(found: Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>) -> str {
+    match found {
+        .Ok(_) => "",
+        .Err(.NotConfigured) => NOT_CONFIGURED.clone(),
+        .Err(.Failed { message }) => message.clone(),
+    }
+}
+
+priv fn ask(url: str, lookup: Lookup, limits: ProviderLimits) -> Result<Vec<inkpipe.domain.ProwlarrResult>, ProwlarrError>
+    needs { std.sys.Clock, std.sys.Process } {
+    try { .Ok(find_releases(inkpipe.domain.ProwlarrConfig { url: url.clone(), api_key: KEY.clone() }, lookup, limits)?) } catch {
+        error => .Err(error),
+    }
+}
+
+test "both searches send the legacy request and the API answers as the legacy server did" {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // A base path and a trailing slash, as behind a reverse proxy.
+        let url = "HTTP://127.0.0.1:${port}/prowlarr/"
+        provide { std.sys.Random.Live, SavedProwlarr(url.clone(), KEY.clone()), Beneath, App(ProviderLimits {}, disabled_downloads()) } {
+            scope {
+                let server = fork {
+                    let heads = Vec<str>.new()
+                    heads.push(answer_once(listener, reply("200 OK", UPSTREAM)))
+                    heads.push(answer_once(listener, reply("200 OK", UPSTREAM)))
+                    heads.push(answer_once(listener, reply("200 OK", "[]")))
+                    heads.push(answer_once(listener, reply("200 OK", "[]")))
+                    heads
+                }
+                let search = http.call(.Get, "/api/search?q=synthetic")
+                let latest = http.call(.Get, "/api/latest")
+                let empty = http.call(.Get, "/api/search")
+                let words = http.call(.Get, "/api/search?q=caf%C3%A9+%26+%231")
+                let heads = std.tasks.Task.join_ok(move server)
+                for response in [search, latest] {
+                    assert response.status == 200
+                    assert response.header("Cache-Control") == .Some("no-store")
+                    assert std.bytes.to_str(response.body.as_bytes())? == LEGACY_BODY
+                }
+                assert empty.status == 200 && empty.body.as_bytes() == b"[]" && words.status == 200
+                assert heads[0].starts_with("GET /prowlarr/api/v1/search?query=synthetic&type=search HTTP/1.1\r\n")
+                assert heads[1].starts_with("GET /prowlarr/api/v1/search?type=search&categories=8010&categories=7030 HTTP/1.1\r\n")
+                assert heads[2].starts_with("GET /prowlarr/api/v1/search?query=&type=search HTTP/1.1\r\n")
+                assert heads[3].starts_with("GET /prowlarr/api/v1/search?query=caf%C3%A9+%26+%231&type=search HTTP/1.1\r\n")
+                for head in heads.view_of() { assert head.contains("X-Api-Key: ${KEY}\r\n") }
+            }
+        }
+    }
+}
+
+test "provider failures keep the legacy messages and never carry the address or key" {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let url = "http://127.0.0.1:${port}"
+        scope {
+            // Not accepted yet, so the request stalls.
+            let stalled = ask(url, .Latest, ProviderLimits { timeout_ms: 1000 })
+            assert message_of(stalled) == "Prowlarr latest timed out after 1s"
+            let drained = fork { answer_once(listener, "") }
+            let _ = std.tasks.Task.join_ok(move drained)
+
+            let server = fork {
+                let _ = answer_once(listener, reply("401 Unauthorized", "{\"error\":\"${KEY}\"}"))
+                let _ = answer_once(listener, reply("302 Found", "", "Location: http://127.0.0.1:1/\r\n"))
+                let _ = answer_once(listener, reply("200 OK", "<html>"))
+                let _ = answer_once(listener, reply("200 OK", "{\"records\":[]}"))
+                let _ = answer_once(listener, reply("200 OK", "[null]"))
+                let _ = answer_once(listener, reply("200 OK", std.text.repeat(" ", 100)))
+            }
+            defer std.tasks.Task.join_ok(move server)
+            assert message_of(ask(url, .Search { query: "x" }, ProviderLimits {})) == "Prowlarr search failed: HTTP 401: Unauthorized"
+            assert message_of(ask(url, .Latest, ProviderLimits {})) == "Prowlarr latest failed: HTTP 302: Found"
+            for _ in 0..3 {
+                assert message_of(ask(url, .Latest, ProviderLimits {})) == "Prowlarr latest failed: the reply was not a list of releases"
+            }
+            assert message_of(ask(url, .Search { query: "x" }, ProviderLimits { max_body: 32 })) == "Prowlarr search failed: the reply was too large"
+        }
+        let closed = unused_port()?
+        assert message_of(ask("http://127.0.0.1:${closed}", .Latest, ProviderLimits {})) == "Prowlarr latest failed: could not connect"
+        for bad in ["ftp://127.0.0.1", "http://127.0.0.1/?apikey=1", "http://127.0.0.1/#x", "not a url"] {
+            assert message_of(ask(bad, .Latest, ProviderLimits {})).contains("check the Prowlarr address")
+        }
+    }
+}
+
+priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+priv fn text_body(response: http.Response) -> str {
+    std.bytes.to_str(response.body.as_bytes()) ?? ""
+}
+
+priv fn page_body(response: http.Response) -> str {
+    if response.body is .Text(markup) { markup.clone() } else { text_body(response) }
+}
+
+test "routes report missing configuration and provider errors in API and page form" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Beneath } {
+        provide { std.sys.Random.Live, SavedProwlarr("", KEY.clone()), App(ProviderLimits {}, disabled_downloads()) } {
+            let api = http.call(.Get, "/api/search?q=synthetic")
+            assert api.status == 503
+            assert text_body(api) == "{\"_tag\":\"ProwlarrNotConfigured\",\"message\":\"Prowlarr is not configured\"}"
+            let page = http.call(.Get, "/latest")
+            assert page.status == 503 && page_body(page).contains("href=\"/settings#prowlarr\"")
+            // The empty form asks nothing of the provider.
+            let idle = http.call(.Get, "/search?q=+")
+            assert idle.status == 200 && page_body(idle).contains("Search for a book or comic to get started.")
+            // The router matches exactly what `claims` names, so no spelling reaches a provider under the lock.
+            assert http.call(.Get, "/api/search?q=%zz").status == 400
+            assert http.call(.Get, "/search?q=%zz").status == 400
+            for spelling in ["/search/", "/SEARCH", "//search", "/api/latest/", "/api/%6Catest"] {
+                assert http.call(.Get, spelling).status == 404
+            }
+        }
+        provide { std.sys.Random.Live, SavedProwlarr("http://127.0.0.1:1", KEY.clone()), App(ProviderLimits {}, disabled_downloads()) } {
+            let api = http.call(.Get, "/api/latest")
+            assert api.status == 502
+            assert text_body(api) == "{\"_tag\":\"ProwlarrHttpError\",\"message\":\"Prowlarr latest failed: could not connect\"}"
+            let page = http.call(.Get, "/search?q=one+%3Cpiece%3E")
+            let body = page_body(page)
+            assert page.status == 502 && body.contains("Prowlarr search failed: could not connect")
+            assert body.contains("href=\"/search?q=one+%3Cpiece%3E\"") && body.contains("value=\"one &lt;piece&gt;\"")
+            assert !body.contains(KEY) && !body.contains("127.0.0.1:1")
+            for header in ["Sec-Fetch-Site: cross-site", "Host: rebinding.invalid", "Origin: http://another.invalid"] {
+                for path in ["/api/search?q=x", "/api/latest", "/search?q=x", "/latest"] {
+                    assert http.call(.Get, path, header).status == 403
+                }
+            }
+        }
+    }
+}
+
+test "only the four provider routes leave the lock, and a full limit answers in their own form" {
+    provide { inkpipe.convert.NoUnlocked, Concurrent, Full } {
+        let api = http.call(.Get, "/api/search?q=x")
+        assert api.status == 503 && api.header("Cache-Control") == .Some("no-store")
+        assert text_body(api).starts_with("{\"_tag\":\"ProwlarrHttpError\",\"message\":\"Too many searches")
+        let page = http.call(.Get, "/search?q=berserk")
+        assert page.status == 503 && page_body(page).contains("Too many searches")
+        assert page_body(page).contains("href=\"/search?q=berserk\">Try again</a>")
+        assert page_body(http.call(.Get, "/latest")).contains("href=\"/latest\">Try again</a>")
+        for path in ["/api/search", "/api/latest", "/search", "/latest"] {
+            assert inkpipe.convert.Unlocked.lane(.Get, path).is_some()
+        }
+        for path in ["/", "/settings", "/api/settings", "/convert"] {
+            assert inkpipe.convert.Unlocked.lane(.Get, path).is_none()
+        }
+    }
+}
+
+test "releases sort newest first, stably, with undated ones last" {
+    let body = r#"[{"title":"none-1"},{"title":"old","publishDate":"2019-01-01T00:00:00Z"},{"title":"empty","publishDate":""},{"title":"new-1","publishDate":"2021-05-01T00:00:00Z"},{"title":"new-2","publishDate":"2021-05-01T00:00:00Z"},{"title":"none-2","publishDate":null}]"#
+    let .Some(releases) = parse_releases(std.bytes.of_str(body).view_of()) else { assert false; return }
+    let titles = Vec<str>.new()
+    for release in newest_first(move releases).view_of() { titles.push(release.title.clone()) }
+    assert std.text.join(titles, " ") == "new-1 new-2 old none-1 empty none-2"
+}
+
+priv fn empty_rows(count: u64) -> str { "[${std.text.repeat("{},", count - 1)}{}]" }
+
+test "a reply with too many releases or values is refused before it is parsed" {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert excess(std.bytes.of_str(empty_rows(20_000)).view_of()) is .None
+        assert excess(std.bytes.of_str(empty_rows(20_001)).view_of()) == .Some("it had more than 20000 releases")
+        let nested = "[{\"a\":[${std.text.repeat("1,", 2_000_000)}1]}]"
+        assert excess(std.bytes.of_str(nested).view_of()) == .Some("it held more than 1000000 values")
+        // Brackets and commas inside text are not structure, and an escaped quote does not end it.
+        let quoted = "[{\"title\":\"\\\"${std.text.repeat(",{[", 1_000_000)}\\\\\"}]"
+        assert excess(std.bytes.of_str(quoted).view_of()) is .None
+        assert parse_releases(std.bytes.of_str(quoted).view_of()) is .Some(_)
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        scope {
+            let server = fork { let _ = answer_once(listener, reply("200 OK", empty_rows(20_001))) }
+            defer std.tasks.Task.join_ok(move server)
+            assert message_of(ask(url, .Latest, ProviderLimits {})) == "Prowlarr latest failed: it had more than 20000 releases"
+        }
+    }
+}
+
+test "odd provider values are read leniently" {
+    let body = "\u{feff}[{\"title\":7,\"guid\":true,\"size\":\"2048\",\"seeders\":3.9,\"magnetUrl\":5,\"categories\":[{\"name\":\"A\"},null,{}],\"publishDate\":4,\"indexer\":null,\"title\":\"last wins \\ud800\"},{\"size\":1e300,\"seeders\":\"many\",\"categories\":\"x\"},5]"
+    assert parse_releases(std.bytes.of_str(body).view_of()) is .None
+    let .Some(releases) = parse_releases(std.bytes.of_str(body.replace(",5]", "]")).view_of()) else { assert false; return }
+    let first = releases[0].clone()
+    assert first.title == "last wins \u{fffd}" && first.guid == "true" && first.size == 2048 && first.seeders == 3
+    assert first.magnet_url is .None && first.publish_date is .None && first.indexer == ""
+    assert first.categories.len() == 3 && first.categories[0] == "A"
+    let second = releases[1].clone()
+    assert second.title == "" && second.size == 0 && second.seeders == 0 && second.categories.len() == 0
+}
+
+priv fn release(guid: str) -> inkpipe.domain.ProwlarrResult {
+    inkpipe.domain.ProwlarrResult {
+        title: "${guid} ${KEY}", guid: guid.clone(), magnet_url: .Some("magnet:?dn=${KEY}"), download_url: .None,
+        size: 1, seeders: 1, indexer: "i", categories: Vec<str>.new(), publish_date: .None,
+    }
+}
+
+priv fn guids(picked: Vec<inkpipe.domain.ProwlarrResult>) -> str {
+    let out = ""
+    for item in picked.view_of() { out.push("[${item.guid}]") }
+    out
+}
+
+test "the key is redacted from indexer and category names" {
+    let item = release("a")
+    item.indexer = "index ${KEY}"
+    item.categories.push("Comics ${KEY}")
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(move item)
+    let shown = presented(move items, KEY)
+    assert shown[0].indexer == "index …"
+    assert shown[0].categories.len() == 1 && shown[0].categories[0] == "Comics …"
+}
+
+test "pages drop repeated identities and redact the key, and selections follow list order" {
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    for guid in ["a", "b", "a", "c d&e"] { items.push(release(guid)) }
+    let shown = presented(move items, KEY)
+    assert shown.len() == 3
+    assert shown[0].title == "a …" && shown[0].magnet_url is .None
+
+    assert guids(selected(shown.view_of(), "select=c+d%26e&select=a&select=missing")?) == "[a][c d&e]"
+    assert guids(selected(shown.view_of(), "all=1")?) == "[a][b][c d&e]"
+    assert guids(selected(shown.view_of(), "")?) == ""
+    let malformed = try { let _ = selected(shown.view_of(), "select=%zz")?; false } catch { std.Malformed { .. } => true }
+    assert malformed
+}
+
+test "watch labels preserve ordinary percent signs and hide encoded credentials" {
+    assert public_provider_text("100% Digital", "fixture-prowlarr") == "100% Digital"
+    assert public_provider_text("100% %66ixture-prowlarr", "fixture-prowlarr") == "…"
+}

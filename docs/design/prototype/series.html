@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>The Lighthouse Keeper’s Apprentice · Inkpipe</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+  </head>
+  <body data-stock="library" class="long">
+    <a class="skip rev" href="#content">Skip to content</a>
+    <header class="top" data-stock="overview">
+      <a class="brand" href="index.html">Inkpipe</a>
+      <button class="jobs-button" type="button" popovertarget="jobs">
+        Jobs <span class="count">3</span>
+      </button>
+    </header>
+    <nav class="edge" aria-label="Main">
+      <a href="overview.html" data-stock="overview"
+        ><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a
+      >
+      <a href="search.html" data-stock="search"
+        ><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a
+      >
+      <a href="latest.html" data-stock="latest"
+        ><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a
+      >
+      <a href="convert.html" data-stock="convert"
+        ><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a
+      >
+      <a href="library.html" data-stock="library" aria-current="page"
+        ><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a
+      >
+      <a href="watches.html" data-stock="watches"
+        ><b>Watches</b><span lang="ja" aria-hidden="true">監視</span
+        ><span class="count">3<span class="vh"> unread alerts</span></span></a
+      >
+      <a href="settings.html" data-stock="settings"
+        ><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a
+      >
+    </nav>
+    <section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
+      <header>
+        <h2>Jobs</h2>
+        <span lang="ja" aria-hidden="true">進行</span>
+      </header>
+      <h3>Active <span class="count">3</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Midnight Tram 86 v12</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i>
+          </div>
+          <p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">塩の台所 第4巻</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="now" style="--done: 62%"></i><i></i
+            ><i></i>
+          </div>
+          <p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Les Cartographes du Brouillard T03</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="run"></i><i></i><i></i><i></i>
+          </div>
+          <p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p>
+        </li>
+      </ul>
+      <h3>Finished <span class="count">2</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Orbital Laundry v06</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i
+            ><i class="was"></i>
+          </div>
+          <p class="stage"><span>Done</span><span class="num">14:02</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Gravel &amp; Honey v08</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i>
+          </div>
+          <p class="stage">
+            <span>Failed: no comic files in the download</span><span class="num">13:40</span>
+          </p>
+        </li>
+      </ul>
+      <details>
+        <summary>Clear finished</summary>
+        <p>Remove 2 finished jobs from this list?</p>
+        <form action="jobs.html"><button class="button small">Remove 2</button></form>
+      </details>
+    </section>
+    <main id="content" tabindex="-1">
+      <div class="mast">
+        <h1>The Lighthouse Keeper’s Apprentice</h1>
+        <span class="ja screen" lang="ja" aria-hidden="true">本棚</span>
+      </div>
+      <p class="lede"><a href="library.html">Library</a>, 7 books, ongoing</p>
+      <nav class="shelf" aria-label="Volumes">
+        <a class="spine new" href="#v7" style="--pages: 326.40000000000003"
+          ><span>The Winter Light</span><b>7</b></a
+        ><a class="spine" href="#v6" style="--pages: 313.6"><span>Fog Signals</span><b>6</b></a
+        ><a class="spine" href="#v5" style="--pages: 300.8"
+          ><span>A Letter for the Tide</span><b>5</b></a
+        ><a class="spine" href="#v4" style="--pages: 339.20000000000005"
+          ><span>The Second Lamp</span><b>4</b></a
+        ><a class="spine" href="#v3" style="--pages: 307.20000000000005"
+          ><span>Gull Weather</span><b>3</b></a
+        ><a class="spine" href="#v2" style="--pages: 320"
+          ><span>Three Hundred Stairs</span><b>2</b></a
+        ><a class="spine" href="#v1" style="--pages: 358.40000000000003"
+          ><span>The Apprentice Arrives</span><b>1</b></a
+        >
+      </nav>
+      <table class="list" style="margin-top: 2rem">
+        <thead>
+          <tr>
+            <th scope="col">No.</th>
+            <th scope="col">Title</th>
+            <th scope="col" class="right">Pages</th>
+            <th scope="col" class="right">Size</th>
+            <th scope="col" class="right">Added</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="v7">
+            <td class="num"><strong>7</strong></td>
+            <td class="main"><span class="title">The Winter Light</span></td>
+            <td class="right num" data-l="Pages">204</td>
+            <td class="right num">412 MB</td>
+            <td class="right num">29 Dec 2026</td>
+          </tr>
+          <tr id="v6">
+            <td class="num"><strong>6</strong></td>
+            <td class="main"><span class="title">Fog Signals</span></td>
+            <td class="right num" data-l="Pages">196</td>
+            <td class="right num">398 MB</td>
+            <td class="right num">2 Sep 2026</td>
+          </tr>
+          <tr id="v5">
+            <td class="num"><strong>5</strong></td>
+            <td class="main"><span class="title">A Letter for the Tide</span></td>
+            <td class="right num" data-l="Pages">188</td>
+            <td class="right num">377 MB</td>
+            <td class="right num">11 May 2026</td>
+          </tr>
+          <tr id="v4">
+            <td class="num"><strong>4</strong></td>
+            <td class="main"><span class="title">The Second Lamp</span></td>
+            <td class="right num" data-l="Pages">212</td>
+            <td class="right num">421 MB</td>
+            <td class="right num">20 Jan 2026</td>
+          </tr>
+          <tr id="v3">
+            <td class="num"><strong>3</strong></td>
+            <td class="main"><span class="title">Gull Weather</span></td>
+            <td class="right num" data-l="Pages">192</td>
+            <td class="right num">380 MB</td>
+            <td class="right num">3 Oct 2025</td>
+          </tr>
+          <tr id="v2">
+            <td class="num"><strong>2</strong></td>
+            <td class="main"><span class="title">Three Hundred Stairs</span></td>
+            <td class="right num" data-l="Pages">200</td>
+            <td class="right num">402 MB</td>
+            <td class="right num">14 Jun 2025</td>
+          </tr>
+          <tr id="v1">
+            <td class="num"><strong>1</strong></td>
+            <td class="main"><span class="title">The Apprentice Arrives</span></td>
+            <td class="right num" data-l="Pages">224</td>
+            <td class="right num">436 MB</td>
+            <td class="right num">2 Mar 2025</td>
+          </tr>
+        </tbody>
+      </table>
+    </main>
+  </body>
+</html>

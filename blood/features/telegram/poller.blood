@@ -1,0 +1,181 @@
+namespace inkpipe.telegram
+
+@derive(Copy)
+pub enum Action { Download, SaveMagnet }
+
+@derive(Copy)
+pub struct Target {
+    pub action: Action,
+    pub watch_id: inkpipe.domain.WatchId,
+    pub alert_id: inkpipe.domain.AlertId,
+}
+
+pub enum ActionResult {
+    Queued { title: str },
+    Saved { title: str },
+    AlreadyHandled { title: str },
+    Unavailable,
+    Failed,
+    SavedUnrecorded,
+    BadFolder,
+}
+
+/// Recheck the recipient, current watch and alert before accepting an action.
+/// Acknowledge and pause at the successful action boundary, and return
+/// AlreadyHandled without transferring for an acknowledged alert, even after
+/// a restart. Work must be bounded and respect cancellation in this task.
+pub service Actions {
+    fn act(target: Target, recipient: inkpipe.domain.TelegramConfig) -> ActionResult
+}
+
+pub layer NoActions: Actions {
+    fn act(_target: Target, _recipient: inkpipe.domain.TelegramConfig) -> ActionResult { .Unavailable }
+}
+
+priv fn digits(raw: str) -> Option<i64> {
+    if raw.len() == 0 || raw.len() > 19 || raw.byte(0) == '0' { return .None }
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    .Some(std.text.parse_i64(raw) ?? return .None)
+}
+
+priv fn parse_target(data: str) -> Option<Target> {
+    if data.len() < 6 || data.len() > 64 { return .None }
+    let action: Action = if data.starts_with("dl:") { .Download }
+        else if data.starts_with("sm:") { .SaveMagnet }
+        else { return .None }
+    let split = std.text.find_byte_in(data, 3, data.len(), ':')
+    if split == data.len() { return .None }
+    let watch = digits(data[3..split]) ?? return .None
+    let alert = digits(data[split + 1..data.len()]) ?? return .None
+    .Some(Target {
+        action, watch_id: inkpipe.domain.WatchId { value: watch },
+        alert_id: inkpipe.domain.AlertId { value: alert },
+    })
+}
+
+priv fn same_recipient(before: inkpipe.domain.TelegramConfig, after: inkpipe.domain.TelegramConfig) -> bool {
+    before.bot_token == after.bot_token && before.chat_id == after.chat_id
+}
+
+priv fn current_recipient(recipient: inkpipe.domain.TelegramConfig) -> Option<inkpipe.domain.AppConfig>
+    needs { inkpipe.settings.Settings } {
+    let current = inkpipe.settings.Settings.load() ?? return .None
+    if same_recipient(recipient, current.telegram) { .Some(current) } else { .None }
+}
+
+priv fn handle_callback(client: Client, config: inkpipe.domain.TelegramConfig, found: Callback)
+    needs { Actions, inkpipe.settings.Settings, std.sys.Clock, std.sys.Process } {
+    if "${found.chat}" != config.chat_id { return }
+    let _ = current_recipient(config) ?? return
+    if std.tasks.scope_cancelled() { return }
+    let result = Actions.act(found.target, config)
+    if std.tasks.scope_cancelled() { return }
+    let current = current_recipient(config) ?? return
+    let download = found.target.action is .Download
+    let (answer_text, title, detail) = match result {
+        .Queued { title } => ("Download request sent", Option<str>.Some(title.clone()), "Download request sent — check the Jobs page for progress"),
+        .Saved { title } => ("Saved to magnet", Option<str>.Some(title.clone()), "Saved to magnet"),
+        .AlreadyHandled { title } => {
+            let text = if download { "Already downloaded" } else { "Already saved" }
+            (text.clone(), Option<str>.Some(title.clone()), text)
+        },
+        .Unavailable => ("This watch action is unavailable", Option<str>.None, ""),
+        .Failed => ("Could not complete the watch action", Option<str>.None, ""),
+        .BadFolder => ("The saved Copyparty folder is ambiguous. Choose a different folder, or clear it and save the watch before entering it again.", Option<str>.None, ""),
+        .SavedUnrecorded => ("AllDebrid accepted the save, but Inkpipe could not record it. Check AllDebrid before retrying.", Option<str>.None, ""),
+    }
+    answer(client, config, found.id, answer_text)
+    if title is .Some(label) && !std.tasks.scope_cancelled() && current_recipient(config).is_some() {
+        edit(client, config, found.message, "${escaped_label(label, current)}\n\n✅ ${detail}")
+    }
+}
+
+priv fn pause(ms: u64) needs { std.sys.Clock } {
+    let left = ms
+    while left > 0 && !std.tasks.scope_cancelled() {
+        let next = std.num.min<u64>(left, 50)
+        std.sys.Clock.sleep(std.time.millis(next.to_i64()))
+        left -= next
+    }
+}
+
+/// Waits to be the one poller, retrying what cannot be opened or locked. `.None` once
+/// cancelled. One line is logged however long the fault lasts.
+priv fn claim(path: str, idle_ms: u64, retry_ms: u64) -> Option<std.os.Fd>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let logged = false
+    while !std.tasks.scope_cancelled() {
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${path}/telegram.lock"), .ReadWriteCreateNoFollow, 0o600)?
+            errdefer std.sys.Fs.close_quiet(move fd)
+            while !std.tasks.scope_cancelled() {
+                let acquired = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+                    std.sys.IoError { kind: .WouldBlock, .. } => false,
+                    error => fail error,
+                }
+                if acquired { return .Some(move fd) }
+                pause(idle_ms)
+            }
+            std.sys.Fs.close_quiet(move fd)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !logged { inkpipe.convert.log_fault("telegram_lock", 0, kind) }
+                logged = true
+                pause(retry_ms)
+            },
+        }
+    }
+    .None
+}
+
+/// One poller for a data directory, including across simultaneous servers.
+/// Release ownership only after the task has left all provider calls.
+pub fn work(path: str, client: Client, idle_ms: u64 = 2_000, retry_ms: u64 = 5_000)
+    needs { Actions, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let fd = claim(path, idle_ms, retry_ms) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let generation = inkpipe.domain.TelegramConfig {}
+    let offset = 0i64
+    let last_update = 0u64
+    while !std.tasks.scope_cancelled() {
+        let config = try { inkpipe.settings.Settings.load()?.telegram.clone() } catch {
+            inkpipe.settings.StorageFailure.Busy | inkpipe.settings.StorageFailure.Unavailable => { pause(retry_ms); continue },
+        }
+        if !same_recipient(generation, config) {
+            generation = config.clone()
+            offset = 0
+            last_update = 0
+        }
+        if !configured(config) || digits_for_chat(config.chat_id).is_none() {
+            pause(idle_ms)
+            continue
+        }
+        // Telegram may choose a new, lower update ID after one week of silence.
+        if offset != 0 && std.sys.Clock.now() - last_update >= 6 * 86_400_000_000_000 {
+            offset = 0
+        }
+        let updates = try { poll(client, config, offset)? } catch {
+            Failure.NotConfigured | Failure.Provider => { pause(retry_ms); continue },
+        }
+        for item in updates.view_of() {
+            if std.tasks.scope_cancelled() { return }
+            if item.id < offset { continue }
+            if current_recipient(config).is_none() { break }
+            offset = item.id + 1
+            last_update = std.sys.Clock.now()
+            if item.callback is .Some(found) { handle_callback(client, config, found) }
+        }
+        // A provider can return an empty array immediately, even in long-poll mode.
+        pause(250)
+    }
+}
+
+priv fn digits_for_chat(raw: str) -> Option<i64> {
+    if raw.len() > 20 { return .None }
+    let id = std.text.parse_i64(raw) ?? return .None
+    if id == 0 || raw != "${id}" { .None } else { .Some(id) }
+}

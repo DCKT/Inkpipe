@@ -1,0 +1,11 @@
+Package {
+    name: "inkpipe.web.shell"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "inkpipe.domain", caps: [] },
+        Dep { name: "inkpipe.kcc", caps: [.Clock, .Fs, .Process, .Random] },
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web/runtime" } },
+    ]
+}

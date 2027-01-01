@@ -1,0 +1,16 @@
+namespace inkpipe.domain
+
+/// One release as a provider search returns it. Field names are the legacy API's.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProwlarrResult {
+    pub title: str,
+    pub guid: str,
+    pub magnet_url: Option<str>,
+    pub download_url: Option<str>,
+    pub size: i64,
+    pub seeders: i64,
+    pub indexer: str,
+    pub categories: Vec<str>,
+    pub publish_date: Option<str>,
+}

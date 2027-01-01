@@ -1,0 +1,98 @@
+namespace inkpipe.web.shell
+
+priv layer ShellApp: http.App {
+    fn routes(mut _builder: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut request: http.Request) -> http.Response {
+        browser_response(request) ?? http.Response.text(404, "outer fallback")
+    }
+}
+
+test "navigation shares the shell and leaves reserved and non-HTML requests to the caller" {
+    provide { ShellApp } {
+        let home = http.call(.Get, "/")
+        assert home.status == 200
+        assert home.header("content-type") == .Some("text/html; charset=utf-8")
+        if home.body is .Text(markup) {
+            assert markup.contains("href=\"/\" data-stock=\"overview\" aria-current=\"page\"")
+            for href in ["/search", "/latest", "/convert", "/settings"] {
+                assert markup.contains("<a href=\"${href}\"")
+            }
+            assert markup.contains("action=\"/search\" method=\"get\"")
+        } else { std.test.fail_msg("expected overview HTML") }
+
+        // The conversion routes belong to inkpipe.convert.
+        assert http.call(.Get, "/convert").status == 404
+
+        let missing = http.call(.Get, "/missing", "Accept: text/html,application/json;q=0.9\r\n")
+        assert missing.status == 404
+        if missing.body is .Text(markup) {
+            assert markup.contains("<h1>This page is missing</h1>")
+        } else { std.test.fail_msg("expected 404 HTML") }
+        let api = http.call(.Get, "/api/missing", "Accept: text/html\r\n")
+        let json = http.call(.Get, "/missing", "Accept: application/json,text/html;q=0.000\r\n")
+        assert api.content_type == "text/plain"
+        assert json.content_type == "text/plain"
+    }
+}
+
+test "conversion pages keep choices, escape untrusted text and pick a live or reloading status" {
+    let config = inkpipe.domain.KccConfig { profile: "KoBO<\">" }
+    let page = convert_page(config, inkpipe.settings.ConverterPatch {
+        profile: .Some(.Clara), format: .Some(.Cbz), cropping: .Some(.Off), no_kepub: .Some(true),
+    }, "<script>alert(1)</script>")
+    assert page.contains("<option value=\"kobo-clara\" selected>") && page.contains("<option value=\"CBZ\" selected>")
+    assert page.contains("<option value=\"0\" selected>") && page.contains("enctype=\"multipart/form-data\"")
+    assert page.contains("&lt;script&gt;") && !page.contains("<script>alert")
+    assert page.contains("Choose a supported profile and format") && !page.contains("KoBO<")
+
+    let live = convert_status_page("abc", .Running, ["Queued"], "format=CBZ", true)
+    assert live.contains("sse-connect=\"/convert/events?id=abc\"") && live.contains("src=\"/htmx.min.js\"")
+    assert live.contains("<noscript><meta http-equiv=\"refresh\"")
+    let plain = convert_status_page("abc", .Queued, ["Queued"], "", false)
+    assert plain.contains("<meta http-equiv=\"refresh\" content=\"2\">") && !plain.contains("<script")
+
+    let done = convert_status_page("abc", .Done { filename: "a<b>.kepub.epub" }, [], "", true)
+    assert done.contains("/api/convert/download?id=abc") && done.contains("a&lt;b&gt;.kepub.epub")
+    assert !done.contains("http-equiv=\"refresh\"") && !done.contains("<script")
+    let failed = convert_fragment("abc", .Failed { message: "bad\nline <x>" }, ["Queued"], "format=CBZ&cropping=0")
+    assert failed.contains("bad line &lt;x&gt;") && !failed.contains("\n")
+    assert failed.contains("href=\"/convert?format=CBZ&amp;cropping=0\"")
+}
+
+test "typed request state rejects older and duplicate answers" {
+    let state: RequestState<u64, str> = RequestState {}
+    assert state.phase is .Idle
+    let old = state.begin()
+    let current = state.begin()
+    state.finish(old, .Ok(1))
+    assert state.phase is .Pending
+    state.finish(current, .Err("format"))
+    assert state.phase is .Failed("format")
+    state.finish(current, .Ok(2))
+    assert state.phase is .Failed("format")
+    let retry = state.begin()
+    state.finish(old, .Err("form"))
+    state.finish(retry, .Ok(3))
+    assert state.phase is .Succeeded(3)
+}
+
+test "a multipart delimiter counts only when a line ends or the body does" {
+    let marker = std.bytes.of_str("\r\n--proof")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"PK\x03\x04\xff\x00\r\n--proof-not-a-delimiter\r\n--proof--still-data\r\n--proofs")
+    let end = body.len()
+    for closing in ["\r\n--proof--\r\n", "\r\n--proof--", "\r\n--proof\r\n"] {
+        let whole = std.bytes.Bytes.new()
+        whole.push_bytes(body.view_of())
+        whole.push_str(closing)
+        assert next_part(whole.view_of(), 0, marker.view_of()) == end
+    }
+    assert next_part(body.view_of(), 0, marker.view_of()) == body.len()
+}
+
+test "a streaming page names its script files even without the panel socket" {
+    let markup = "<head></head><body><script src=\"/htmx.min.js\"></script><script src=\"/sse.js\"></script></body>"
+    let page = with_jobs(convert_response(200, markup, true), JobsPanel {}, false, "http://localhost")
+    let policy = page.header("Content-Security-Policy") ?? ""
+    assert policy.contains("script-src http://localhost/htmx.min.js http://localhost/sse.js;")
+}

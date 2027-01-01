@@ -1,0 +1,23 @@
+namespace inkpipe.domain
+
+/// Error body used by Inkpipe API handlers. The HTTP status belongs to the handler.
+@derive(std.Json)
+@std.Json(tag: "_tag")
+pub enum ApiError {
+    RequestValidationError { message: str },
+    ValidationError { message: str },
+    NotFoundError { message: str },
+    ConfigLoadError { message: str },
+    ConfigSaveError { message: str },
+    SettingsImportError { message: str },
+    InternalServerError { message: str },
+    AnnasArchiveHttpError { message: str },
+    ProwlarrNotConfigured { message: str },
+    ProwlarrHttpError { message: str },
+    WatchStoreError { message: str },
+    WatchNotFoundError { message: str },
+    TelegramNotConfigured { message: str },
+    TelegramHttpError { message: str },
+    KomgaNotConfigured { message: str },
+    KomgaHttpError { message: str },
+}

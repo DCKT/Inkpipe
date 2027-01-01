@@ -1,0 +1,119 @@
+namespace inkpipe.server
+
+priv layer FileStop(path: str): inkpipe.convert.Stop needs { std.sys.Fs } {
+    fn requested() -> bool {
+        try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    }
+}
+
+priv fn stop_server(data: str) needs { std.sys.Fs } {
+    try { std.sys.write_text("${data}/stop", "")? } catch { std.sys.IoError { .. } => assert false }
+}
+
+priv fn run_converting_server(listener: std.os.Fd, data: str, converter: str)
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let config = inkpipe.convert.Config { data_dir: data.clone(), converter: converter.clone() }
+    try { inkpipe.convert.serve(listener, config)? } catch { _ => assert false }
+}
+
+priv fn wire(port: u16, request: [u8]) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    let socket = try { http.Socket.from_fd(move fd)? } catch { error => fail error }
+    defer socket.close()
+    let until = std.sys.Clock.now() + 15_000_000_000
+    let rx = std.bytes.Bytes.new()
+    try {
+        socket.write_all(request, until)?
+        while socket.read(mut rx, 4096, until)? != 0 {}
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+    std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
+}
+
+priv fn text_wire(port: u16, request: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    wire(port, std.bytes.of_str(request).view_of())?
+}
+
+priv fn fetch(port: u16, target: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    text_wire(port, "GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
+}
+
+priv fn send_form(port: u16, target: str, content_type: str, body: [u8]) -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let request = std.bytes.Bytes.new()
+    request.push_str("POST ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len}\r\n\r\n")
+    request.push_bytes(body)
+    wire(port, request.view_of())?
+}
+
+priv fn book_form(choices: str, content: [u8]) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_str("${choices}--edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Volume 1.cbz\"\r\n\r\n")
+    body.push_bytes(content)
+    body.push_str("\r\n--edge--\r\n")
+    move body
+}
+
+priv fn choice(name: str, value: str) -> str {
+    "--edge\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}\r\n"
+}
+
+test "the composed server converts with saved and chosen options and never changes settings" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-convert-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        if !std.sys.Fs.exists("dist/kcc-test-child")? {
+            std.test.fail_msg("dist/kcc-test-child is missing. From blood/, run: blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child")
+        }
+        let child = std.sys.Fs.resolve("dist/kcc-test-child")?
+        // The test child copies its input to its output, so any complete ZIP will do.
+        let zip = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, child) }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                // Legacy values, including a program path that must never run.
+                let imported = send_form(port, "/api/settings/import", "application/json",
+                    std.bytes.of_str("{\"kcc\": {\"profile\": \"KoBO\", \"format\": \"PDF\", \"rustBinaryPath\": \"/usr/bin/false\"}}").view_of())?
+                assert imported.starts_with("HTTP/1.1 200 ")
+                let before = fetch(port, "/api/settings")?
+                let page = fetch(port, "/convert")?
+                assert page.starts_with("HTTP/1.1 200 ")
+                assert page.contains("Unsupported device profile <code>KoBO</code>")
+                assert page.contains("Unsupported output format <code>PDF</code>")
+
+                let multipart = "multipart/form-data; boundary=edge"
+                let refused = send_form(port, "/convert", multipart, book_form("", zip.view_of()).view_of())?
+                assert refused.starts_with("HTTP/1.1 422 ") && refused.contains("Choose a supported value")
+                let api = send_form(port, "/api/convert/start", multipart, book_form("", zip.view_of()).view_of())?
+                assert api.starts_with("HTTP/1.1 400 ") && api.contains("\"_tag\":\"ConvertError\"")
+
+                let chosen = "${choice("profile", "kobo-clara")}${choice("format", "CBZ")}"
+                let foreign = text_wire(port, "POST /convert HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://another.invalid\r\nContent-Type: ${multipart}\r\nContent-Length: 0\r\n\r\n")?
+                assert foreign.starts_with("HTTP/1.1 403 ")
+                let accepted = send_form(port, "/convert", multipart, book_form(chosen, zip.view_of()).view_of())?
+                assert accepted.starts_with("HTTP/1.1 303 ")
+                let at = accepted.find("/convert?id=") ?? 0
+                let id = accepted[at + 12..at + 48].clone()
+                let events = fetch(port, "/api/convert/progress?id=${id}")?
+                assert events.contains("event: done")
+                assert fetch(port, "/convert?id=${id}")?.contains("/api/convert/download?id=${id}")
+                let book = fetch(port, "/api/convert/download?id=${id}")?
+                assert book.starts_with("HTTP/1.1 200 ") && book.contains("application/vnd.comicbook+zip")
+
+                assert fetch(port, "/api/settings")? == before
+                assert fetch(port, "/settings")?.starts_with("HTTP/1.1 200 ")
+                assert fetch(port, "/")?.contains("action=\"/search\"")
+                assert fetch(port, "/api/convert/unknown")?.starts_with("HTTP/1.1 404 ")
+            }
+        }
+    }
+}

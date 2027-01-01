@@ -1,0 +1,69 @@
+namespace inkpipe.kcc
+
+fn test_child() -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("dist/kcc-test-child")? {
+        std.test.fail_msg("dist/kcc-test-child is missing. From blood/, run: blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child")
+    }
+    std.sys.Fs.resolve("dist/kcc-test-child")?
+}
+
+fn ignore_progress(_progress: Progress) {}
+
+test "KCC classifies a missing executable and a failed exit" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let missing = std.sys.command("/inkpipe-nonexistent-kcc")
+        missing.timeout_ns = 1_000_000_000
+        let absent: Result<ProcessReport, RunError> = try run_process(missing, stop, ignore_progress)
+        assert absent is .Err(.Spawn { .. })
+        let cmd = std.sys.command("/usr/bin/false")
+        cmd.timeout_ns = 1_000_000_000
+        let report = run_process(cmd, stop, ignore_progress)?
+        let result: Result<WireReport, RunError> = try parse_report(report, "/input.cbz")
+        assert result is .Err(.ProcessExit { status: .Code { code: 1 }, .. })
+    }
+}
+
+test "KCC times out and reaps a sleeping child" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let cmd = std.sys.command(test_child()?)
+        cmd.args = ["closed-pipes"]
+        cmd.timeout_ns = 100_000_000
+        let start = std.sys.Clock.now()
+        let result: Result<ProcessReport, RunError> = try run_process(cmd, stop, ignore_progress)
+        assert result is .Err(.TimedOut)
+        assert std.sys.Clock.now() - start < 3_000_000_000
+    }
+}
+
+test "KCC reads stdout and stderr independently and caps retained diagnostics" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
+        let cmd = std.sys.command(test_child()?)
+        cmd.args = ["flood"]
+        cmd.timeout_ns = 5_000_000_000
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let report = run_process(cmd, stop, ignore_progress)?
+        assert report.result_too_large
+        assert report.stdout.len() == RESULT_LIMIT
+        assert report.diagnostics.ends_with("[stderr truncated]")
+        assert report.diagnostics.len() <= DIAGNOSTIC_LIMIT + 32
+    }
+}
+
+test "KCC distinguishes shutdown from timeout while the process is active" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let cmd = std.sys.command("/bin/sleep")
+        cmd.args = ["30"]
+        cmd.timeout_ns = 5_000_000_000
+        let result: Result<ProcessReport, RunError> = try run_process(cmd, stop, {
+            event => if event is .Started { stop.cancel() }
+        })
+        assert result is .Err(.Shutdown)
+    }
+}

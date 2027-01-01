@@ -1,0 +1,123 @@
+namespace inkpipe.web.reader
+
+// What the server knows and the page shows. The server formats every value, so the Wasm page
+// and today's pages read alike. Nothing here may hold a provider address or credential.
+
+/// One release of a search, as today's result row shows it.
+@derive(Eq, Show, web.Wire)
+pub struct Row {
+    pub title: str = ""
+    pub size: str = ""
+    pub seeders: str = ""
+    /// The halftone class standing for the seeders.
+    pub tone: str = ""
+    pub indexer: str = ""
+    /// Both empty for an unknown date.
+    pub age: str = ""
+    pub date: str = ""
+    pub categories: str = ""
+    /// The Komga match, already worded, or empty.
+    pub owned: str = ""
+    /// Whether the server holds a target it can download.
+    pub available: bool = false
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct Folder {
+    pub value: str = ""
+    pub label: str = ""
+}
+
+/// The folder picker of the download sheet.
+@derive(Eq, Show, web.Wire)
+pub struct Picker {
+    pub folders: Vec<Folder> = []
+    /// Empty when Copyparty is usable. `unconfigured`, or the listing's failure.
+    pub unconfigured: bool = false
+    pub failure: str = ""
+    pub listed: bool = false
+}
+
+/// A retained result list, with the token the download forms send back.
+@derive(Eq, Show, web.Wire)
+pub struct Results {
+    pub rows: Vec<Row> = []
+    pub token: str = ""
+    pub profile: str = ""
+    pub picker: Picker = Picker {}
+    pub notice: str = ""
+    /// Tick every available row.
+    pub all: bool = false
+}
+
+/// `phase` is one of the constants below.
+@derive(Eq, Show, web.Wire)
+pub struct Search {
+    /// The trimmed query.
+    pub query: str = ""
+    pub phase: str = "idle"
+    /// Only for `failed`.
+    pub message: str = ""
+    /// Only for `results`.
+    pub results: Results = Results {}
+}
+
+pub const IDLE: str = "idle"
+/// Only the page itself sets this.
+pub const LOADING: str = "loading"
+pub const UNCONFIGURED: str = "unconfigured"
+pub const FAILED: str = "failed"
+/// `results` with no row is "No results".
+pub const RESULTS: str = "results"
+
+/// One job. `stage` is its stored name, such as `DOWNLOADING`.
+@derive(Eq, Show, web.Wire)
+pub struct Job {
+    pub id: i64 = 0
+    pub title: str = ""
+    pub stage: str = ""
+    /// Whole percent, 0 to 100.
+    pub percent: u64 = 0
+    pub error: str = ""
+    pub started_ms: i64 = 0
+}
+
+/// The jobs as the server last read them, newest first.
+@derive(Eq, Show, web.Wire)
+pub struct Jobs {
+    pub jobs: Vec<Job> = []
+    /// Jobs that are counted but not listed in `jobs`.
+    pub older_active: u64 = 0
+    pub older_finished: u64 = 0
+    pub older_failed: u64 = 0
+    pub unavailable: bool = false
+    /// Why this server's jobs cannot change, if they cannot.
+    pub notice: str = ""
+    pub now_ms: i64 = 0
+}
+
+/// What the first server rendering starts from, and what hydration decodes.
+@derive(Eq, Show, web.Wire)
+pub struct Props {
+    /// Path and query of the document.
+    pub url: str = "/search"
+    pub search: Search = Search {}
+    pub jobs: Jobs = Jobs {}
+    /// Unread watch alerts.
+    pub unread: u64 = 0
+}
+
+impl std.Default for Props {
+    fn default() -> Self { Props {} }
+}
+
+/// The answer to `/reader/search` and `/reader/jobs`, in the framework's binary form. A page
+/// of another build cannot decode it and reloads.
+@derive(Eq, Show, web.Wire)
+pub struct Answer {
+    pub build: str = ""
+    pub search: Search = Search {}
+    pub jobs_unavailable: bool = false
+    pub jobs_notice: str = ""
+    pub unread: u64 = 0
+}

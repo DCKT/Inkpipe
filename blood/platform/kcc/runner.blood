@@ -1,0 +1,180 @@
+namespace inkpipe.kcc
+
+/// Intake has already staged the archive at an absolute path. IDs correlate completions
+/// with callers. Queue capacity covers waiting requests, in addition to the active one.
+pub struct Request {
+    id: u64,
+    input: str,
+    options: Options = Options {},
+    pub reply: Option<std.sync.Sink<Result<Book, RunError>>> = .None,
+}
+
+pub struct Completion {
+    id: u64,
+    result: Result<Book, RunError>,
+}
+
+@derive(Copy)
+pub enum QueueError { Full, Closed }
+
+pub struct Queue {
+    priv sender: std.sync.Sink<Request>,
+    priv stop: std.tasks.CancelSource,
+}
+
+pub struct Worker {
+    priv receiver: std.sync.Channel<Request>,
+    priv stop: std.tasks.CancelSource,
+    priv executable: str,
+    priv output_root: str,
+    priv timeout_ns: u64,
+}
+
+/// Create one worker and share its queue with both manual and pipeline callers.
+/// Executable and output root are process configuration, separate from conversion requests.
+pub fn open_queue(executable: str, output_root: str, timeout_ns: u64, capacity: u64)
+    -> (Queue, Worker) needs { std.sys.Fs } fails { RunError } {
+    if !std.path.is_abs(executable) || !std.path.is_abs(output_root) || timeout_ns == 0 || capacity == 0 {
+        fail RunError.InvalidConfiguration { reason: "use absolute paths, a positive timeout and a bounded queue" }
+    }
+    let root = try {
+        let dir = std.sys.Fs.resolve(output_root)?
+        if !(std.sys.Fs.stat(dir)?.kind is .Dir) {
+            fail RunError.InvalidConfiguration { reason: "output root must be a directory" }
+        }
+        dir
+    } catch {
+        std.sys.IoError { kind, path } => fail RunError.Filesystem { error: std.sys.io(kind, path) },
+        _ => ?,
+    }
+    let receiver = std.sync.Channel.new<Request>(capacity)
+    let stop = std.tasks.CancelSource.new()
+    let queue = Queue { sender: receiver.sink(), stop: stop.share() }
+    (move queue, Worker { receiver: move receiver, stop: move stop, executable: executable.clone(), output_root: root, timeout_ns })
+}
+
+pub fn Queue.share(queue: Queue) -> Queue {
+    Queue { sender: queue.sender.share(), stop: queue.stop.share() }
+}
+
+pub fn Queue.submit(queue: Queue, move request: Request) -> Result<(), QueueError> {
+    match queue.sender.try_send(move request) {
+        .Ok(_) => .Ok(()),
+        .Err(.Full { item }) => { drop_request(move item); .Err(.Full) },
+        .Err(.Closed { item }) => { drop_request(move item); .Err(.Closed) },
+    }
+}
+
+/// Reject further submissions and cancel the active conversion. Drain remaining completions
+/// before closing the worker to notify every caller.
+pub fn Queue.shutdown(queue: Queue) {
+    queue.sender.close()
+    queue.stop.cancel()
+}
+
+pub fn Queue.close(move queue: Queue) {
+    let Queue { sender, stop } = move queue
+    std.sync.Sink.release(move sender)
+    std.tasks.CancelSource.close(move stop)
+}
+
+pub fn Worker.close(move worker: Worker) {
+    let Worker { receiver, stop, .. } = move worker
+    std.sync.Channel.close_drain(move receiver) { move request => drop_request(move request) }
+    std.tasks.CancelSource.close(move stop)
+}
+
+/// Run and report the next request, waiting when the queue is empty. The mutable worker
+/// borrow gives a single consumer. Errors complete one request and leave the queue usable.
+pub fn Worker.next(mut worker: Worker, progress: (u64, Progress) -> ())
+    -> Option<Completion> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } {
+    loop {
+        let request = try { worker.receiver.recv()? }
+            catch { std.sync.ChannelClosed {} => return .None }
+        let Request { id, input, options, reply } = move request
+        if (move reply) is .Some(sink) {
+            let result: Result<Book, RunError> = try convert(worker, input, options, { _ => () })
+            match sink.try_send(move result) {
+                .Ok(_) => (),
+                .Err(.Full { item }) | .Err(.Closed { item }) => remove_uncollected(move item),
+            }
+            std.sync.Sink.release(move sink)
+        } else {
+            let result: Result<Book, RunError> = try convert(worker, input, options, { event => progress(id, event) })
+            return .Some(Completion { id, result })
+        }
+    }
+}
+
+priv fn drop_request(move request: Request) {
+    let Request { reply, .. } = move request
+    if (move reply) is .Some(sink) { std.sync.Sink.release(move sink) }
+}
+
+priv fn remove_uncollected(move result: Result<Book, RunError>) needs { std.sys.Fs } {
+    if result is .Ok(book) { std.sys.Fs.remove_tree(book.directory) ?? () }
+}
+
+/// Queue one pipeline conversion on the same worker as the manual route. The caller
+/// must keep the staged input until the worker reports completion or has been joined.
+pub fn Queue.convert_book(queue: Queue, input: str, options: Options) -> Result<Book, RunError>
+    needs { std.sys.Fs } {
+    let completed = std.sync.Channel.new<Result<Book, RunError>>(1)
+    defer std.sync.Channel.close_drain(move completed) { move result => remove_uncollected(move result) }
+    let request = Request { id: 0, input: input.clone(), options, reply: .Some(completed.sink()) }
+    match queue.sender.send(move request) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            drop_request(move item)
+            return .Err(.Shutdown)
+        },
+    }
+    try { completed.recv()? } catch { std.sync.ChannelClosed {} => .Err(.Shutdown) }
+}
+
+fn check_input(input: str) needs { std.sys.Fs } fails { RunError } {
+    if !std.path.is_abs(input) {
+        fail RunError.InvalidInput { reason: "input must be an absolute path" }
+    }
+    let extension = std.text.ascii_lower_str(std.path.extension(input) ?? "")
+    match extension {
+        "pdf" => fail RunError.PdfUnsupported,
+        "cbz" | "zip" | "cbr" | "rar" => (),
+        _ => fail RunError.InvalidInput { reason: "expected a CBZ, ZIP, CBR or RAR archive" },
+    }
+    try {
+        if !(std.sys.Fs.stat(input)?.kind is .File) {
+            fail RunError.InvalidInput { reason: "input must be a regular file" }
+        }
+        let fd = std.sys.Fs.open(input, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let header = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 0, 5, mut header)?
+        if std.bytes.eq(header.view_of(), "%PDF-") { fail RunError.PdfUnsupported }
+    } catch {
+        std.sys.IoError { kind, path } => fail RunError.Filesystem { error: std.sys.io(kind, path) },
+        _ => ?,
+    }
+}
+
+fn convert(worker: Worker, input: str, options: Options, progress: Progress -> ())
+    -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } fails { RunError } {
+    if worker.stop.is_cancelled() || std.tasks.scope_cancelled() { fail RunError.Shutdown }
+    check_input(input)?
+    let job_id = try { std.Uuid.v7()? } catch {
+        std.os.Errno { code } => fail RunError.Filesystem { error: std.sys.io_of(code, worker.output_root) },
+    }
+    let directory = std.path.join(worker.output_root, "kcc-${std.text.show(job_id)}")
+    try { std.sys.Fs.create_dir_mode(directory, 448)? }
+        catch { error => fail RunError.Filesystem { error } }
+    let result: Result<Book, RunError> = try {
+        let cmd = command(worker.executable, input, directory, options, worker.timeout_ns)
+        let process = run_process(cmd, worker.stop, progress)?
+        book_from(process, input, directory, options.output_format())?
+    }
+    if result.is_err() {
+        try { std.sys.Fs.remove_tree(directory)? }
+            catch { error => fail RunError.Filesystem { error } }
+    }
+    result?
+}

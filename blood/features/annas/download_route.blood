@@ -1,0 +1,77 @@
+namespace inkpipe.annas
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DownloadRequest {
+    items: Vec<inkpipe.domain.AnnasArchiveResult>,
+    subfolder: Option<str> = .None,
+    new_folder: Option<bool> = .None,
+}
+
+@derive(Copy, std.Json)
+struct Started { started: u64 }
+
+@derive(std.Json)
+@std.Json(tag: "_tag")
+priv enum DownloadError {
+    RequestValidationError { message: str },
+    ConfigLoadError { message: str },
+    CopypartyNotConfigured { message: str },
+    CopypartyFolderError { message: str },
+    PipelineError { message: str },
+}
+
+fn batch_items(items: [inkpipe.domain.AnnasArchiveResult], key: str) -> Option<Vec<inkpipe.domain.AnnasArchiveResult>> {
+    if items.len < 1 || items.len > MAX_BATCH { return .None }
+    let safe = Vec<inkpipe.domain.AnnasArchiveResult>.new()
+    for item in items {
+        if !valid_md5(item.md5) || item.title.trim() == "" || item.title.len() > 2048 { return .None }
+        let .Some(book) = protected_result(item, key) else { return .None }
+        safe.push(inkpipe.domain.AnnasArchiveResult {
+            md5: std.text.ascii_lower_str(book.md5), title: book.title.clone(), extension: book.extension.clone(),
+        })
+    }
+    .Some(move safe)
+}
+
+pub fn api_download(req: http.Request, intake: Intake) -> http.Response
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Stdio } {
+    if !inkpipe.settings.local_request(req) { return inkpipe.settings.no_store(http.Response.status(403)) }
+    let content_type = req.header("Content-Type") ?? ""
+    let separator = std.text.find_byte_in(content_type, 0, content_type.len(), ';')
+    if !content_type[0..separator].trim().eq_ignore_ascii_case("application/json") {
+        return inkpipe.settings.no_store(http.Response.status(415))
+    }
+    let bad = DownloadError.RequestValidationError { message: "Expected 1 to ${MAX_BATCH} archive results with a title and an MD5 identifier" }
+    let request = try { std.json.decode<DownloadRequest>(std.bytes.to_str(req.body_bytes())?)? } catch {
+        std.Malformed { .. } => return answer(400, bad),
+        std.json.Bad { .. } => return answer(400, bad),
+    }
+    let config = try { inkpipe.settings.Settings.load()? } catch {
+        error => return answer(inkpipe.settings.storage_status(error), DownloadError.ConfigLoadError { message: "Could not load settings" }),
+    }
+    let .Some(items) = batch_items(request.items.view_of(), config.annas_archive.api_key.trim()) else { return answer(400, bad) }
+    let destination = try { inkpipe.delivery.Destination.requested(request.subfolder ?? "", request.new_folder)? } catch {
+        error => return answer(502, DownloadError.CopypartyFolderError { message: inkpipe.delivery.delivery_message(error) }),
+    }
+    let configured = config.copyparty.url.trim() != ""
+    if !configured && destination.create {
+        return answer(503, DownloadError.CopypartyNotConfigured { message: inkpipe.delivery.NOT_CONFIGURED })
+    }
+    if !(inkpipe.jobs.Jobs.claim() is .Owned) {
+        return answer(503, DownloadError.PipelineError { message: "This server could not take ownership of download jobs" })
+    }
+    let count = items.len()
+    if !intake.reserve() {
+        return answer(503, DownloadError.PipelineError { message: QUEUE_FULL })
+    }
+    let folder: Option<inkpipe.delivery.Destination> = if configured { .Some(move destination) } else { .None }
+    if !register(intake, config, folder, items.view_of()) {
+        return answer(503, DownloadError.PipelineError { message: REGISTRATION_FAILED })
+    }
+    inkpipe.settings.no_store(http.Response.json(200, Started { started: count }))
+}
+
+priv fn answer(status: u16, error: DownloadError) -> http.Response {
+    inkpipe.settings.no_store(http.Response.json(status, error))
+}

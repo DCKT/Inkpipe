@@ -1,0 +1,1155 @@
+namespace inkpipe.delivery
+
+priv const PASSWORD: str = "fixture \"pw\" & #"
+priv const LOOK_BEFORE_RETRY: str = ". Look for the file on Copyparty before trying again. It may be outside the requested folder"
+
+priv fn config(port: u16) -> inkpipe.domain.CopypartyConfig {
+    inkpipe.domain.CopypartyConfig { url: "http://127.0.0.1:${port}", upload_path: "/books", password: PASSWORD.clone() }
+}
+
+priv fn reply(status: str, body: str) -> str {
+    "HTTP/1.1 ${status}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+priv fn listing(dirs: str, files: str = "", perms: str = "\"read\",\"write\",\"delete\"") -> str {
+    reply("200 OK", "{\"dirs\":[${dirs}],\"files\":[${files}],\"perms\":[${perms}]}")
+}
+
+/// A loopback Copyparty that answers one connection per reply and returns what it was asked,
+/// head and body.
+priv fn serve(listener: std.os.Fd, replies: [str]) -> Vec<str>
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let received = Vec<str>.new()
+    for response in replies {
+        try {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer socket.close()
+            let data = std.bytes.Bytes.new()
+            let until = std.sys.Clock.now() + 10_000_000_000
+            let split = 0u64
+            loop {
+                split = std.bytes.find(data.view_of(), 0, data.len(), b"\r\n\r\n")
+                if split < data.len() { break }
+                if socket.read(mut data, 65536, until)? == 0 { break }
+            }
+            let head = std.bytes.to_str(data.view_range(0, split)) ?? ""
+            let length = 0u64
+            for line in std.text.ascii_lower_str(head).lines() {
+                if line.starts_with("content-length: ") { length = std.text.parse_u64(line[16..line.len()].trim())? }
+            }
+            if head.contains("Expect: 100-continue") {
+                socket.write_all(std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n").view_of(), until)?
+            }
+            while data.len() < split + 4 + length {
+                if socket.read(mut data, 65536, until)? == 0 { break }
+            }
+            received.push(std.text.from_utf8_lossy(data.view_of()))
+            socket.write_all(std.bytes.of_str(response).view_of(), until)?
+        } catch { _ => assert false }
+    }
+    received
+}
+
+/// For a client that may stop reading at its limit.
+priv fn serve_leniently(listener: std.os.Fd, response: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let data = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while std.bytes.find(data.view_of(), 0, data.len(), b"\r\n\r\n") == data.len() {
+            if socket.read(mut data, 4096, until)? == 0 { break }
+        }
+        try { socket.write_all(std.bytes.of_str(response).view_of(), until)? } catch { _ => { let _ = dbg("client closed early") } }
+    } catch { _ => assert false }
+}
+
+priv fn serve_all(listener: std.os.Fd, move replies: Vec<str>) -> Vec<str>
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    serve(listener, replies.view_of())
+}
+
+priv fn line_of(request: str) -> str {
+    let end = std.text.find_byte_in(request, 0, request.len(), 13)
+    request[0..end].clone()
+}
+
+priv fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    errdefer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    (move listener, port)
+}
+
+priv fn folder(name: str) -> Folder {
+    try { Folder.typed(name)? } catch { DeliveryError.NotConfigured => Folder.root(), DeliveryError.BadName { .. } => Folder.root(), DeliveryError.Failed { .. } => Folder.root(), DeliveryError.MayBeStored { .. } => Folder.root() }
+}
+
+priv fn listed(config: inkpipe.domain.CopypartyConfig, folder: Folder, hidden: bool = false) -> Listing
+    needs { std.sys.Process, std.sys.Clock, std.test.Asserts } {
+    try { list_folder(config, folder, hidden)? } catch {
+        _ => { assert false; Listing { folders: Vec<str>.new(), files: 0, readable: false } },
+    }
+}
+
+priv fn fault(error: DeliveryError) -> str { delivery_message(error) }
+
+test "hostile folder names are refused and no name reaches the upload folder itself" {
+    for name in ["..", ".", "a/..", "../a", "a/./b", "a//b", "a\\b", "a\u{0}b", "a\nb", "a\u{7f}", "a\u{85}b",
+                 std.text.repeat("x", 256), std.text.repeat("ab/", 9), std.text.repeat("abcdefgh/", 60)] {
+        let refused = try { let _ = Folder.typed(name)?; false } catch { error => error is .BadName }
+        assert refused
+    }
+    // Encoded, they are refused all the same.
+    for name in ["%2e%2e", "%2E%2E/x", "a%2f..%2fb", "a%5Cb", "a%00b"] {
+        let refused = try { let _ = Folder.listed(name)?; false } catch { error => error is .BadName }
+        assert refused
+    }
+    for name in ["%FF%5C..", "..%5C%FF"] {
+        let refused = try { let _ = Folder.listed(name)?; false } catch { error => error is .BadName }
+        assert refused
+    }
+    assert Folder.listed("%83%5C")?.name() != ""
+    for name in ["", "/", "///"] { assert Folder.typed(name)?.is_root() }
+    assert Folder.typed("/Manga/new/")?.name() == "Manga/new"
+    assert Folder.listed("caf%C3%A9%20%2525")?.name() == "café %25"
+    assert Folder.typed("100%")?.name() == "100%"
+    assert Folder.listed("100%")?.name() == "100%"
+    assert Folder.requested("a%20b", .Some(false))?.name() == "a b"
+    assert Folder.requested("a%20b", .None)?.name() == "a b"
+    assert Folder.requested("a%20b", .Some(true))?.name() == "a%20b"
+    for name in ["", "a/b", "..", "a\\b"] { assert file_name_fault(name).is_some() }
+    assert file_name_fault("A book [1] #2?.epub").is_none()
+}
+
+test "a listing reads both legacy entry shapes, encodes its address and keeps the password out of it" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let secret_name = "x%20fixture%20%22pw%22%20%26%20%23"
+        let dirs = "[\"Manga/\"],{\"href\":\"My%20Shelf/?k=abc\"},{\"href\":\"${secret_name}/\"},{\"name\":\"no href\"},7,[],[7],{\"href\":\"/\"}"
+        scope {
+            let server = fork { serve(listener, [listing(dirs, "{},{}"), listing("", "", "\"write\""), reply("200 OK", "{}")]) }
+            let found = listed(config(port), Folder.root())
+            assert found.folders.len() == 2 && found.folders[0] == "Manga" && found.folders[1] == "My%20Shelf"
+            assert found.files == 2 && found.readable
+            let nested = config(port)
+            nested.url = "HTTP://127.0.0.1:${port}/files/"
+            nested.upload_path = "/My%20Books/a b/"
+            let hidden = listed(nested, folder("é?#/ x"), true)
+            assert !hidden.readable && hidden.folders.len() == 0
+            // Legacy read a reply without `dirs` as no folders.
+            assert listed(config(port), Folder.root()).folders.len() == 0
+            let asked = std.tasks.Task.join_ok(move server)
+            assert line_of(asked[0]) == "GET /books/?ls HTTP/1.1"
+            assert asked[0].contains("\r\nPW: ${PASSWORD}\r\n") && !line_of(asked[0]).contains("pw")
+            assert line_of(asked[1]) == "GET /files/My%20Books/a%20b/%C3%A9%3F%23/%20x/?ls&dots HTTP/1.1"
+        }
+    }
+}
+
+test "failing, malformed, truncated and oversized listings are told apart and quote nothing" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let many = "{\"dirs\":[],\"files\":[${std.text.repeat("1,", 300_000)}1]}"
+        let folders = std.bytes.Bytes.new()
+        for i in 0..5001 { folders.push_str("[\"f${i}\"],") }
+        let cases = [
+            (reply("403 Forbidden", "<b>${PASSWORD}</b>"), "Copyparty list failed: HTTP 403: Forbidden"),
+            (reply("302 Found", ""), "Copyparty list failed: HTTP 302: Found"),
+            (reply("200 OK", "<html>"), "Copyparty list failed: the reply was not a folder listing, or was too large"),
+            (reply("200 OK", "[]"), "Copyparty list failed: the reply was not a folder listing, or was too large"),
+            (reply("200 OK", std.text.repeat("[", 100_000)), "Copyparty list failed: the reply was not a folder listing, or was too large"),
+            (reply("200 OK", many), "Copyparty list failed: the reply was not a folder listing, or was too large"),
+            (listing("${folders.to_str()?}0"), "Copyparty list failed: too many folders"),
+            (reply("200 OK", std.text.repeat("x", 8 * 1024 * 1024 + 1)), "Copyparty list failed: the reply was too large"),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{\"dirs\"", "Copyparty list failed: the connection failed (curl 18)"),
+        ]
+        for (response, wanted) in cases {
+            scope {
+                let server = fork { serve_leniently(listener, response) }
+                let message = try { let _ = list_folder(config(port), Folder.root())?; "" } catch { error => fault(error) }
+                assert message == wanted
+                std.tasks.Task.join_ok(move server)
+            }
+        }
+        // Accepts into its backlog and never answers.
+        let slow = try { let _ = list_folder(config(port), Folder.root(), false, CopypartyLimits { timeout_ms: 300 })?; "" } catch { error => fault(error) }
+        assert slow == "Copyparty list failed: timed out"
+        let unconfigured = try { let _ = list_folder(inkpipe.domain.CopypartyConfig {}, Folder.root())?; false } catch { error => error is .NotConfigured }
+        assert unconfigured
+        for url in ["127.0.0.1", "ftp://127.0.0.1", "http://127.0.0.1/?a", "http://a b"] {
+            let message = try {
+                let _ = list_folder(inkpipe.domain.CopypartyConfig { url: url.clone() }, Folder.root())?; ""
+            } catch { error => fault(error) }
+            assert message.contains("Copyparty address") && !message.contains("127.0.0.1")
+        }
+    }
+}
+
+priv fn created(folder_to_make: str, port: u16) -> Result<bool, DeliveryError>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        .Ok(match move create_folder(config(port), folder(folder_to_make))? {
+            .Created { created } => { created.keep(); true },
+            .Existed => false,
+        })
+    } catch { error => .Err(error) }
+}
+
+priv fn deleted(name: str, port: u16) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try { delete_folder(config(port), folder(name))?; "" } catch { error => fault(error) }
+}
+
+test "only a folder Copyparty says it made counts as created" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            // A rescan this password may not start changes nothing.
+            let server = fork { serve(listener, [reply("201 Created", ""), reply("403 Forbidden", "")]) }
+            assert created("Manga/inkpipe-folder", port) is .Ok(true)
+            let asked = std.tasks.Task.join_ok(move server)
+            assert line_of(asked[0]) == "POST /books/ HTTP/1.1"
+            assert asked[0].contains("Content-Type: multipart/form-data; boundary=inkpipe-folder-x\r\n")
+            assert asked[0].contains("name=\"act\"\r\n\r\nmkdir\r\n")
+            assert asked[0].contains("name=\"name\"\r\n\r\nManga/inkpipe-folder\r\n--inkpipe-folder-x--\r\n")
+            assert line_of(asked[1]) == "GET /books/?scan HTTP/1.1"
+        }
+        for existing in [reply("405 Method Not Allowed", "folder \"/books/a\" already exists"), reply("500 Internal Server Error", "that folder already exists")] {
+            scope {
+                let server = fork { serve(listener, [existing.clone()]) }
+                assert created("a", port) is .Ok(false)
+                std.tasks.Task.join_ok(move server)
+            }
+        }
+        scope {
+            let server = fork { serve(listener, [reply("500 Internal Server Error", "mkdir failed"), reply("409 Conflict", "parent folder does not exist")]) }
+            let first = created("a", port)
+            assert first is .Err(_)
+            if first is .Err(error) { assert fault(error) == "Copyparty mkdir failed: HTTP 500: Internal Server Error" }
+            assert created("a", port) is .Err(_)
+            std.tasks.Task.join_ok(move server)
+        }
+        let silent = try {
+            match move create_folder(config(port), folder("a"), CopypartyLimits { timeout_ms: 300 })? {
+                .Created { created } => created.keep(),
+                .Existed => {},
+            }
+            ""
+        } catch { error => fault(error) }
+        assert silent == "Copyparty mkdir failed: timed out. It may still have taken effect"
+        assert created("", port) is .Err(.BadName { .. })
+    }
+}
+
+test "deleting needs a listed folder, never takes a file and never names the upload folder" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { serve(listener, [listing("{\"href\":\"My%20Shelf/\"}"), reply("200 OK", "deleted"), listing("")]) }
+            assert deleted("Manga/My Shelf", port) == ""
+            let asked = std.tasks.Task.join_ok(move server)
+            assert line_of(asked[0]) == "GET /books/Manga/?ls&dots HTTP/1.1"
+            assert line_of(asked[1]) == "POST /books/Manga/My%20Shelf/?delete HTTP/1.1"
+        }
+        // A file of that name, another case of it, and a reply that hides the listing.
+        for (response, wanted) in [
+            (listing("", "{\"href\":\"book\"}"), "Copyparty delete failed: there is no folder called book"),
+            (listing("[\"Book/\"]"), "Copyparty delete failed: there is no folder called book"),
+            (listing("{\"href\":\"new/\",\"href\":\"other/\"}"), "Copyparty delete failed: the folder could not be listed in full, so nothing was deleted"),
+            (listing("", "", "\"delete\""), "Copyparty delete failed: the folder could not be listed in full, so nothing was deleted"),
+        ] {
+            scope {
+                let server = fork { serve(listener, [response.clone()]) }
+                assert deleted("book", port) == wanted
+                std.tasks.Task.join_ok(move server)
+            }
+        }
+        scope {
+            let server = fork {
+                serve(listener, [listing("[\"a/\"]"), reply("403 Forbidden", ""), listing("[\"a/\"]"), reply("200 OK", "deleted 0 files"), listing("[\"a/\"]")])
+            }
+            assert deleted("a", port) == "Copyparty delete failed: HTTP 403: Forbidden"
+            assert deleted("a", port) == "Copyparty delete failed: the folder is still there"
+            std.tasks.Task.join_ok(move server)
+        }
+        for name in ["", "/"] { assert deleted(name, port) == "Folder name is empty after sanitization" }
+        // Nothing above asked anything more: the next connection is this one.
+        scope {
+            let server = fork { serve(listener, [listing("")]) }
+            assert listed(config(port), folder("last")).folders.len() == 0
+            assert line_of(std.tasks.Task.join_ok(move server)[0]) == "GET /books/last/?ls HTTP/1.1"
+        }
+    }
+}
+
+priv fn made(port: u16, name: str) -> Option<CreatedFolder> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        match move create_folder(config(port), folder(name))? {
+            .Created { created } => .Some(move created),
+            .Existed => .None,
+        }
+    } catch {
+        DeliveryError.NotConfigured => .None,
+        DeliveryError.BadName { .. } => .None,
+        DeliveryError.Failed { .. } => .None,
+        DeliveryError.MayBeStored { .. } => .None,
+    }
+}
+
+priv fn discard_script(look: str, deletes: bool) -> Vec<str> {
+    let replies: Vec<str> = [reply("201 Created", ""), reply("200 OK", ""), look.clone()]
+    if deletes {
+        replies.push(reply("200 OK", ""))
+        replies.push(listing(""))
+    }
+    replies
+}
+
+/// Created, scanned, listed as `look`, and one reply to spare.
+priv fn undeletable_script(look: str) -> Vec<str> {
+    let replies = discard_script(look, false)
+    replies.push(reply("200 OK", ""))
+    replies
+}
+
+priv fn after_script(after: str) -> Vec<str> {
+    let replies: Vec<str> = [reply("201 Created", ""), reply("200 OK", ""), listing(""), reply("200 OK", ""), after.clone()]
+    replies
+}
+
+test "a deletion decision requires valid UTF-8 for the whole listing" {
+    let bad = b"{\"dirs\":[{\"href\":\"book/\"}],\"files\":[],\"perms\":[\"read\"],\"note\":\"\xff\"}"
+    assert contents(bad).is_none()
+    // The display parser is allowed to replace malformed text.
+    assert parse_listing(bad, "")?.folders[0] == "book"
+    // The JSON is valid even when a percent-encoded name stands for non-UTF-8 bytes.
+    let encoded = b"{\"dirs\":[{\"href\":\"%FF/\"}],\"files\":[],\"perms\":[\"read\"]}"
+    assert folder_presence(encoded, b"\xff") == .Some(true)
+}
+
+test "duplicate href keys cannot prove a folder is present or absent" {
+    let ambiguous = b"{\"dirs\":[{\"href\":\"new/\",\"href\":\"other/\"}],\"files\":[],\"perms\":[\"read\"]}"
+    assert folder_presence(ambiguous, b"new").is_none()
+    assert folder_presence(ambiguous, b"other").is_none()
+    assert parse_listing(ambiguous, "")?.folders[0] == "other"
+}
+
+test "a deletion that leaves the folder, or cannot be checked, is not reported as done" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for (after, wanted) in [
+            (listing("{\"href\":\"new/\"}"), "it is still there, as it was not empty after all"),
+            (reply("200 OK", "{}"), "whether it was removed could not be checked"),
+            (listing("{}", "", "\"read\""), "whether it was removed could not be checked"),
+            (listing("{\"href\": 1}"), "whether it was removed could not be checked"),
+            (listing("{\"href\":\"new/\",\"href\":\"other/\"}"), "whether it was removed could not be checked"),
+            (listing("{\"href\": \"a%2Fb/\"}"), "whether it was removed could not be checked"),
+            (listing("", "{}"), ""),
+            (reply("500 Internal Server Error", ""), "Copyparty list failed: HTTP 500: Internal Server Error"),
+        ] {
+            let (listener, port) = listen()?
+            defer std.sys.Net.close_quiet(move listener)
+            scope {
+                let server = fork { serve_all(listener, after_script(after)) }
+                let outcome = match made(port, "new") {
+                    .Some(mine) => match discard_folder(move mine) {
+                        .Removed => "",
+                        .Kept { reason } => reason.clone(),
+                    },
+                    .None => "not created",
+                }
+                assert outcome == wanted
+                std.tasks.Task.join_ok(move server)
+            }
+        }
+    }
+}
+
+test "a created folder is discarded only while it is empty" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        for (look, kept, deletes) in [
+            (listing(""), "", true),
+            (listing("", "{\"href\":\"other.epub\"}"), "it is not empty", false),
+            (listing("[\"theirs/\"]"), "it is not empty", false),
+            (listing("", "", "\"write\""), "Copyparty did not list it in full", false),
+            (reply("500 Internal Server Error", ""), "Copyparty list failed: HTTP 500: Internal Server Error", false),
+        ] {
+            scope {
+                let server = fork { serve_all(listener, discard_script(look, deletes)) }
+                let .Some(mine) = made(port, "new") else { assert false; return }
+                let outcome = match discard_folder(move mine) {
+                    .Removed => "",
+                    .Kept { reason } => reason.clone(),
+                }
+                assert outcome == kept
+                let asked = std.tasks.Task.join_ok(move server)
+                assert line_of(asked[2]) == "GET /books/new/?ls&dots HTTP/1.1"
+                if deletes { assert line_of(asked[3]) == "POST /books/new/?delete&lim=1 HTTP/1.1" }
+            }
+        }
+    }
+}
+
+priv fn stored(port: u16, path: str, name: str, limits: CopypartyLimits = CopypartyLimits {}) -> Result<Upload, str>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    try { .Ok(upload_file(config(port), folder("My Shelf"), path, name, limits, { _percent => () })?) } catch {
+        error => .Err(fault(error)),
+    }
+}
+
+priv fn confirmed(path: str, size: u64) -> str {
+    reply("201 Created", "{\"fileurl\": \"http://127.0.0.1:1/${path}\", \"filesz\": ${size}, \"sha512\": \"00\"}")
+}
+
+test "an upload succeeds only when every byte is confirmed, under the name Copyparty reports" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let home = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let path = "${home}/out.epub"
+        std.sys.Fs.write(path, std.bytes.of_str("book bytes"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork {
+                serve(listener, [
+                    confirmed("books/My%20Shelf/A%20%5B1%5D%20%232%3F.epub", 10),
+                    confirmed("books/My%20Shelf/A.epub-1700000000.5-ip.epub?k=abc", 10),
+                    confirmed("books/My%20Shelf/A.epub", 4),
+                    reply("201 Created", "10\nsha\nhex\nhttp://x/books/a\n"),
+                    reply("403 Forbidden", PASSWORD),
+                    reply("500 Internal Server Error", ""),
+                    "",
+                ])
+            }
+            let first = stored(port, path, "A [1] #2?.epub")
+            let second = stored(port, path, "A.epub")
+            let short = stored(port, path, "A.epub")
+            let unconfirmed = stored(port, path, "A.epub")
+            let refused = stored(port, path, "A.epub")
+            let broken = stored(port, path, "A.epub")
+            let dropped = stored(port, path, "A.epub")
+            let asked = std.tasks.Task.join_ok(move server)
+            assert line_of(asked[0]) == "PUT /books/My%20Shelf/A%20%5B1%5D%20%232%3F.epub?j HTTP/1.1"
+            assert asked[0].contains("\r\nPW: ${PASSWORD}\r\n") && asked[0].ends_with("\r\n\r\nbook bytes")
+            let .Ok(.InFolder { file: book }) = first else { assert false; return }
+            assert book.name == "A [1] #2?.epub" && !book.renamed && book.bytes == 10
+            assert book.path == "/books/My Shelf/A [1] #2?.epub"
+            let .Ok(.InFolder { file: other }) = second else { assert false; return }
+            assert other.renamed && other.name == "A.epub-1700000000.5-ip.epub"
+            if short is .Err(message) { assert message == "Copyparty reported a different size in bytes (4 stored, 10 expected)${LOOK_BEFORE_RETRY}" } else { assert false }
+            if unconfirmed is .Err(message) { assert message == "Copyparty did not confirm the upload${LOOK_BEFORE_RETRY}" } else { assert false }
+            assert refused is .Err("Copyparty upload failed: HTTP 403: Forbidden. Check the password and write access")
+            if broken is .Err(message) { assert message == "Copyparty upload failed: HTTP 500: Internal Server Error${LOOK_BEFORE_RETRY}" } else { assert false }
+            if dropped is .Err(message) { assert message == "Copyparty upload failed: the connection failed (curl 52). Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
+        }
+        // Nothing accepts any more.
+        if stored(port, path, "A.epub", CopypartyLimits { upload_timeout_ms: 300 }) is .Err(message) { assert message == "Copyparty upload failed: timed out. Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
+        assert stored(port, "${home}/absent", "A.epub") is .Err("Copyparty upload failed: the file to upload is missing")
+        assert stored(port, home, "A.epub") is .Err("Copyparty upload failed: the file to upload is not a regular file")
+        std.sys.Fs.symlink(path, "${home}/link")?
+        assert stored(port, "${home}/link", "A.epub") is .Err("Copyparty upload failed: the file to upload is not a regular file")
+        assert stored(port, path, "../A.epub") is .Err("The file name cannot contain a slash")
+    }
+}
+
+test "invalid local upload paths get a file error" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        let unsupported = "${path}\n"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        std.sys.Fs.write(unsupported, std.bytes.of_str("x"))?
+        // The target exists even when addressed using a relative path from the test runner.
+        let rootward = std.text.repeat("../", std.sys.Fs.resolve(".")?.split("/").len())
+        let relative = "${rootward}${path[1..path.len()]}"
+        assert std.sys.Fs.lstat(relative)?.kind is .File
+        for rejected in [relative, unsupported] {
+            assert stored(1, rejected, "a") is .Err("Copyparty upload failed: the local file path cannot be used")
+        }
+        let invalid = config(1)
+        invalid.password = "invalid\nheader"
+        let message = try {
+            let _ = upload_file(invalid, Folder.root(), path, "a", CopypartyLimits {}, { _p => () })?
+            ""
+        } catch { error => fault(error) }
+        assert message == "Copyparty upload failed: check the Copyparty address and password in Settings"
+    }
+}
+
+test "a cancelled upload stops curl and is not a success" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/big"
+        std.sys.Fs.write(path, std.bytes.of_str(std.text.repeat("x", 16 * 1024 * 1024)))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let cancel = std.tasks.scope_token()
+            let work = fork { stored(port, path, "big") }
+            try {
+                let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+                defer socket.close()
+                let data = std.bytes.Bytes.new()
+                let until = std.sys.Clock.now() + 10_000_000_000
+                let _ = socket.read(mut data, 65536, until)?
+                cancel.cancel()
+                // What curl had sent ends. A killed curl may reset rather than close.
+                try { while socket.read(mut data, 1_048_576, until)? != 0 { data.clear() } } catch {
+                    _ => { let _ = dbg("the connection was reset") },
+                }
+            } catch { _ => { cancel.cancel(); assert false } }
+            if std.tasks.Task.join_ok(move work) is .Err(message) { assert message == "Copyparty upload failed: the request was cancelled. Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}" } else { assert false }
+        }
+    }
+}
+
+priv layer Owner(owned: bool): inkpipe.jobs.Jobs {
+    fn claim() -> inkpipe.jobs.Ownership { if owned { .Owned } else { .Elsewhere } }
+    fn create(_title: str) -> inkpipe.store.Job fails { inkpipe.jobs.JobFailure } { fail inkpipe.jobs.JobFailure.Unavailable }
+    fn finish_shutdown() {}
+    fn published(_id: inkpipe.domain.JobId) {}
+    fn create_many(_titles: [str]) -> Vec<inkpipe.domain.JobId> fails { inkpipe.jobs.JobFailure } { fail inkpipe.jobs.JobFailure.Unavailable }
+    fn update(_id: inkpipe.domain.JobId, _change: inkpipe.store.JobUpdate) -> bool fails { inkpipe.jobs.JobFailure } { false }
+    fn list() -> Vec<inkpipe.store.Job> fails { inkpipe.jobs.JobFailure } { Vec<inkpipe.store.Job>.new() }
+    fn clear_completed() -> i64 fails { inkpipe.jobs.JobFailure } { 0 }
+    fn clear_active() -> i64 fails { inkpipe.jobs.JobFailure } { 0 }
+    fn version() -> inkpipe.jobs.Version { inkpipe.jobs.Version { cleared: 0, revision: 0 } }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// A job that fills its directory and then fails.
+priv fn failing_job(data: str) needs { inkpipe.jobs.Jobs, std.sys.Fs } fails { std.sys.IoError, StorageError } {
+    let dir = open_job_dir(data, inkpipe.domain.JobId { value: 7 })?
+    defer { let _ = dir.remove() }
+    std.sys.write_text("${dir.path()}/part", "half")?
+    fail std.sys.io(.Invalid, "the job failed")
+}
+
+priv fn await_file(path: str) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 15_000_000_000
+    while !exists(path) {
+        assert std.sys.Clock.now() < until
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// A job that waits until it is cancelled.
+priv fn waiting_job(data: str) -> bool needs { inkpipe.jobs.Jobs, std.sys.Fs, std.sys.Clock } {
+    try {
+        let dir = open_job_dir(data, inkpipe.domain.JobId { value: 9 })?
+        defer { let _ = dir.remove() }
+        std.sys.write_text("${dir.path()}/started", "")?
+        while !std.tasks.scope_cancelled() { std.sys.Clock.sleep(std.time.millis(5)) }
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => { let _ = dbg(kind); false },
+        StorageError.NotOwner => false,
+        StorageError.Unavailable { .. } => false,
+    }
+}
+
+test "a job directory is private, never shared and gone however the job ends" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, Owner(true) } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let first = open_job_dir(data, inkpipe.domain.JobId { value: 1 })?
+        errdefer { let _ = first.remove() }
+        let second = open_job_dir(data, inkpipe.domain.JobId { value: 2 })?
+        errdefer { let _ = second.remove() }
+        assert first.path() == "${data}/jobs-tmp/job-1"
+        assert std.sys.Fs.lstat(first.path())?.mode % 512 == 448
+        assert std.sys.Fs.lstat("${data}/jobs-tmp")?.mode % 512 == 448
+        let again = try { let d = open_job_dir(data, inkpipe.domain.JobId { value: 1 })?; d.remove() } catch { StorageError.Unavailable { .. } => false, StorageError.NotOwner => true }
+        assert !again
+        std.sys.write_text("${first.path()}/a", "1")?
+        std.sys.write_text("${second.path()}/b", "2")?
+        // A link inside is removed as a link.
+        std.sys.write_text("${data}/precious", "keep")?
+        std.sys.Fs.symlink("${data}/precious", "${first.path()}/link")?
+        std.sys.Fs.symlink(data, "${first.path()}/up")?
+        let gone = first.path()
+        assert first.remove()
+        assert !exists(gone) && exists("${data}/precious") && exists("${second.path()}/b")
+        assert second.remove()
+        let failed = try { failing_job(data)?; false } catch {
+            std.sys.IoError { kind, .. } => kind is .Invalid,
+            StorageError.NotOwner => false,
+            StorageError.Unavailable { .. } => false,
+        }
+        assert failed && !exists("${data}/jobs-tmp/job-7")
+        scope {
+            let cancel = std.tasks.scope_token()
+            let work = fork { waiting_job(data) }
+            await_file("${data}/jobs-tmp/job-9/started")
+            cancel.cancel()
+            assert std.tasks.Task.join_ok(move work)
+        }
+        assert !exists("${data}/jobs-tmp/job-9")
+    }
+}
+
+test "startup sweeps only job directories, and only for the owner of the jobs" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        std.sys.Fs.create_dir_mode("${data}/jobs-tmp", 0o700)?
+        for name in ["job-3", "job-41", "job-", "job-x", "other"] {
+            std.sys.Fs.create_dir("${data}/jobs-tmp/${name}")?
+        }
+        std.sys.write_text("${data}/precious", "keep")?
+        std.sys.Fs.symlink(data, "${data}/jobs-tmp/job-5")?
+        provide { Owner(false) } {
+            assert sweep_job_dirs(data) == 0 && exists("${data}/jobs-tmp/job-3")
+            let refused = try { let d = open_job_dir(data, inkpipe.domain.JobId { value: 1 })?; let _ = d.remove(); false } catch { error => error is .NotOwner }
+            assert refused
+        }
+        provide { Owner(true) } {
+            assert sweep_job_dirs(data) == 3
+            assert !exists("${data}/jobs-tmp/job-3") && !exists("${data}/jobs-tmp/job-41")
+            assert exists("${data}/jobs-tmp/job-x") && exists("${data}/jobs-tmp/other") && exists("${data}/precious")
+        }
+    }
+}
+
+test "storage that others can reach or that is a link is not used" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, Owner(true) } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        std.sys.Fs.create_dir_mode("${data}/elsewhere", 0o700)?
+        std.sys.Fs.create_dir_mode("${data}/elsewhere/job-1", 0o700)?
+        std.sys.Fs.symlink("${data}/elsewhere", "${data}/jobs-tmp")?
+        assert sweep_job_dirs(data) == 0 && exists("${data}/elsewhere/job-1")
+        let refused = try { let d = open_job_dir(data, inkpipe.domain.JobId { value: 2 })?; let _ = d.remove(); false } catch { error => error is .Unavailable { .. } }
+        assert refused && !exists("${data}/elsewhere/job-2")
+        let said = try { let d = open_job_dir(data, inkpipe.domain.JobId { value: 3 })?; let _ = d.remove(); "" } catch {
+            StorageError.Unavailable { message } => message.clone(),
+            StorageError.NotOwner => "not the owner",
+        }
+        assert said.contains("${data}/jobs-tmp")
+    }
+}
+
+priv fn keyed(port: u16, password: str) -> inkpipe.domain.CopypartyConfig {
+    let wanted = config(port)
+    wanted.password = password.clone()
+    wanted
+}
+
+/// Create a folder, then discard it when its own listing is `look`. Returns why it was kept
+/// and what was asked after the creation.
+priv fn discarding(look: str, password: str) -> (str, u64)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
+    try {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let kept = ""
+        let asked = 0u64
+        scope {
+            let server = fork { serve_all(listener, undeletable_script(look)) }
+            match move create_folder(keyed(port, password), folder("new"))? {
+                .Created { created } => {
+                    kept = match discard_folder(move created) {
+                        .Removed => "",
+                        .Kept { reason } => reason.clone(),
+                    }
+                },
+                .Existed => assert false,
+            }
+            // The script has one reply left: it must go to this, not to a deletion.
+            let _ = try { list_folder(config(port), folder("drain"), false, CopypartyLimits { timeout_ms: 2000 })?.files } catch {
+                error => { let _ = dbg(fault(error)); 0u64 },
+            }
+            let requests = std.tasks.Task.join_ok(move server)
+            for request in requests.view_of() { assert !line_of(request).contains("?delete") }
+            asked = requests.len()
+        }
+        (move kept, asked)
+    } catch { _ => { assert false; ("", 0) } }
+}
+
+test "a folder is discarded only on a complete listing that shows it empty" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let long = std.text.repeat("x", 2100)
+        for (look, password) in [
+            (listing("{\"href\":\"manga-of-a-friend/\"}"), "manga"),
+            (listing("", "{\"href\":\"manga.epub\"}"), "manga"),
+            (listing("{\"href\":\"${long}/\"}"), "k"),
+            (listing("{\"name\":\"x\"}"), "k"),
+            (listing("7"), "k"),
+            (reply("200 OK", "{}"), "k"),
+            (reply("200 OK", "{\"error\":\"x\"}"), "k"),
+            (reply("200 OK", "{\"dirs\":{\"a\":1},\"files\":{},\"perms\":[\"read\"]}"), "k"),
+            (reply("200 OK", "{\"dirs\":[],\"perms\":[\"read\"]}"), "k"),
+            (reply("200 OK", "{\"files\":[],\"perms\":[\"read\"]}"), "k"),
+            (reply("200 OK", "{\"dirs\":[],\"files\":[]}"), "k"),
+            (reply("200 OK", "{\"dirs\":[],\"files\":[],\"perms\":\"read\"}"), "k"),
+            (reply("200 OK", "{\"dirs\":[\"a/\"],\"dirs\":[],\"files\":[],\"perms\":[\"read\"]}"), "k"),
+            (reply("200 OK", "{\"dirs\":[],\"files\":[{}],\"files\":[],\"perms\":[\"read\"]}"), "k"),
+            (reply("200 OK", "{\"dirs\":[],\"files\":[],\"perms\":[],\"perms\":[\"read\"]}"), "k"),
+        ] {
+            let (kept, asked) = discarding(look, password)
+            // Created, scanned and looked at, and nothing was deleted.
+            assert kept != "" && asked == 4
+        }
+    }
+}
+
+priv fn deleting(look: str, name: str, after: str) -> (str, str)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
+    try {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let outcome = ""
+        let posted = ""
+        scope {
+            let server = fork { serve_all(listener, delete_script(look, after)) }
+            outcome = try { delete_folder(config(port), Folder.listed(name)?)?; "" } catch { error => fault(error) }
+            if outcome == "" {
+                let asked = std.tasks.Task.join_ok(move server)
+                posted = line_of(asked[1])
+            } else {
+                // Release the connections the script still expects, and see that none deleted.
+                for _ in 0..2u64 {
+                    let _ = try { list_folder(config(port), folder("drain"), false, CopypartyLimits { timeout_ms: 2000 })?.files } catch { error => { let _ = dbg(fault(error)); 0u64 } }
+                }
+                let asked = std.tasks.Task.join_ok(move server)
+                for request in asked.view_of() { assert !line_of(request).contains("?delete") }
+            }
+        }
+        (move outcome, move posted)
+    } catch { _ => { assert false; ("", "") } }
+}
+
+priv fn delete_script(look: str, after: str) -> Vec<str> {
+    let replies: Vec<str> = [look.clone(), reply("200 OK", "deleted"), after.clone()]
+    replies
+}
+
+test "names that are not UTF-8 are compared and sent as their bytes" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // The folder literally called `%FF` is not the one whose name is the byte 0xFF.
+        let (refused, _) = deleting(listing("{\"href\":\"%25FF/\"}"), "%FF", listing(""))
+        assert refused != ""
+        // Nor is a file of a folder's literal name a folder.
+        let (other, _) = deleting(listing("{\"href\":\"%83%257D/\"}", "{\"href\":\"%83%7D\"}"), "%83%7D", listing(""))
+        assert other != ""
+        // Two names that read alike as text are still two names.
+        let (alike, _) = deleting(listing("{\"href\":\"%FE/\"}"), "%FF", listing(""))
+        assert alike != ""
+        for name in ["%FF", "%83%7D", "%83%5C", "%25FF"] {
+            let (gone, posted) = deleting(listing("{\"href\":\"${name}/\"}"), name, listing(""))
+            assert gone == "" && posted == "POST /books/${name}/?delete HTTP/1.1"
+        }
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { serve(listener, [confirmed("books/%83%7D/a.epub", 1), listing("{\"href\":\"%FF/\"}")]) }
+            let stored = try { upload_file(config(port), Folder.listed("%83%7D")?, path, "a.epub", CopypartyLimits {}, { _p => () })? is .InFolder { .. } } catch { error => { let _ = dbg(fault(error)); false } }
+            assert listed(config(port), folder("plain")).folders.len() == 1
+            let asked = std.tasks.Task.join_ok(move server)
+            assert stored
+            assert line_of(asked[0]) == "PUT /books/%83%7D/a.epub?j HTTP/1.1"
+            assert line_of(asked[1]) == "GET /books/plain/?ls HTTP/1.1"
+        }
+    }
+}
+
+test "a common word as the password hides no folder" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { serve(listener, [listing("{\"href\":\"manga/\"},{\"href\":\"my-manga/\"}"), listing("{\"href\":\"x-fixture-secret-9/\"},{\"href\":\"ok/\"}")]) }
+            let common = listed(keyed(port, "manga"), Folder.root())
+            let long = listed(keyed(port, "fixture-secret-9"), Folder.root())
+            std.tasks.Task.join_ok(move server)
+            assert common.folders.len() == 2
+            assert long.folders.len() == 1 && long.folders[0] == "ok"
+        }
+    }
+}
+
+priv fn uploaded(port: u16, password: str, path: str) -> Result<Upload, str>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    try { .Ok(upload_file(keyed(port, password), folder("My Shelf"), path, "manga.epub", CopypartyLimits {}, { _p => () })?) } catch {
+        error => .Err(fault(error)),
+    }
+}
+
+test "the stored name is the real one, in the requested folder, and only 201 creates" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork {
+                serve(listener, [
+                    confirmed("books/My%20Shelf/manga.epub", 1),
+                    // A folder there has the file's name, so Copyparty stored it inside.
+                    confirmed("books/My%20Shelf/manga.epub/put-1700000000-ip.epub", 1),
+                    confirmed("books/elsewhere/manga.epub", 1),
+                    reply("200 OK", ""),
+                ])
+            }
+            let kept = uploaded(port, "manga", path)
+            let inside = uploaded(port, "manga", path)
+            let astray = uploaded(port, "k", path)
+            let not_created = created("a", port)
+            std.tasks.Task.join_ok(move server)
+            let .Ok(.InFolder { file: book }) = kept else { assert false; return }
+            assert book.name == "manga.epub" && !book.renamed && book.path == "/books/My Shelf/manga.epub"
+            assert inside is .Ok(.Elsewhere { .. })
+            assert astray is .Ok(.Elsewhere { .. })
+            assert not_created is .Err(_)
+        }
+    }
+}
+
+/// Reads part of an upload, shortens the file, then reads the rest.
+priv fn shorten_while_reading(listener: std.os.Fd, path: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        let data = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 10_000_000_000
+        let _ = socket.read(mut data, 65536, until)?
+        std.sys.Fs.write(path, std.bytes.of_str("short"))?
+        try { while socket.read(mut data, 1_048_576, until)? != 0 { data.clear() } } catch {
+            _ => { let _ = dbg("curl ended the connection") },
+        }
+    } catch { _ => assert false }
+}
+
+test "an address with a path accepts the stored file with or without that path" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let proxied = config(port)
+        proxied.url = "http://127.0.0.1:${port}/files"
+        scope {
+            let server = fork { serve(listener, [confirmed("files/books/a", 1), confirmed("books/a", 1), confirmed("other/books/a", 1)]) }
+            let outcomes = Vec<bool>.new()
+            for _ in 0..3u64 {
+                outcomes.push(try {
+                    upload_file(proxied, Folder.root(), path, "a", CopypartyLimits {}, { _p => () })? is .InFolder { .. }
+                } catch { error => { let _ = dbg(fault(error)); false } })
+            }
+            std.tasks.Task.join_ok(move server)
+            assert outcomes[0] && outcomes[1] && !outcomes[2]
+        }
+    }
+}
+
+test "a file that shrinks while it is sent still warns of an incomplete file" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/big"
+        std.sys.Fs.write(path, std.bytes.of_str(std.text.repeat("x", 32 * 1024 * 1024)))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let work = fork { stored(port, path, "big", CopypartyLimits { upload_timeout_ms: 8000, stall_ms: 1000 }) }
+            shorten_while_reading(listener, path)
+            let outcome = std.tasks.Task.join_ok(move work)
+            let .Err(message) = outcome else { assert false; return }
+            assert message.ends_with("Copyparty may have stored all or part of the file${LOOK_BEFORE_RETRY}")
+        }
+    }
+}
+
+priv fn run_tool(program: str, args: [str]) needs { std.sys.Process, std.test.Asserts } {
+    let cmd = std.sys.command(program)
+    for argument in args { cmd.args.push(argument.clone()) }
+    try { let _ = std.sys.Process.run(cmd)?.stdout.len() } catch {
+        std.sys.IoError { .. } => assert false,
+        std.sys.Nonzero { .. } => assert false,
+    }
+}
+
+test "one directory that cannot be removed does not stop the sweep" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, Owner(true) } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        std.sys.Fs.create_dir_mode("${data}/jobs-tmp", 0o700)?
+        for i in 1..6 { std.sys.Fs.create_dir("${data}/jobs-tmp/job-${i}")? }
+        let locked = "${data}/jobs-tmp/job-2/locked"
+        std.sys.Fs.create_dir(locked)?
+        std.sys.write_text("${locked}/kept", "")?
+        run_tool("/bin/chmod", ["500", locked.clone()])
+        defer run_tool("/bin/chmod", ["700", locked.clone()])
+        assert sweep_job_dirs(data) == 4
+        assert exists(locked) && !exists("${data}/jobs-tmp/job-5") && !exists("${data}/jobs-tmp/job-1")
+    }
+}
+
+test "an upload that may have sent something says so, however curl failed" {
+    let kept = ". Copyparty may have stored all or part of the file"
+    // A file that stops being readable part way is curl's read error too.
+    assert delivery_message(upload_fault(.Unreadable)) == "Copyparty upload failed: the file could not be read${kept}${LOOK_BEFORE_RETRY}"
+    for error in [inkpipe.fetch.HttpError.Cancelled, inkpipe.fetch.HttpError.Timeout, inkpipe.fetch.HttpError.Unreadable] {
+        assert upload_fault(error) is .MayBeStored { .. }
+    }
+    assert upload_fault(.Refused) is .Failed { .. }
+    assert upload_fault(.Unresolved) is .Failed { .. }
+}
+
+/// Appends what the server would log to `path`.
+priv layer Recorded(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn eprintln(line: str) {
+        try {
+            let before = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+            std.sys.write_text(path, "${before}${line}\n")?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("the log could not be recorded"),
+            std.Malformed { .. } => std.sys.Stdio.eprintln("the log could not be read"),
+        }
+    }
+    ..
+}
+
+test "failures no caller is told of are logged without the password or private paths" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, Owner(true) } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-log")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        let log = "${data}/log"
+        std.sys.Fs.create_dir_mode("${data}/jobs-tmp", 0o700)?
+        let locked = "${data}/jobs-tmp/job-4/locked"
+        std.sys.Fs.create_dir("${data}/jobs-tmp/job-4")?
+        std.sys.Fs.create_dir(locked)?
+        std.sys.write_text("${locked}/kept", "")?
+        run_tool("/bin/chmod", ["500", locked.clone()])
+        defer run_tool("/bin/chmod", ["700", locked.clone()])
+        run_tool("/bin/chmod", ["755", "${data}/jobs-tmp"])
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork {
+                serve(listener, [
+                    reply("201 Created", ""), reply("403 Forbidden", PASSWORD),
+                    reply("201 Created", ""), reply("503 Service Unavailable", PASSWORD),
+                    listing("{\"href\":\"a/\"}"), reply("200 OK", "deleted"), reply("500 Internal Server Error", PASSWORD),
+                    listing("{\"href\":\"b/\"}"), reply("200 OK", "deleted"), listing("{}", "", "\"read\""),
+                ])
+            }
+            provide { Recorded(log) } {
+                let made_one = created("a", port)
+                let made_two = created("b", port)
+                let gone = deleted("a", port)
+                let unchecked = deleted("b", port)
+                let swept = sweep_job_dirs(data)
+                assert made_one is .Ok(true) && made_two is .Ok(true) && gone == "" && unchecked == "" && swept == 0
+                run_tool("/bin/chmod", ["700", "${data}/jobs-tmp"])
+                assert sweep_job_dirs(data) == 0
+            }
+            std.tasks.Task.join_ok(move server)
+        }
+        let lines = std.sys.Fs.read_text(log)?
+        assert !lines.contains("HTTP 403")
+        assert lines.contains("delivery: Copyparty rescan was refused: HTTP 503")
+        assert lines.contains("delivery: a deletion could not be checked: the folder could not be listed in full")
+        assert lines.contains("delivery: a deletion could not be checked: Copyparty list failed: HTTP 500")
+        assert lines.contains("delivery: job storage was not swept:")
+        assert lines.contains("delivery: could not remove a stale job directory:")
+        assert !lines.contains(PASSWORD) && !lines.contains(data)
+    }
+}
+
+test "no part of a folder can be the one Copyparty rewrites a request at" {
+    for name in [".uqe", "a/.uqe", ".uqe/bHMmZGVsZXRl/manga", "manga/.uqe/x"] {
+        let typed = try { let _ = Folder.typed(name)?; false } catch { error => error is .BadName }
+        assert typed
+    }
+    for name in [".uqe", "%2Euqe", "%2e%75%71%65/x", "a%2F.uqe%2Fx"] {
+        let listed = try { let _ = Folder.listed(name)?; false } catch { error => error is .BadName }
+        assert listed
+    }
+    assert file_name_fault(".uqe").is_some()
+    // Copyparty matches it as written, case and all.
+    for name in [".UQE", "x.uqe", ".uqex", "uqe"] { assert Folder.typed(name)?.name() == name }
+    let refused = try {
+        let _ = folder_url(inkpipe.domain.CopypartyConfig { url: "http://127.0.0.1:1", upload_path: "/a/%2Euqe" }, Folder.root())?
+        false
+    } catch { error => error is .Failed }
+    assert refused
+}
+
+/// A Copyparty whose new folder holds `hidden` files that its listing leaves out. It treats
+/// `lim` as `handle_rm` does: that many files at most, and only empty folders are removed.
+/// Returns how many files were deleted, once asked for the folder `drain`.
+priv fn limiting_copyparty(listener: std.os.Fd, hidden: u64) -> u64
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let left = hidden
+    let removed = false
+    loop {
+        let done = false
+        try {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer socket.close()
+            let data = std.bytes.Bytes.new()
+            let until = std.sys.Clock.now() + 10_000_000_000
+            while std.bytes.find(data.view_of(), 0, data.len(), b"\r\n\r\n") == data.len() {
+                if socket.read(mut data, 65536, until)? == 0 { break }
+            }
+            let line = line_of(std.text.from_utf8_lossy(data.view_of()))
+            let response = if line.starts_with("POST ") && line.contains("delete") {
+                let limit = if line.contains("lim=1 ") || line.contains("lim=1&") { 1u64 } else { 0 }
+                let gone = if limit == 0 { left } else { std.num.min<u64>(left, limit) }
+                left -= gone
+                removed = left == 0
+                reply("200 OK", "deleted")
+            } else if line.starts_with("POST ") {
+                reply("201 Created", "")
+            } else if line.contains("/drain/") {
+                done = true
+                listing("")
+            } else if line.starts_with("GET /books/?ls") {
+                listing(if removed { "" } else { "{\"href\":\"new/\"}" })
+            } else {
+                listing("")
+            }
+            socket.write_all(std.bytes.of_str(response).view_of(), until)?
+        } catch { _ => { assert false; done = true } }
+        if done { break }
+    }
+    hidden - left
+}
+
+test "a discard costs one unseen file at most, and says when the folder stayed" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for (hidden, lost, stays) in [(0u64, 0u64, false), (1u64, 1u64, false), (3u64, 1u64, true)] {
+            let (listener, port) = listen()?
+            defer std.sys.Net.close_quiet(move listener)
+            scope {
+                let server = fork { limiting_copyparty(listener, hidden) }
+                let outcome = match made(port, "new") {
+                    .Some(mine) => match discard_folder(move mine) {
+                        .Removed => "",
+                        .Kept { reason } => reason.clone(),
+                    },
+                    .None => "not created",
+                }
+                let _ = listed(config(port), folder("drain"))
+                assert std.tasks.Task.join_ok(move server) == lost
+                assert outcome == (if stays { "it is still there, as it was not empty after all" } else { "" })
+            }
+        }
+    }
+}
+
+priv fn verdict(port: u16, path: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    try {
+        match upload_file(config(port), folder("sub"), path, "f.epub", CopypartyLimits {}, { _p => () })? {
+            .InFolder { file } => "in ${file.path}",
+            .Elsewhere { file } => "elsewhere ${file.path}",
+        }
+    } catch {
+        DeliveryError.MayBeStored { message } => "may be stored: ${fault(DeliveryError.MayBeStored { message: message.clone() })}",
+        DeliveryError.Failed { .. } => "failed",
+        DeliveryError.NotConfigured => "unconfigured",
+        DeliveryError.BadName { .. } => "bad name",
+    }
+}
+
+test "an upload says where a stored file is, and when it may be stored" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork {
+                serve(listener, [
+                    confirmed("books/sub/f.epub", 1),
+                    confirmed("books/sub/2026-12/f.epub", 1),
+                    reply("201 Created", "{\"filesz\": 1}"),
+                    reply("201 Created", ""),
+                    reply("502 Bad Gateway", ""),
+                    "",
+                    reply("403 Forbidden", ""),
+                    confirmed("books/sub/f.epub", 0),
+                    confirmed("books/sub/2026-12/f.epub", 2),
+                ])
+            }
+            let seen = Vec<str>.new()
+            for _ in 0..9u64 { seen.push(verdict(port, path)) }
+            std.tasks.Task.join_ok(move server)
+            assert seen[0] == "in /books/sub/f.epub" && seen[1] == "elsewhere /books/sub/2026-12/f.epub"
+            assert seen[2] == "elsewhere " && seen[6] == "failed"
+            for i in [3u64, 4u64, 5u64, 7u64, 8u64] {
+                assert seen[i].starts_with("may be stored: ") && seen[i].ends_with(LOOK_BEFORE_RETRY)
+            }
+            assert seen[7].contains("(0 stored, 1 expected)")
+            assert seen[8].contains("(2 stored, 1 expected)")
+        }
+    }
+}
+
+test "a fully stored file is never reported as a failed upload" {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
+        std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork {
+                serve(listener, [
+                    // The `rotf` volume flag files uploads by date.
+                    confirmed("books/sub/2026-12/f.epub", 1),
+                    // `--up-site` with a path.
+                    reply("201 Created", "{\"fileurl\": \"https://pub.example/files/books/sub/f.epub\", \"filesz\": 1}"),
+                ])
+            }
+            let outcomes = Vec<bool>.new()
+            for _ in 0..2u64 {
+                outcomes.push(try {
+                    let _ = upload_file(config(port), folder("sub"), path, "f.epub", CopypartyLimits {}, { _p => () })?
+                    true
+                } catch { error => { let _ = dbg(fault(error)); false } })
+            }
+            std.tasks.Task.join_ok(move server)
+            assert outcomes[0] && outcomes[1]
+        }
+    }
+}
+
+test "unknown typed folder provenance does not percent-decode a literal slash" {
+    let literal = Destination.chosen(inkpipe.web.shell.chosen_folder(.None, "", "%2F"))?
+    assert literal.create && literal.folder.name() == "%2F" && !literal.folder.is_root()
+    let listed = Destination.chosen(inkpipe.web.shell.chosen_folder(.None, "%252F", ""))?
+    assert !listed.create && listed.folder.name() == "%2F"
+    let existing = Destination.chosen(inkpipe.web.shell.chosen_folder(.Some(["%252F"]), "", "%2F"))?
+    assert !existing.create && existing.folder.name() == "%2F"
+}

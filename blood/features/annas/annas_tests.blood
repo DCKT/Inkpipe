@@ -1,0 +1,83 @@
+namespace inkpipe.annas
+
+priv const HASH: str = "00000000000000000000000000000000"
+priv const OTHER: str = "11111111111111111111111111111111"
+
+priv const RECORDED: str = """
+<div class="flex pt-3 pb-3 border-b"><a class="js-vim-focus" href="/md5/00000000000000000000000000000000">Synthetic Sequence</a><div class="text-gray-800 font-semibold text-sm">epub · 1 KB · English [en]</div></div>
+"""
+
+priv const FRENCH: str = """
+<DIV class='border-b flex pt-3 pb-3 other'>
+  <a href=/md5/11111111111111111111111111111111><img src="https://covers.invalid/a?q=x&amp;b=y"></a>
+  <a href="#" class="other js-vim-focus">Épreuve &amp; <strong>&#x4E00;</strong> &#39;Test&#39;</a>
+  <a><span class="icon mdi--user-edit"></span> Sample Writer</a>
+  <div class="font-semibold text-sm text-gray-800">CBZ &middot; 4.2 MB · Français [FR] · <script type="text">txt · 90 KB · English [en]</script>2026</div>
+</DIV>
+"""
+
+test "archive parses the captured HTML and prefers French without changing other row order" {
+    let html = "<!-- ${FRENCH} --><script>const text = '<div>${FRENCH}</div>';</script>${RECORDED}${FRENCH}${RECORDED}"
+    let found = parse_search(html)
+    assert found.len() == 3
+    assert found[0].md5 == OTHER && found[0].title == "Épreuve & 一 'Test'"
+    assert found[0].author == .Some("Sample Writer") && found[0].extension == .Some("cbz")
+    assert found[0].size == .Some("4.2 MB") && found[0].language == .Some("Français [FR]")
+    assert found[0].cover_url == .Some("https://covers.invalid/a?q=x&b=y")
+    assert found[1].md5 == HASH && found[1].title == "Synthetic Sequence"
+    assert found[1].author == .None && found[1].cover_url == .None
+    assert found[1].extension == .Some("epub") && found[1].language == .Some("English [en]")
+    assert found[2].md5 == HASH
+    assert parse_search("<div>No results</div>").len() == 0
+    assert parse_search(RECORDED.replace(HASH, "..%2fother")).len() == 0
+}
+
+test "archive bounds result rows and ignores malformed multibyte markup" {
+    let html = "<!¡い< x<div x=\"no end"
+    assert parse_search(html).len() == 0
+    let many = ""
+    for _ in 0..300 { many.push(RECORDED) }
+    assert parse_search(many).len() == 250
+}
+
+test "archive filenames sanitize path syntax and fall back from metadata to URL to bin" {
+    assert archive_filename(" ../../Reader: A|B?\\\"<>%*\n", .Some("EPUB"), "https://books.invalid/download.pdf") == "_.._Reader_ A_B_______.epub"
+    assert archive_filename("Book", .None, "https://books.invalid/Book.CBZ?auth=fixture.pdf#x") == "Book.cbz"
+    assert archive_filename("Book", .Some("../evil"), "https://books.invalid/file.pdf") == "Book.pdf"
+    assert archive_filename("...", .None, "https://books.invalid?format=novel.epub") == "download.bin"
+    assert archive_filename("\u{85}Reader", .None, "https://books.invalid/no-extension/Book.pdf/") == "_Reader.bin"
+    let long = ""
+    for _ in 0..300 { long.push("読") }
+    let name = archive_filename(long, .Some("mobi"), "https://books.invalid/")
+    assert name.ends_with(".mobi") && name.len() < 240
+}
+
+test "archive redacts credentials in exposed result fields and removes a url with encoded credentials" {
+    let book = inkpipe.domain.AnnasArchiveResult {
+        md5: HASH, title: "The%20Secret title", author: .Some("Author: The Secret"),
+        extension: .Some("epub"), language: .Some("The+Secret"), cover_url: .Some("https://covers.invalid/token=The%20Secret"),
+    }
+    let .Some(safe) = protected_result(book, "The Secret") else { assert false; return }
+    assert safe.title == "…" && safe.author == .Some("Author: …") && safe.language == .Some("…")
+    assert safe.cover_url == .None
+    let encoded = std.json.encode(safe)
+    assert encoded.contains("\"coverUrl\":null")
+    assert !encoded.contains("Secret")
+}
+
+test "archive hides both raw and encoded copies of the saved credential in one field" {
+    let book = inkpipe.domain.AnnasArchiveResult {
+        md5: HASH, title: "One fixture&password and fixture%26password",
+    }
+    let .Some(safe) = protected_result(book, "fixture&password") else { assert false; return }
+    assert !safe.title.contains("fixture&password") && !safe.title.contains("fixture%26password")
+    assert contains_key("path/fixture+%26password", "fixture+&password")
+}
+
+test "archive cover URLs cannot expose unrelated user information" {
+    let book = inkpipe.domain.AnnasArchiveResult {
+        md5: HASH, title: "Safe", cover_url: .Some("https://foo:example-secret@covers.invalid/a"),
+    }
+    let .Some(safe) = protected_result(book, "fixture&password") else { assert false; return }
+    assert safe.cover_url == .None
+}

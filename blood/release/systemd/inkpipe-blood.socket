@@ -1,0 +1,12 @@
+[Unit]
+Description=Inkpipe Blood host loopback port
+BindsTo=inkpipe-blood-server.service
+After=inkpipe-blood-server.service inkpipe-blood-watcher.service
+PartOf=inkpipe-blood.target
+# The default ordering before sockets.target would cycle with After= on services.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Socket]
+ListenStream=127.0.0.1:3001

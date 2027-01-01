@@ -1,0 +1,140 @@
+namespace inkpipe.store
+
+pub struct WatchFields {
+    pub name: str,
+    pub enabled: bool,
+    pub query: str,
+    pub interval_seconds: f64,
+    pub filter_groups: Vec<inkpipe.domain.FilterGroup>,
+    pub subfolder: Option<str> = .None,
+}
+
+pub struct Watch {
+    pub id: inkpipe.domain.WatchId,
+    pub fields: WatchFields,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+pub fn same_watch(before: Watch, after: Watch) -> bool {
+    before.id.value == after.id.value && before.updated_at == after.updated_at
+        && before.fields.query == after.fields.query && before.fields.enabled == after.fields.enabled
+        && before.fields.name == after.fields.name && before.fields.interval_seconds == after.fields.interval_seconds
+        && before.fields.subfolder == after.fields.subfolder
+        && std.json.encode(before.fields.filter_groups) == std.json.encode(after.fields.filter_groups)
+}
+
+/// The caller owns the transaction that admits or completes the alert action.
+pub fn pause_watch_in_transaction(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId)
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    db.execute("UPDATE watches SET enabled = 0 WHERE id = ?1 AND enabled = 1", [.Integer(id.value)])?
+}
+
+pub struct WatchWithUnread {
+    pub watch: Watch,
+    pub unread_count: i64,
+}
+
+pub struct WatchUpdate {
+    pub name: Option<str> = .None,
+    pub enabled: Option<bool> = .None,
+    pub query: Option<str> = .None,
+    pub interval_seconds: Option<f64> = .None,
+    pub filter_groups: Option<Vec<inkpipe.domain.FilterGroup>> = .None,
+    pub subfolder: Option<Option<str>> = .None,
+}
+
+priv const WATCH_COLUMNS: str = "id, name, enabled, query, interval_seconds, filter_groups, subfolder, created_at, updated_at"
+
+pub fn create_watch(mut db: inkpipe.db.Connection, fields: WatchFields) -> Watch
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    let created = watch_row(mut db,
+        "INSERT INTO watches (name, enabled, query, interval_seconds, filter_groups, subfolder)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING $WATCH_COLUMNS",
+        [.Text(fields.name.clone()), bind_bool(fields.enabled), .Text(fields.query.clone()),
+         bind_number(fields.interval_seconds)?, .Text(std.json.encode(fields.filter_groups)), bind_optional_text(fields.subfolder)])?
+    let .Some(watch) = created else { fail RowFailure.MissingRow }
+    watch
+}
+
+pub fn get_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId) -> Option<Watch>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    watch_row(mut db, "SELECT $WATCH_COLUMNS FROM watches WHERE id = ?1", [.Integer(id.value)])?
+}
+
+pub fn list_watches(mut db: inkpipe.db.Connection) -> Vec<WatchWithUnread>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    db.with_statement("SELECT $WATCH_COLUMNS, COALESCE(unread.total, 0)
+        FROM watches
+        LEFT JOIN (SELECT watch_id, count(*) AS total FROM watch_alerts WHERE acknowledged = 0 GROUP BY watch_id) unread
+        ON unread.watch_id = watches.id
+        ORDER BY name, id", []) { stmt =>
+        let rows = Vec<WatchWithUnread>.new()
+        while stmt.step()? == .Row {
+            rows.push(WatchWithUnread { watch: decode_watch(stmt)?, unread_count: integer(stmt, 9)? })
+        }
+        rows
+    }?
+}
+
+pub fn list_enabled_watches(mut db: inkpipe.db.Connection) -> Vec<Watch>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    db.with_statement("SELECT $WATCH_COLUMNS FROM watches WHERE enabled = 1 ORDER BY name, id", []) { stmt =>
+        let rows = Vec<Watch>.new()
+        while stmt.step()? == .Row { rows.push(decode_watch(stmt)?) }
+        rows
+    }?
+}
+
+pub fn update_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, change: WatchUpdate) -> Option<Watch>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    db.transaction(.Immediate) { tx =>
+        let enabled = match change.enabled {
+            .Some(value) => bind_bool(value),
+            .None => inkpipe.db.Value.Null,
+        }
+        let interval = match change.interval_seconds {
+            .Some(value) => bind_number(value)?,
+            .None => inkpipe.db.Value.Null,
+        }
+        let filters = match change.filter_groups {
+            .Some(value) => inkpipe.db.Value.Text(std.json.encode(value)),
+            .None => inkpipe.db.Value.Null,
+        }
+        watch_row(mut tx, "UPDATE watches SET
+            name = COALESCE(?2, name), enabled = COALESCE(?3, enabled), query = COALESCE(?4, query),
+            interval_seconds = COALESCE(?5, interval_seconds), filter_groups = COALESCE(?6, filter_groups),
+            subfolder = CASE WHEN ?7 THEN ?8 ELSE subfolder END
+            WHERE id = ?1 RETURNING $WATCH_COLUMNS",
+            [.Integer(id.value), bind_optional_text(change.name), enabled, bind_optional_text(change.query),
+             interval, filters, bind_bool(change.subfolder is .Some(_)), bind_optional_text(change.subfolder ?? .None)])?
+    }?
+}
+
+pub fn delete_watch(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId) -> bool
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    count_rows(mut db, "DELETE FROM watches WHERE id = ?1 RETURNING id", [.Integer(id.value)])? == 1
+}
+
+priv fn watch_row(mut db: inkpipe.db.Connection, sql: str, values: [inkpipe.db.Value]) -> Option<Watch>
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    db.with_statement(sql, values) { stmt =>
+        if stmt.step()? == .Done { return .None }
+        let watch = decode_watch(stmt)?
+        if stmt.step()? != .Done { fail RowFailure.MultipleRows }
+        .Some(watch)
+    }?
+}
+
+priv fn decode_watch(stmt: inkpipe.db.Statement) -> Watch
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, RowFailure, std.json.Bad } {
+    Watch {
+        id: inkpipe.domain.WatchId { value: integer(stmt, 0)? },
+        fields: WatchFields {
+            name: text(stmt, 1)?, enabled: integer(stmt, 2)? != 0, query: text(stmt, 3)?,
+            interval_seconds: number(stmt, 4)?, filter_groups: std.json.decode<Vec<inkpipe.domain.FilterGroup>>(text(stmt, 5)?)?,
+            subfolder: optional_text(stmt, 6)?,
+        },
+        created_at: text(stmt, 7)?, updated_at: text(stmt, 8)?,
+    }
+}

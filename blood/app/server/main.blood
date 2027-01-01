@@ -1,0 +1,184 @@
+namespace inkpipe.server
+
+pub fn parse_port(raw: str) -> u16 fails { std.sys.IoError } {
+    let bad = "PORT must be an integer from 0 to 65535"
+    let port = try { std.text.parse_u64(raw)? } catch {
+        _ => fail std.sys.io(.Invalid, bad),
+    }
+    if port > 65_535 { fail std.sys.io(.Invalid, bad) }
+    port.to_u16()
+}
+
+layer ShellBrowser: Browser needs { inkpipe.settings.Settings } {
+    fn respond(req: http.Request) -> Option<http.Response> {
+        if req.path() == b"/settings" { return .Some(settings_browser(req)) }
+        inkpipe.web.shell.browser_response(req)
+    }
+}
+
+layer SignalStop(signals: std.sys.SignalWatcher): inkpipe.convert.Stop needs { std.sys.Signals } {
+    fn requested() -> bool {
+        try { std.sys.Signals.try_recv(signals)?.is_some() } catch { std.sys.IoError { .. } => true }
+    }
+}
+
+pub fn main() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { http.RouteConflict } {
+    provide { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try { run(inkpipe.telegram.Client {}, inkpipe.download.Provider {})? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln(startup_line(std.sys.io(kind, path)))
+                std.sys.Process.exit(1)
+            },
+            _ => ?
+        }
+    }
+}
+
+pub fn run(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provider) needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    // Opened before any thread starts, so every thread leaves these signals to the watcher.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let endpoint = inkpipe.ops.endpoint(std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT"))
+    let telemetry = inkpipe.ops.Telemetry.new(.Server, endpoint.is_some())
+    defer inkpipe.ops.Telemetry.close(move telemetry)
+    if endpoint is .Some(base) {
+        scope {
+            let stop = std.tasks.scope_token()
+            let exporter = fork { inkpipe.ops.export(telemetry, base) }
+            defer std.tasks.Task.join_ok(move exporter)
+            defer stop.cancel()
+            run_server(telegram, provider, signals, telemetry)?
+        }
+    } else {
+        run_server(telegram, provider, signals, telemetry)?
+    }
+}
+
+priv fn run_server(telegram: inkpipe.telegram.Client, provider: inkpipe.download.Provider, signals: std.sys.SignalWatcher,
+    telemetry: inkpipe.ops.Telemetry)
+    needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let port = parse_port(std.sys.Env.var("PORT") ?? "3000")?
+    let root = std.sys.Env.var("INKPIPE_ASSET_DIR")
+    let .Some(data) = std.sys.Env.var("INKPIPE_DATA_DIR") else {
+        fail std.sys.io(.Invalid, "Set INKPIPE_DATA_DIR to an explicit data directory")
+    }
+    // Operator configuration only. Saved settings and requests never name a program.
+    let converter = std.sys.Env.var("INKPIPE_KCC_BINARY") ?? ""
+    init_settings(data)?
+    // Held while running: only one server at a time changes the jobs.
+    let lock = inkpipe.jobs.open_lock(data)?
+    defer inkpipe.jobs.close_lock(lock)
+    let live = inkpipe.jobs.live_assets(root.clone())
+    let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+    defer inkpipe.discovery.Snapshots.close(move snapshots)
+    let intake = inkpipe.download.Intake.new()
+    defer inkpipe.download.Intake.release(move intake)
+    let transfers = std.sync.Shared.new_mutex(WatchTransfers { intake: intake.share() })
+    defer std.sync.Shared.release_mutex_with(move transfers) { move state =>
+        let WatchTransfers { intake: handle, active: _ } = move state
+        inkpipe.download.Intake.release(move handle)
+    }
+    let watch_providers = WatchActionProviders { debrid: provider.clone(), telegram: telegram.clone() }
+    let database = "${data}/inkpipe.db"
+    let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+    let reader_downloads = inkpipe.discovery.enabled_downloads(snapshots.share())
+    // Off unless asked for, and then only with a reader built from these sources.
+    let reader: Option<ReaderAssets> = if std.sys.Env.var("INKPIPE_WASM_UI") != .Some("1") { .None } else {
+        match reader_assets(root.clone()) {
+            .Ok(found) => .Some(move found),
+            .Err(why) => {
+                std.sys.Stdio.eprintln("The Wasm reader is off: ${why}")
+                .None
+            },
+        }
+    }
+    let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
+    let archive_intake = inkpipe.annas.Intake.new()
+    defer inkpipe.annas.Intake.close(move archive_intake)
+    let archive_snapshots = inkpipe.discovery.Snapshots.new<inkpipe.annas.PageSnapshot>()
+    provide {
+        LocalSettings(data), inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()),
+        inkpipe.jobs.ObservedJobs(telemetry),
+        inkpipe.settings.Api, inkpipe.jobs.Routes,
+        inkpipe.telegram.App(telegram), TelegramWatchActions(database, watch_providers, transfers),
+        WatchDelivery(database, watch_providers, transfers),
+        inkpipe.watches.App("${data}/inkpipe.db", inkpipe.discovery.ProviderLimits {}),
+        inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
+        inkpipe.download.App(provider, move downloads),
+        inkpipe.annas.App(inkpipe.annas.Provider {}, archive_intake, move archive_snapshots),
+        inkpipe.komga.App(inkpipe.komga.ProviderLimits {}, inkpipe.komga.CoverHealth.new()),
+        inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}),
+        inkpipe.ops.Routes(std.sys.Env.var("INKPIPE_DEVELOPMENT") == .Some("1")
+            && std.sys.Env.var("NODE_ENV") != .Some("production")),
+        ReaderPages(reader, inkpipe.discovery.ProviderLimits {}, move reader_downloads, "${data}/inkpipe.db"),
+        ShellBrowser, Site(root.clone(), false), Observed(telemetry),
+        inkpipe.jobs.JobsLive(live, inkpipe.jobs.SocketLimits {}),
+        inkpipe.watches.Badge("${data}/inkpipe.db"),
+        // Routes that wait on the network, outside the application lock. One line per feature;
+        // each claims its own and passes the rest down.
+        inkpipe.convert.NoUnlocked,
+        inkpipe.discovery.Concurrent,
+        inkpipe.download.Concurrent,
+        inkpipe.delivery.Concurrent,
+        inkpipe.annas.Concurrent,
+        inkpipe.komga.Concurrent,
+        inkpipe.watches.Concurrent,
+        inkpipe.telegram.Concurrent,
+        ReaderConcurrent,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let bound = std.sys.Net.local_port(listener)?
+        std.sys.Stdio.write_out("${bound}\n")?
+        // Fails what a previous run left active, before anyone can see it.
+        if inkpipe.jobs.Jobs.claim() is .Elsewhere { std.sys.Stdio.eprintln(inkpipe.jobs.READ_ONLY) }
+        // Before anything can make a job directory again.
+        let _ = inkpipe.delivery.sweep_job_dirs(data)
+        let config = inkpipe.convert.Config { data_dir: data.clone(), converter, asset_dir: root }
+        provide { SignalStop(signals) } {
+            defer intake.cleanup(provider)
+            defer inkpipe.jobs.Jobs.finish_shutdown()
+            let holder = std.sync.Shared.new_mutex(intake.share())
+            defer close_intake(move holder)
+            scope {
+                let stop_workers = std.tasks.scope_token()
+                let archive = fork { inkpipe.annas.work(archive_intake, data, inkpipe.annas.WorkerOptions {}) }
+                defer std.tasks.Task.join_ok(move archive)
+                let poller = fork { inkpipe.telegram.work(data, telegram) }
+                defer std.tasks.Task.join_ok(move poller)
+                defer stop_workers.cancel()
+                serve_observed_downloads(listener, config, holder, provider, telemetry)?
+            }
+        }
+    }
+}
+
+priv fn close_intake(move holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>) {
+    std.sync.Shared.release_mutex_with(move holder) { move intake => inkpipe.download.Intake.release(move intake) }
+}
+
+/// The provider worker joins before its routes, converter queue and job lock are released.
+priv fn serve_observed_downloads(listener: std.os.Fd, config: inkpipe.convert.Config, holder: std.sync.Shared<std.sync.Mutex<inkpipe.download.Intake>>,
+    provider: inkpipe.download.Provider, telemetry: inkpipe.ops.Telemetry)
+    needs { inkpipe.convert.Stop, inkpipe.convert.Unlocked, inkpipe.convert.Live, http.App, inkpipe.settings.Settings,
+        inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
+        std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let intake = holder.with_mutex { state => state.share() }
+    defer inkpipe.download.Intake.release(move intake)
+    scope {
+        let cancel = std.tasks.scope_token()
+        let worker = fork {
+            let handle = holder.with_mutex { state => state.share() }
+            defer inkpipe.download.Intake.release(move handle)
+            inkpipe.download.work(handle, config.data_dir, provider)
+        }
+        defer std.tasks.Task.join_ok(move worker)
+        defer cancel.cancel()
+        defer intake.stop()
+        inkpipe.convert.serve_observed(listener, config, { move queue => intake.set_queue(move queue) }, telemetry)?
+    }
+}

@@ -1,0 +1,190 @@
+namespace inkpipe.server
+
+priv fn api_request(port: u16, method: str, body: str, content_type: str = "application/json", origin: str = "") -> str {
+    let from = if origin == "" { "http://127.0.0.1:${port}" } else { origin.clone() }
+    "${method} /api/copyparty/folders HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${from}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
+}
+
+priv fn api_call(port: u16, method: str, body: str = "") -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    raw_reply(port, api_request(port, method, body))
+}
+
+priv fn open_call(port: u16) -> http.Socket needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    let socket = http.Socket.from_fd(move fd)?
+    errdefer socket.close()
+    try {
+        socket.write_all(std.bytes.of_str(api_request(port, "GET", "")).view_of(), std.sys.Clock.now() + 5_000_000_000)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    }
+    socket
+}
+
+priv fn upstream_reply(body: str, status: str = "200 OK") -> str {
+    "HTTP/1.1 ${status}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+/// Answers one connection per reply, then returns the request lines it saw.
+priv fn copyparty(listener: std.os.Fd, replies: [str]) -> Vec<str>
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let lines = Vec<str>.new()
+    for response in replies {
+        try {
+            let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer socket.close()
+            let head = provider_head(mut socket)?
+            lines.push(head[0..std.text.find_byte_in(head, 0, head.len(), 13)].clone())
+            socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)?
+        } catch { _ => assert false }
+    }
+    lines
+}
+
+/// Holds two listings unanswered and records when each client connection closes.
+priv fn hold_two(listener: std.os.Fd, data: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer first.close()
+        let _ = provider_head(mut first)?
+        mark("${data}/first-held")
+        let second = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer second.close()
+        let _ = provider_head(mut second)?
+        mark("${data}/second-held")
+        let rest = std.bytes.Bytes.new()
+        try {
+            let until = std.sys.Clock.now() + 8_000_000_000
+            assert first.read(mut rest, 16, until)? == 0
+            mark("${data}/first-closed")
+            assert second.read(mut rest, 16, until)? == 0
+            mark("${data}/second-closed")
+        } catch { _ => assert false }
+    } catch { _ => assert false }
+}
+
+test "the folder API keeps the legacy shapes, its guards and its own lane" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-delivery-app")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let provider_port = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let database = "${data}/inkpipe.db"
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        // Left by a server that was killed.
+        std.sys.Fs.create_dir_mode("${data}/jobs-tmp", 0o700)?
+        std.sys.Fs.create_dir_mode("${data}/jobs-tmp/job-1", 0o700)?
+        provide {
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.jobs.StoredJobs(database, lock, inkpipe.jobs.Changes.new()),
+            inkpipe.settings.Api, inkpipe.jobs.Routes, inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, inkpipe.discovery.disabled_downloads()),
+            inkpipe.delivery.App(inkpipe.delivery.CopypartyLimits {}), ShellBrowser, Site(.None, false),
+            inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.delivery.Concurrent,
+            inkpipe.jobs.JobsLive(false, inkpipe.jobs.SocketLimits {}),
+        } {
+            assert inkpipe.delivery.sweep_job_dirs(data) == 1
+            for path in ["/api/search", "/search", "/latest"] {
+                assert inkpipe.convert.Unlocked.lane(.Get, path).map({ move lane => lane.name.clone() }) == .Some("discovery")
+            }
+            assert inkpipe.convert.Unlocked.lane(.Delete, "/api/copyparty/folders").map({ move lane => lane.name.clone() }) == .Some("delivery")
+            assert inkpipe.convert.Unlocked.lane(.Get, "/settings").is_none()
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+
+                // Without an address the list is empty, as legacy answered, and nothing changes.
+                let empty = api_call(port, "GET")
+                assert empty.starts_with("HTTP/1.1 200 ") && empty.ends_with("{\"folders\":[]}")
+                assert empty.contains("Cache-Control: no-store")
+                for method in ["POST", "DELETE"] {
+                    let refused = api_call(port, method, "{\"name\":\"x\"}")
+                    assert refused.starts_with("HTTP/1.1 503 ")
+                    assert refused.ends_with("{\"_tag\":\"CopypartyNotConfigured\",\"message\":\"Copyparty URL not configured\"}")
+                }
+                let saved = send_form(port, "/api/settings/import", "application/json",
+                    std.bytes.of_str("{\"copyparty\": {\"url\": \"http://127.0.0.1:${provider_port}\", \"uploadPath\": \"/books\"}}").view_of())?
+                assert saved.starts_with("HTTP/1.1 200 ")
+
+                // Refused before Copyparty hears of them.
+                for method in ["GET", "POST", "DELETE"] {
+                    let body = "{\"name\":\"x\"}"
+                    assert raw_reply(port, api_request(port, method, body, "application/json", "http://evil.invalid")).starts_with("HTTP/1.1 403 ")
+                    let rebound = api_request(port, method, body).replace("Host: 127.0.0.1", "Host: rebinding.invalid")
+                    assert raw_reply(port, rebound).starts_with("HTTP/1.1 403 ")
+                }
+                for method in ["POST", "DELETE"] {
+                    let body = "{\"name\":\"x\"}"
+                    assert raw_reply(port, api_request(port, method, body, "text/plain")).starts_with("HTTP/1.1 415 ")
+                    for bad in ["", "[\"x\"]", "{}", "{\"name\":7}", "not json"] {
+                        let refused = api_call(port, method, bad)
+                        assert refused.starts_with("HTTP/1.1 400 ") && refused.contains("RequestValidationError")
+                    }
+                    for name in ["..", "a/../b", "", "/"] {
+                        let refused = api_call(port, method, "{\"name\":\"${name}\"}")
+                        assert refused.starts_with("HTTP/1.1 502 ") && refused.contains("CopypartyFolderError")
+                    }
+                }
+                assert api_call(port, "PUT", "{}").starts_with("HTTP/1.1 405 ")
+
+                // The captured legacy exchanges.
+                let shelf = "{\"dirs\":[[\"Synthetic/\"]],\"files\":[],\"perms\":[\"read\",\"delete\"]}"
+                scope {
+                    let fake = fork {
+                        copyparty(provider, [
+                            upstream_reply("{\"dirs\":[[\"Manga/\"],{\"href\":\"Shelf/\"}]}"),
+                            upstream_reply("created", "201 Created"), upstream_reply("scanned"),
+                            upstream_reply("folder exists", "405 Method Not Allowed"),
+                            upstream_reply(shelf), upstream_reply("deleted"), upstream_reply("{\"dirs\":[]}"),
+                            upstream_reply("nope", "403 Forbidden"),
+                        ])
+                    }
+                    let listed = api_call(port, "GET")
+                    let created = api_call(port, "POST", "{\"name\":\"/Synthetic/\"}")
+                    let again = api_call(port, "POST", "{\"name\":\"Synthetic\"}")
+                    let removed = api_call(port, "DELETE", "{\"name\":\"/Synthetic/\"}")
+                    let denied = api_call(port, "GET")
+                    let lines = std.tasks.Task.join_ok(move fake)
+                    assert listed.starts_with("HTTP/1.1 200 ") && listed.ends_with("{\"folders\":[\"Manga\",\"Shelf\"]}")
+                    assert created.starts_with("HTTP/1.1 200 ") && created.ends_with("{\"name\":\"/Synthetic/\"}")
+                    assert again.starts_with("HTTP/1.1 502 ")
+                    assert again.ends_with("{\"_tag\":\"CopypartyHttpError\",\"message\":\"Copyparty mkdir failed: the folder already exists\"}")
+                    assert removed.starts_with("HTTP/1.1 200 ") && removed.ends_with("{\"name\":\"/Synthetic/\"}")
+                    assert denied.starts_with("HTTP/1.1 502 ") && denied.contains("Copyparty list failed: HTTP 403: Forbidden")
+                    assert lines[0] == "GET /books/?ls HTTP/1.1" && lines[1] == "POST /books/ HTTP/1.1"
+                    assert lines[2] == "GET /books/?scan HTTP/1.1" && lines[5] == "POST /books/Synthetic/?delete HTTP/1.1"
+                }
+
+                // A stalled Copyparty holds its own lane and nothing else.
+                scope {
+                    let fake = fork { hold_two(provider, data) }
+                    defer std.tasks.Task.join_ok(move fake)
+                    let first = open_call(port)?
+                    errdefer first.close()
+                    try { await_mark("${data}/first-held")? } catch { std.sys.IoError { .. } => assert false }
+                    let second = open_call(port)?
+                    errdefer second.close()
+                    try { await_mark("${data}/second-held")? } catch { std.sys.IoError { .. } => assert false }
+                    let third = api_call(port, "GET")
+                    assert third.starts_with("HTTP/1.1 503 ") && third.contains("CopypartyHttpError") && third.contains("Too many Copyparty requests")
+                    assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+                    assert page_of(port, "/api/settings").starts_with("HTTP/1.1 200 ")
+                    // Leaving cancels the request to Copyparty.
+                    first.close()
+                    try { await_mark("${data}/first-closed")? } catch { std.sys.IoError { .. } => assert false }
+                    second.close()
+                    try { await_mark("${data}/second-closed")? } catch { std.sys.IoError { .. } => assert false }
+                }
+            }
+        }
+    }
+}

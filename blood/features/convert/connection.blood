@@ -1,0 +1,139 @@
+namespace inkpipe.convert
+
+const TRANSFER_BUFFER: u64 = 32_768
+const HEAD_LIMIT: u64 = 32 * 1024
+/// Bodies of ordinary requests are buffered, as the bootstrap reactor did.
+const BODY_BUFFER_LIMIT: u64 = 64 * 1024
+const LINGER_NS: u64 = 5_000_000_000
+
+struct RequestStart {
+    head: http.RequestHead,
+    end: u64,
+    rx: std.bytes.Bytes,
+}
+
+fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, max: u64, until: u64) -> u64
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    provide { tls.Disabled } {
+        try { socket.read(mut into, max, until)? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
+    }
+}
+
+fn write_socket(mut socket: http.Socket, bytes: [u8], until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    provide { tls.Disabled } {
+        try { socket.write_all(bytes, until)? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
+    }
+}
+
+fn read_head(mut socket: http.Socket, until: u64) -> Result<RequestStart, u16>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let scan: u64 = 0
+    loop {
+        match http.next_head(rx.view_of(), mut scan, http.ConnLimits { max_head: HEAD_LIMIT }) {
+            .Whole { head, end } => return .Ok(RequestStart { head, end, rx: move rx }),
+            .Refused { status, .. } => return .Err(status),
+            .More => (),
+        }
+        if rx.len() >= HEAD_LIMIT { return .Err(431u16) }
+        if read_socket(mut socket, mut rx, HEAD_LIMIT - rx.len(), until)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "connection closed before a request")
+        }
+    }
+}
+
+/// A `http.Request` over the head and an already buffered body.
+fn request_of(start: RequestStart, body: [u8]) -> http.Request {
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(start.rx.view_range(0, start.end))
+    rx.push_bytes(body)
+    let wire = http.WireRequest {
+        head: start.head,
+        body: std.bytes.Span { off: start.end.to_u32(), len: body.len.to_u32() },
+    }
+    http.Request.from_wire(wire, move rx)
+}
+
+/// `HEAD` answers carry the headers only.
+fn body_mode(start: RequestStart) -> http.BodyMode {
+    if start.head.method is .Head { .HeadOnly } else { .Full }
+}
+
+fn send(mut socket: http.Socket, move response: http.Response, limits: Limits, mode: http.BodyMode = .Full)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, move response, b"", true, mode)
+    write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + limits.io_timeout_ns)?
+}
+
+/// Read and drop what a refused client is still sending, so the answer is not lost to a
+/// reset. Stops at the declared length, a one second pause or five seconds.
+fn linger(mut socket: http.Socket, start: RequestStart)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // A client still waiting for `100 Continue` has sent nothing.
+    if start.head.expect_continue { return }
+    let buffered = start.rx.len() - start.end
+    let remaining = if start.head.chunked { std.u64.MAX }
+        else if start.head.content_length > buffered { start.head.content_length - buffered }
+        else { 0 }
+    let until = std.sys.Clock.now() + LINGER_NS
+    let chunk = std.bytes.Bytes.new()
+    while remaining > 0 && std.sys.Clock.now() < until {
+        chunk.clear()
+        let pause = std.num.min<u64>(until, std.sys.Clock.now() + 1_000_000_000)
+        let count = try { read_socket(mut socket, mut chunk, TRANSFER_BUFFER, pause)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return,
+            error => fail error,
+        }
+        if count == 0 { return }
+        remaining -= std.num.min<u64>(remaining, count)
+    }
+}
+
+/// Decode a request body chunk by chunk. Returns `200` once complete, or the refusal status.
+fn receive_body(
+    mut socket: http.Socket,
+    start: RequestStart,
+    limit: u64,
+    idle_ns: u64,
+    until: u64,
+    consume: [u8] -> (),
+) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let config = http.Config { max_body: limit }
+    let conn = http.Conn.open(config, std.sys.Clock.now() / 1_000_000)
+    conn.rx.push_bytes(start.rx.view_of())
+    match conn.begin_body_stream(config, start.head, start.end, std.sys.Clock.now() / 1_000_000) {
+        .Refused { status } => return status,
+        .Complete => return 200,
+        .Streaming { .. } => (),
+    }
+    if start.head.expect_continue {
+        write_socket(mut socket, b"HTTP/1.1 100 Continue\r\n\r\n", std.sys.Clock.now() + idle_ns)?
+    }
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        match conn.take_body_chunk(config, mut chunk, std.sys.Clock.now() / 1_000_000) {
+            .Refused { status } => return status,
+            .Complete => return 200,
+            .Data { complete, .. } => {
+                consume(chunk.view_of())
+                if complete { return 200 }
+            },
+            .NeedMore => (),
+        }
+        chunk.clear()
+        let deadline = std.num.min<u64>(until, std.sys.Clock.now() + idle_ns)
+        if read_socket(mut socket, mut chunk, TRANSFER_BUFFER, deadline)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "request body disconnected")
+        }
+        conn.rx.push_bytes(chunk.view_of())
+        chunk.clear()
+    }
+}

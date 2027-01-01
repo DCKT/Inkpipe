@@ -1,0 +1,211 @@
+namespace inkpipe.server
+
+@derive(std.Json)
+priv struct FixtureRequest {
+    method: str,
+    path: str,
+    headers: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct FixtureResponse {
+    status: u16,
+    headers: std.json.Value,
+    body: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct Fixture {
+    id: str,
+    request: FixtureRequest,
+    response: FixtureResponse,
+}
+
+@derive(std.Json)
+priv struct JobsResponse {
+    jobs: Vec<inkpipe.domain.JobId>,
+}
+
+// Replay adapters exist only in the test build. The native entry serves no fake job data.
+priv layer FixtureApi: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/jobs", 0u32)?
+        b.add(.Get, "/api/watches/{id}", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == 0 { return http.Response.json(200, JobsResponse { jobs: [] }) }
+        try {
+            let id = inkpipe.domain.WatchId.parse(req.param(0) ?? "")?
+            http.Response.json(200, id)
+        } catch { failure => http.Response.json(400, failure) }
+    }
+}
+
+priv fn fixture_cases() -> Vec<Fixture> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let source = std.sys.Fs.read_regular_bounded("fixtures/legacy/http.json", 256 * 1024)?
+    std.json.decode_bytes<Vec<Fixture>>(source.view_of())?
+}
+
+test "legacy success, validation failure and CORS preflight replay from captured HTTP fixtures" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, FixtureApi, StaticBrowser(.None), Site(.None, true) } {
+        let cases = fixture_cases()?
+        let replayed: u64 = 0
+        for exchange in cases {
+            if exchange.id != "jobs.list" && exchange.id != "watches.get.invalidPath" && exchange.id != "probe.cors" {
+                continue
+            }
+            let method: http.Method = match exchange.request.method {
+                "GET" => .Get,
+                "OPTIONS" => .Options,
+                _ => { assert false; return },
+            }
+            let headers = ""
+            for key in ["Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers"] {
+                if (exchange.request.headers.get(key) ?? .Null).as_str() is .Some(value) {
+                    headers.push("${key}: ${value}\r\n")
+                }
+            }
+            let response = http.call(method, exchange.request.path, headers)
+            assert response.status == exchange.response.status
+            for key in ["access-control-allow-origin", "vary", "access-control-allow-methods", "access-control-allow-headers"] {
+                assert response.header(key) == (exchange.response.headers.get(key) ?? .Null).as_str()
+            }
+            if method is .Options {
+                assert response.body.is_empty()
+            } else {
+                assert (exchange.response.headers.get("content-type")?).as_str() == .Some(response.content_type.clone())
+                let length = response.body.len()
+                assert (exchange.response.headers.get("content-length")?).as_str() == .Some("${length}")
+                assert std.json.decode_bytes<std.json.Value>(response.body.as_bytes())? == exchange.response.body
+                if response.status == 400 {
+                    let failure = std.json.decode_bytes<inkpipe.domain.ApiError>(response.body.as_bytes())?
+                    assert failure is .RequestValidationError { .. }
+                }
+            }
+            replayed += 1
+        }
+        assert replayed == 3
+        assert http.call(.Post, "/api/jobs").status == 405
+    }
+}
+
+priv layer BrowserMarker: Browser {
+    fn respond(req: http.Request) -> Option<http.Response> {
+        .Some(http.Response.bytes(200, req.body_bytes().to_vec()).with_header("Content-Type", "text/html"))
+    }
+}
+
+test "assets and API misses are isolated from the pluggable browser fallback" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-site")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.test.TempDir.path(temp)
+        std.sys.Fs.write("${root}/index.html", std.bytes.of_str("<h1>Inkpipe</h1>"))?
+        std.sys.Fs.write("${root}/surface.wasm", std.bytes.of_str("fake wasm"))?
+        std.sys.Fs.symlink("index.html", "${root}/app.css")?
+        provide { EmptyApi, BrowserMarker, Site(.Some(root.clone()), false) } {
+            for path in ["/api", "/api/missing?ignored=1", "/API/bad", "/ws", "/docs/", "/openapi.json"] {
+                let response = http.call(.Get, path, "Accept: text/html")
+                assert response.status == 404 && response.content_type == "application/json"
+            }
+            for path in ["/%61pi/jobs", "//api/jobs", "/something/../api/jobs"] {
+                let response = http.call(.Get, path, "Accept: text/html")
+                assert response.status == 404 || response.status == 400
+            }
+            assert http.call(.Get, "/api/jobs", "Origin: https://another.invalid").header("Access-Control-Allow-Origin") is .None
+            assert http.call(.Get, "/host.js").status == 404
+            assert http.call(.Get, "/app.css").status == 500
+            assert http.call(.Post, "/surface.wasm").status == 405
+            let wasm = http.call(.Get, "/surface.wasm?v=1")
+            assert wasm.content_type == "application/wasm" && wasm.body.as_bytes() == b"fake wasm"
+            let index = http.call(.Head, "/index.html")
+            assert index.status == 200 && index.body.len() == 16
+            let browser = http.call(.Post, "/convert", "Content-Type: multipart/form-data; boundary=example", "--example--")
+            assert browser.content_type == "text/html" && browser.body.as_bytes() == b"--example--"
+        }
+    }
+}
+
+test "operator port supports ephemeral selection and rejects malformed or out-of-range values" {
+    assert parse_port("0")? == 0
+    assert parse_port("65535")? == 65_535
+    for invalid in ["", "-1", "3000x", "65536", "999999999999999999999"] {
+        assert (parse_port(invalid) ?? 42) == 42
+    }
+}
+
+test "legacy config defaults match the capture and partial older imports round-trip" {
+    provide { std.sys.SystemFs } {
+        let cases = fixture_cases()?
+        let matching: u64 = 0
+        for exchange in cases {
+            if exchange.id == "settings.get" {
+                let captured = std.json.decode<inkpipe.domain.AppConfig>(std.json.encode(exchange.response.body))?
+                let encoded = std.json.encode(inkpipe.domain.AppConfig {})
+                assert encoded == std.json.encode(captured)
+                // The capture writes finite numbers as integers where Blood encodes decimals.
+                let current = std.json.decode<std.json.Value>(encoded)?
+                for key in ["prowlarr", "alldebrid", "copyparty", "komga", "annasArchive", "telegram", "general"] {
+                    assert current.get(key)? == exchange.response.body.get(key)?
+                }
+                let .Object { keys: captured_fields, .. } = exchange.response.body.get("kcc")? else { assert false; return }
+                let .Object { keys: current_fields, .. } = current.get("kcc")? else { assert false; return }
+                assert captured_fields == current_fields
+                matching += 1
+            }
+        }
+        assert matching == 1
+    }
+    let old = std.json.decode<inkpipe.domain.AppConfig>(r#"{"kcc":{"profile":"old unsupported profile","format":"PDF","cropping":"2"},"komga":{"defaultLibraryId":"arbitrary"}}"#)?
+    let copy = std.json.decode<inkpipe.domain.AppConfig>(std.json.encode(old))?
+    assert copy.kcc.profile == "old unsupported profile" && copy.kcc.format is .Pdf && copy.kcc.cropping is .Two
+    assert copy.kcc.engine is .Container && copy.kcc.rust_binary_path == "bin/kcc-rust"
+    assert copy.komga.default_library_id == "arbitrary"
+    let rejected = try {
+        let _ = std.json.decode<inkpipe.domain.AppConfig>(r#"{"kcc":{"upscale":"yes"}}"#)?
+        false
+    } catch { std.json.Bad { .. } => true }
+    assert rejected
+}
+
+test "nominal IDs retain their integer shape and full SQLite range" {
+    let job = std.json.decode<inkpipe.domain.JobId>("9223372036854775807")?
+    let watch = inkpipe.domain.WatchId.parse("17")?
+    let alert = std.json.decode<inkpipe.domain.AlertId>("-17")?
+    assert std.json.encode(job) == "9223372036854775807"
+    assert std.json.encode(watch) == "17" && std.json.encode(alert) == "-17"
+}
+
+// A lane whose places are not there can be refused by another lane's requests.
+test "every lane's places fit the unlocked handlers, and each kind of handler has a worker" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe } {
+        // Lanes read no settings.
+        provide {
+            LocalSettings("unused"),
+            inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.download.Concurrent,
+            inkpipe.delivery.Concurrent, inkpipe.annas.Concurrent, inkpipe.komga.Concurrent,
+            inkpipe.watches.Concurrent, inkpipe.telegram.Concurrent,
+        } {
+            // One route of each lane, as the server stacks them.
+            let places = Map.new<str, u64>()
+            for (method, path) in [
+                (http.Method.Get, "/search"), (.Post, "/download"), (.Get, "/api/copyparty/folders"),
+                (.Get, "/komga/cover"), (.Get, "/komga"), (.Post, "/api/watches/1/trigger"),
+                (.Post, "/watches/1/alerts/2/save"), (.Post, "/api/telegram/test"),
+                (.Get, "/annas-archive"),
+            ] {
+                let .Some(lane) = inkpipe.convert.Unlocked.lane(method, path) else {
+                    std.test.fail_msg("no lane for ${path}")
+                    return
+                }
+                places.insert(lane.name.clone(), lane.running + lane.waiting)
+            }
+            let all = 0u64
+            for name in places.keys() { all += places.lookup(name) ?? 0 }
+            let limits = inkpipe.convert.Limits {}
+            assert all == limits.unlocked
+            assert limits.workers == limits.uploads + limits.event_streams + limits.downloads + limits.unlocked + limits.live + 1
+        }
+    }
+}

@@ -1,0 +1,380 @@
+namespace inkpipe.jobs
+
+@derive(Copy, Show)
+pub enum JobFailure {
+    /// The database could not be read or written.
+    Unavailable,
+    /// Another writer held the database for too long.
+    Busy,
+    /// Another server owns the jobs of this data directory.
+    NotOwner,
+}
+
+/// Whether this server may change jobs.
+@derive(Copy, Eq, Show)
+pub enum Ownership {
+    Owned,
+    /// Another server holds the lock. Asked again on every operation.
+    Elsewhere,
+    /// The lock is ours, but the database was too busy to fail interrupted jobs.
+    Blocked,
+    /// The lock is ours, but interrupted jobs could not be failed.
+    Unready,
+    /// Locking failed for a reason other than another server holding the lock.
+    Unlockable,
+}
+
+pub const READ_ONLY: str = "Another Inkpipe server is using this data directory for jobs. They are read-only here."
+pub const LOCK_FAILED: str = "The jobs lock could not be locked, so jobs cannot change here. See the server log."
+
+/// Moves after every stored change. `cleared` also moves when jobs were removed, even none.
+@derive(Copy, Eq)
+pub struct Version {
+    pub cleared: u64,
+    pub revision: u64,
+}
+
+/// What the publishers and subscribers of one server share. Subscribers read the database
+/// again when the counters move, so publishing never waits for one and nothing is queued.
+pub struct Changes {
+    cleared: std.sync.Atomic<u64>,
+    revision: std.sync.Atomic<u64>,
+    /// Set once the lock is ours and interrupted jobs are failed.
+    owned: std.sync.Atomic<bool>,
+    claiming: std.sync.Atomic<bool>,
+    /// How the last recovery failed, and until when that answer is shared.
+    failure: std.sync.Atomic<u64>,
+    retry_at: std.sync.Atomic<u64>,
+    lock_reported: std.sync.Atomic<bool>,
+    /// Unreadable rows at the last look, so a change is logged once.
+    skipped: std.sync.Atomic<u64>,
+    retry_ns: u64,
+}
+
+/// `retry_ns` is how long a failed recovery's answer stands before it is tried again.
+pub fn Changes.new(retry_ns: u64 = 1_000_000_000) -> Changes {
+    Changes {
+        retry_ns,
+        cleared: std.sync.Atomic.new(0u64), revision: std.sync.Atomic.new(0u64),
+        owned: std.sync.Atomic.new(false), claiming: std.sync.Atomic.new(false),
+        failure: std.sync.Atomic.new(0u64), retry_at: std.sync.Atomic.new(0u64),
+        lock_reported: std.sync.Atomic.new(false), skipped: std.sync.Atomic.new(0u64),
+    }
+}
+
+/// The open `jobs.lock` of the data directory. Whoever locks it may change the jobs.
+/// A layer cannot hold a descriptor across threads, so this is its number: hand it to
+/// `close_lock` when done.
+pub fn open_lock(data: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${data}/jobs.lock"), .ReadWriteCreateNoFollow, 0o600)?
+    std.os.into_raw(move lock)
+}
+
+/// Releases the lock.
+pub fn close_lock(lock: i32) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(std.os.from_raw(lock))
+}
+
+/// The job service of the running server, safe to call from any thread.
+///
+/// Force-clear deletes the records of running jobs and stops nothing. A producer learns of
+/// it when `update` answers `false`, and must then abandon the work. IDs are never reused.
+pub service Jobs {
+    /// Take the jobs over if nobody owns them. The first time, this fails interrupted ones.
+    fn claim() -> Ownership
+    /// After every producer has joined, fail unfinished jobs in one bounded transaction.
+    fn finish_shutdown()
+    /// A new job in the `Uploading` stage.
+    fn create(title: str) -> inkpipe.store.Job fails { JobFailure }
+    /// Register all titles in one commit, giving back their IDs in order.
+    fn create_many(titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure }
+    /// Publish jobs inserted by another producer in a shared SQLite transaction.
+    fn published(id: inkpipe.domain.JobId)
+    /// `false` once the job has been deleted. Progress is kept between 0 and 100.
+    fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure }
+    /// Newest first.
+    fn list() -> Vec<inkpipe.store.Job> fails { JobFailure }
+    fn clear_completed() -> i64 fails { JobFailure }
+    fn clear_active() -> i64 fails { JobFailure }
+    fn version() -> Version
+}
+
+/// Single-job producers can wait for another writer when registering a new job.
+const PRODUCER_BUSY_MS: i32 = 5000
+/// Everything else may run under the application lock, or retries by itself.
+const BUSY_MS: i32 = 250
+const NONE: u64 = 0
+const BUSY: u64 = 1
+const BROKEN: u64 = 2
+const INTERRUPTED: str = "Interrupted by a server restart"
+
+/// Each change is committed, then announced. Only the owner changes jobs.
+pub layer StoredJobs(database: str, lock: i32, changes: Changes): Jobs needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    fn claim() -> Ownership { claim_jobs(database, lock, changes) }
+
+    fn finish_shutdown() {
+        if !changes.owned.load(.SeqCst) { return }
+        let failed = try { fail_interrupted(database, "Interrupted by server shutdown")? } catch {
+            error => {
+                std.sys.Stdio.eprintln("Could not finalize interrupted jobs at shutdown. Recovery will retry on startup.")
+                return
+            },
+        }
+        if failed > 0 { bump(changes.revision) }
+    }
+
+    fn create(title: str) -> inkpipe.store.Job fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let job = try {
+            let db = inkpipe.db.Connection.open_existing(database, PRODUCER_BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.create_job(mut db, title, now)?
+        } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.revision)
+        job
+    }
+
+    fn create_many(titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure } {
+        if titles.len == 0 { return [] }
+        require(claim_jobs(database, lock, changes))?
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let ids = try {
+            let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.create_jobs(mut db, titles, now)?
+        } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.revision)
+        ids
+    }
+
+    fn published(_id: inkpipe.domain.JobId) { bump(changes.revision) }
+
+    fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
+        let stored = bounded(change)
+        let deadline = std.sys.Clock.now() + 5_000_000_000
+        let job = loop {
+            try {
+                let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+                defer inkpipe.db.Connection.close(move db)
+                break inkpipe.store.update_job(mut db, id, stored)?
+            } catch {
+                inkpipe.db.SqliteFailure { code } => {
+                    let failure = sqlite_failure(code)
+                    if !(failure is .Busy) || std.tasks.scope_cancelled() || std.sys.Clock.now() >= deadline {
+                        fail failure
+                    }
+                },
+                _ => fail JobFailure.Unavailable,
+            }
+        }
+        if job is .None { return false }
+        bump(changes.revision)
+        true
+    }
+
+    fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } {
+        let _ = claim_jobs(database, lock, changes)
+        let (jobs, skipped) = try {
+            let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.list_jobs_counting(mut db)?
+        } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+            _ => fail JobFailure.Unavailable,
+        }
+        if changes.skipped.swap(skipped, .SeqCst) != skipped && skipped > 0 {
+            std.sys.Stdio.eprintln("Left out ${skipped} unreadable job row(s)")
+        }
+        jobs
+    }
+
+    fn clear_completed() -> i64 fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
+        let deleted = try {
+            let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.delete_completed_jobs(mut db)?
+        } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.cleared)
+        bump(changes.revision)
+        deleted
+    }
+
+    fn clear_active() -> i64 fails { JobFailure } {
+        require(claim_jobs(database, lock, changes))?
+        let deleted = try {
+            let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+            defer inkpipe.db.Connection.close(move db)
+            inkpipe.store.delete_active_jobs(mut db)?
+        } catch {
+            inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+            _ => fail JobFailure.Unavailable,
+        }
+        bump(changes.cleared)
+        bump(changes.revision)
+        deleted
+    }
+
+    fn version() -> Version {
+        // Sockets ask this often, so an open page notices when the jobs become ours.
+        let _ = claim_jobs(database, lock, changes)
+        Version { cleared: changes.cleared.load(.SeqCst), revision: changes.revision.load(.SeqCst) }
+    }
+}
+
+fn require(owner: Ownership) fails { JobFailure } {
+    match owner {
+        .Owned => (),
+        .Elsewhere => fail JobFailure.NotOwner,
+        .Blocked => fail JobFailure.Busy,
+        .Unready => fail JobFailure.Unavailable,
+        .Unlockable => fail JobFailure.Unavailable,
+    }
+}
+
+fn claim_jobs(database: str, lock: i32, changes: Changes) -> Ownership needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    if changes.owned.load(.SeqCst) { return .Owned }
+    // One thread recovers at a time, and a failure answers everyone for a while.
+    loop {
+        let failure = changes.failure.load(.SeqCst)
+        if failure != NONE && std.sys.Clock.now() < changes.retry_at.load(.SeqCst) { return failed_as(failure) }
+        let (taken, _) = changes.claiming.compare_exchange(false, true, .SeqCst, .SeqCst)
+        if !taken { break }
+        if failure != NONE { return failed_as(failure) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    defer changes.claiming.store(false, .SeqCst)
+    recover(database, lock, changes)
+}
+
+fn failed_as(failure: u64) -> Ownership {
+    if failure == BUSY { .Blocked } else { .Unready }
+}
+
+/// Runs while `claiming` is set. Jobs run inside the owning server, so once the lock is ours none
+/// that is still active can progress.
+fn recover(database: str, lock: i32, changes: Changes) -> Ownership needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, inkpipe.db.Native, std.Unsafe } {
+    if changes.owned.load(.SeqCst) { return .Owned }
+    let fd = std.os.from_raw(lock)
+    let taken = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; Ownership.Owned } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => Ownership.Elsewhere,
+        std.sys.IoError { .. } => {
+            if !changes.lock_reported.swap(true, .SeqCst) {
+                std.sys.Stdio.eprintln("jobs.lock could not be locked")
+            }
+            Ownership.Unlockable
+        },
+    }
+    let _ = std.os.into_raw(move fd)
+    if taken != .Owned { return taken }
+    let failed = try { fail_interrupted(database, INTERRUPTED)? } catch {
+        JobFailure.Busy => return postpone(changes, BUSY),
+        JobFailure.Unavailable => return postpone(changes, BROKEN),
+        JobFailure.NotOwner => return postpone(changes, BROKEN),
+    }
+    changes.owned.store(true, .SeqCst)
+    // Open panels showed the jobs as read-only.
+    bump(changes.revision)
+    if failed > 0 {
+        std.sys.Stdio.eprintln("Marked ${failed} interrupted job(s) as FAILED")
+    }
+    .Owned
+}
+
+fn postpone(changes: Changes, failure: u64) -> Ownership needs { std.sys.Clock } {
+    changes.failure.store(failure, .SeqCst)
+    changes.retry_at.store(std.sys.Clock.now() + changes.retry_ns, .SeqCst)
+    failed_as(failure)
+}
+
+fn fail_interrupted(database: str, reason: str) -> u64 needs { inkpipe.db.Native, std.Unsafe } fails { JobFailure } {
+    try {
+        let db = inkpipe.db.Connection.open_existing(database, BUSY_MS)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.fail_active_jobs(mut db, reason)?.len()
+    } catch {
+        inkpipe.db.SqliteFailure { code } => fail sqlite_failure(code),
+        _ => fail JobFailure.Unavailable,
+    }
+}
+
+fn sqlite_failure(code: i32) -> JobFailure {
+    let error = inkpipe.db.SqliteFailure { code }
+    if error.is_locked() { .Busy } else { .Unavailable }
+}
+
+fn bump(counter: std.sync.Atomic<u64>) {
+    let _ = counter.fetch_add(1, .SeqCst)
+}
+
+fn bounded(change: inkpipe.store.JobUpdate) -> inkpipe.store.JobUpdate {
+    let kept = change.clone()
+    if kept.progress is .Some(value) {
+        kept.progress = if !std.f64.is_finite(value) { .None }
+            else if value < 0.0 { .Some(0.0) }
+            else if value > 100.0 { .Some(100.0) }
+            else { .Some(value) }
+    }
+    kept
+}
+
+/// Observe committed stage writes without inspecting job titles or failure content.
+pub layer ObservedJobs(telemetry: inkpipe.ops.Telemetry): Jobs needs { Jobs, std.sys.Clock, std.sys.Stdio } {
+    fn claim() -> Ownership { Jobs.claim() }
+
+    fn finish_shutdown() { Jobs.finish_shutdown() }
+
+    fn create(title: str) -> inkpipe.store.Job fails { JobFailure } {
+        let job = Jobs.create(title)?
+        inkpipe.ops.job(telemetry, job.id, .Uploading)
+        job
+    }
+
+    fn create_many(titles: [str]) -> Vec<inkpipe.domain.JobId> fails { JobFailure } {
+        let ids = Jobs.create_many(titles)?
+        for id in ids { inkpipe.ops.job(telemetry, id, .Uploading) }
+        ids
+    }
+
+    fn published(id: inkpipe.domain.JobId) {
+        Jobs.published(id)
+        inkpipe.ops.job(telemetry, id, .Uploading)
+    }
+
+    fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate) -> bool fails { JobFailure } {
+        let committed = Jobs.update(id, change)?
+        if committed && change.stage is .Some(stage) { inkpipe.ops.job(telemetry, id, phase(stage)) }
+        committed
+    }
+
+    fn list() -> Vec<inkpipe.store.Job> fails { JobFailure } { Jobs.list()? }
+
+    fn clear_completed() -> i64 fails { JobFailure } { Jobs.clear_completed()? }
+
+    fn clear_active() -> i64 fails { JobFailure } { Jobs.clear_active()? }
+
+    fn version() -> Version { Jobs.version() }
+}
+
+fn phase(stage: inkpipe.store.JobStage) -> inkpipe.ops.Phase {
+    match stage {
+        .Uploading => .Uploading,
+        .DebridProcessing => .DebridProcessing,
+        .Downloading => .Downloading,
+        .Converting => .Converting,
+        .UploadingCopyparty => .UploadingCopyparty,
+        .Done => .Done,
+        .Failed => .Failed,
+    }
+}

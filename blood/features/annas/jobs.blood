@@ -1,0 +1,187 @@
+namespace inkpipe.annas
+
+pub const MAX_BATCH: u64 = 16
+pub const QUEUE_FULL: str = "Too many archive downloads are queued. Try again shortly."
+priv const QUEUE_CAPACITY: u64 = 3
+priv const STOPPED: str = "Interrupted by server shutdown"
+priv const CLEARED: str = "The download job was cleared"
+
+pub struct WorkerOptions {
+    pub provider: Provider = Provider {},
+    pub transfer: inkpipe.fetch.DownloadOptions = inkpipe.fetch.DownloadOptions { timeout_ms: 120_000 },
+    pub delivery: inkpipe.delivery.CopypartyLimits = inkpipe.delivery.CopypartyLimits {},
+}
+
+pub struct Batch {
+    pub items: Vec<(inkpipe.domain.JobId, inkpipe.domain.AnnasArchiveResult)>,
+    pub archive: inkpipe.domain.AnnasArchiveConfig,
+    pub copyparty: inkpipe.domain.CopypartyConfig,
+    pub destination: Option<inkpipe.delivery.Destination>,
+}
+
+pub struct Intake {
+    priv batches: std.sync.Channel<Batch>,
+    priv places: std.sync.Channel<()>,
+}
+
+pub fn Intake.new() -> Intake {
+    let places = std.sync.Channel.new<()>(QUEUE_CAPACITY)
+    for _ in 0..QUEUE_CAPACITY { let _ = places.try_send(()) }
+    Intake { batches: std.sync.Channel.new<Batch>(QUEUE_CAPACITY), places: move places }
+}
+
+pub fn Intake.close(move intake: Intake) {
+    let Intake { batches, places } = move intake
+    std.sync.Channel.close_drain(move batches) { move _ => () }
+    std.sync.Channel.close_drain(move places) { move _ => () }
+}
+
+// A place is held while a handler registers a batch and while that batch is waiting.
+fn Intake.reserve(intake: Intake) -> bool { intake.places.try_recv() is .Ok(_) }
+
+priv fn Intake.release_place(intake: Intake) { let _ = intake.places.try_send(()) }
+
+pub fn Intake.try_take(intake: Intake) -> Option<Batch> {
+    match move intake.batches.try_recv() {
+        .Ok(batch) => { intake.release_place(); .Some(move batch) },
+        .Err(_) => .None,
+    }
+}
+
+fn register(intake: Intake, config: inkpipe.domain.AppConfig, destination: Option<inkpipe.delivery.Destination>,
+    items: [inkpipe.domain.AnnasArchiveResult]) -> bool needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    let titles = Vec<str>.new()
+    for item in items { titles.push(item.title.clone()) }
+    let ids = try { inkpipe.jobs.Jobs.create_many(titles.view_of())? } catch {
+        inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => {
+            intake.release_place()
+            return false
+        },
+    }
+    let registered = Vec<(inkpipe.domain.JobId, inkpipe.domain.AnnasArchiveResult)>.new()
+    for i in 0..items.len { registered.push((ids[i], items[i].clone())) }
+    match move intake.batches.try_send(Batch {
+        items: move registered, archive: config.annas_archive.clone(), copyparty: config.copyparty.clone(),
+        destination: destination.clone(),
+    }) {
+        .Ok(_) => true,
+        .Err(_) => {
+            intake.release_place()
+            for id in ids.view_of() { mark_failed(id, STOPPED) }
+            false
+        },
+    }
+}
+
+priv struct JobProblem { message: str }
+
+priv fn update(id: inkpipe.domain.JobId, change: inkpipe.store.JobUpdate)
+    needs { inkpipe.jobs.Jobs } fails { JobProblem } {
+    let exists = try { inkpipe.jobs.Jobs.update(id, change)? } catch {
+        _ => fail JobProblem { message: "Could not update the download job" },
+    }
+    if !exists { fail JobProblem { message: CLEARED } }
+}
+
+priv fn transition(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, progress: f64)
+    needs { inkpipe.jobs.Jobs } fails { JobProblem } {
+    if std.tasks.scope_cancelled() { fail JobProblem { message: STOPPED } }
+    update(id, inkpipe.store.JobUpdate { stage: .Some(stage), progress: .Some(progress) })?
+}
+
+priv fn progress(id: inkpipe.domain.JobId, token: std.tasks.CancelToken, percent: u64)
+    needs { inkpipe.jobs.Jobs, std.tasks.Tasks } {
+    try { update(id, inkpipe.store.JobUpdate { progress: .Some(percent.to_f64()) })? } catch {
+        JobProblem { .. } => token.cancel(),
+    }
+}
+
+priv fn transfer_error(error: inkpipe.fetch.HttpError) -> str {
+    match error {
+        .Cancelled => "The archive download was cancelled",
+        .Timeout => "Archive download timed out",
+        .Unwritable => "Could not write the archive download to job storage",
+        .BodyTooLarge => "The archive file exceeds the download size limit",
+        .UntrustedCertificate => "The archive download certificate is not trusted",
+        _ => "Could not download the archive file",
+    }
+}
+
+priv fn transfer(data: str, options: WorkerOptions, batch: Batch, item: inkpipe.domain.AnnasArchiveResult, id: inkpipe.domain.JobId, token: std.tasks.CancelToken)
+    needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { JobProblem } {
+    let url = try { resolve_link(batch.archive, item.md5, options.provider)? } catch {
+        error => fail JobProblem { message: archive_error(error, LINK_FAILED) },
+    }
+    let dir = try { inkpipe.delivery.open_job_dir(data, id)? } catch {
+        _ => fail JobProblem { message: "Could not open private job storage" },
+    }
+    defer {
+        if !dir.remove() { std.sys.Stdio.eprintln("Could not clean archive job ${id.value}") }
+    }
+    let name = archive_filename(item.title, item.extension.clone(), url)
+    let path = "${dir.path()}/${name}"
+    let found = try {
+        inkpipe.fetch.http_download(inkpipe.fetch.HttpDownload { url: move url, headers: [], path: path.clone() },
+            options.transfer, { percent => progress(id, token, percent) })?
+    } catch { error => fail JobProblem { message: transfer_error(error) } }
+    if found.status != 200 { fail JobProblem { message: "Archive download failed: HTTP ${found.status}" } }
+    if found.size == 0 { fail JobProblem { message: "The archive file was empty" } }
+    if batch.destination is .Some(destination) {
+        transition(id, .UploadingCopyparty, 0.0)?
+        try {
+            let _ = inkpipe.delivery.upload_file(batch.copyparty, destination.folder, path, name, options.delivery,
+                { percent => progress(id, token, percent) })?
+        } catch { error => fail JobProblem { message: inkpipe.delivery.delivery_message(error) } }
+    }
+}
+
+priv fn mark_failed(id: inkpipe.domain.JobId, message: str) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    if std.tasks.scope_cancelled() { return }
+    try {
+        let _ = inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some(message.clone())) })?
+    } catch { _ => std.sys.Stdio.eprintln("Could not mark archive job ${id.value} failed") }
+}
+
+priv fn prepare(batch: Batch, options: WorkerOptions) -> Option<str> needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if batch.archive.api_key.trim() == "" { return .Some(KEY_MISSING) }
+    if batch.destination is .Some(destination) {
+        try { inkpipe.delivery.prepare_destination(batch.copyparty, destination, options.delivery)? } catch {
+            error => return .Some(inkpipe.delivery.delivery_message(error)),
+        }
+    }
+    .None
+}
+
+priv fn run(data: str, options: WorkerOptions, batch: Batch)
+    needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let prepared = false
+    let fault: Option<str> = .None
+    for (id, item) in batch.items.view_of() {
+        if std.tasks.scope_cancelled() { return }
+        // Force-clear can cancel this transfer without cancelling the next item or the worker.
+        let failure = scope {
+            try {
+                transition(id, .Downloading, 0.0)?
+                if !prepared {
+                    fault = prepare(batch, options)
+                    prepared = true
+                }
+                if fault is .Some(message) { fail JobProblem { message: message.clone() } }
+                transfer(data, options, batch, item, id, std.tasks.scope_token())?
+                transition(id, .Done, 100.0)?
+                Option<str>.None
+            } catch { JobProblem { message } => .Some(message.clone()) }
+        }
+        // A cancelled transfer may still need a terminal update from its live worker.
+        if failure is .Some(message) { mark_failed(id, message) }
+    }
+}
+
+pub fn work(intake: Intake, data: str, options: WorkerOptions)
+    needs { inkpipe.jobs.Jobs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        let batch = try { intake.batches.recv()? } catch { std.sync.ChannelClosed {} => return }
+        intake.release_place()
+        run(data, options, batch)
+    }
+}

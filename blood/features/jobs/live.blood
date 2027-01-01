@@ -1,0 +1,26 @@
+namespace inkpipe.jobs
+
+/// Whether pages can update themselves from the operator's htmx files.
+pub fn live_assets(asset_dir: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = asset_dir else { return false }
+    inkpipe.convert.known_asset(dir, "htmx.min.js", inkpipe.web.shell.HTMX_SHA256)
+        && inkpipe.convert.known_asset(dir, "ws.js", inkpipe.web.shell.HTMX_WS_SHA256)
+}
+
+/// Job sockets, and the jobs panel of every page. `live` is `live_assets` of the server.
+pub layer JobsLive(live: bool, limits: SocketLimits): inkpipe.convert.Live
+    needs { Jobs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    fn claims(path: str) -> bool { path == "/api/jobs/ws" || path == "/jobs/ws" }
+
+    fn serve(mut socket: http.Socket, move request: http.Request, pending: [u8]) -> u16 fails { std.sys.IoError } {
+        session(mut socket, request, pending, request.path() == b"/jobs/ws", limits)?
+    }
+
+    fn decorate(req: http.Request, move response: http.Response) -> http.Response {
+        if !inkpipe.web.shell.wants_jobs(response) { return move response }
+        // Titles stay private to local pages, whichever page carries the panel.
+        if !inkpipe.settings.local_request(req) { return inkpipe.web.shell.without_jobs(move response) }
+        let origin = "http://${std.text.ascii_lower_str(req.header("Host") ?? "")}"
+        inkpipe.web.shell.with_jobs(move response, current_panel(), live, origin)
+    }
+}

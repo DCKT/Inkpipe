@@ -1,0 +1,150 @@
+namespace inkpipe.store
+
+// The non-destructive SQL used by packages/db/src/migrations for an empty database.
+priv const LATEST_VERSION: u64 = 7
+
+priv fn migration_name(version: u64) -> str {
+    match version {
+        1 => "0001_initial"
+        2 => "0002_annas_archive"
+        3 => "0003_telegram"
+        4 => "0004_watch_subfolder"
+        5 => "0005_watch_alert_download_url"
+        6 => "0006_general_config"
+        7 => "0007_kcc_engine"
+        _ => ""
+    }
+}
+
+priv fn apply_one(mut db: inkpipe.db.Connection, version: u64) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    match version {
+        1 => run_sql(mut db, [
+            "CREATE TABLE prowlarr_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              url TEXT NOT NULL DEFAULT '',
+              api_key TEXT NOT NULL DEFAULT ''
+            )",
+            "CREATE TABLE alldebrid_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              api_key TEXT NOT NULL DEFAULT ''
+            )",
+            "CREATE TABLE kcc_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              docker_image TEXT NOT NULL DEFAULT 'ghcr.io/ciromattia/kcc:latest',
+              profile TEXT NOT NULL DEFAULT 'KoBO',
+              format TEXT NOT NULL DEFAULT 'Auto',
+              manga_style INTEGER NOT NULL DEFAULT 0,
+              webtoon INTEGER NOT NULL DEFAULT 0,
+              two_panel INTEGER NOT NULL DEFAULT 0,
+              upscale INTEGER NOT NULL DEFAULT 1,
+              stretch INTEGER NOT NULL DEFAULT 0,
+              hq INTEGER NOT NULL DEFAULT 0,
+              gamma REAL NOT NULL DEFAULT 1.0,
+              cropping TEXT NOT NULL DEFAULT '1',
+              cropping_power REAL NOT NULL DEFAULT 1.0,
+              force_color INTEGER NOT NULL DEFAULT 1,
+              force_png INTEGER NOT NULL DEFAULT 0,
+              no_auto_contrast INTEGER NOT NULL DEFAULT 0,
+              black_borders INTEGER NOT NULL DEFAULT 0,
+              white_borders INTEGER NOT NULL DEFAULT 0,
+              splitter TEXT NOT NULL DEFAULT '0',
+              no_processing INTEGER NOT NULL DEFAULT 0,
+              erase_rainbow INTEGER NOT NULL DEFAULT 1,
+              cover_fill INTEGER NOT NULL DEFAULT 0,
+              batch_split TEXT NOT NULL DEFAULT '0',
+              target_size INTEGER NOT NULL DEFAULT 0,
+              custom_width INTEGER NOT NULL DEFAULT 0,
+              custom_height INTEGER NOT NULL DEFAULT 0,
+              no_kepub INTEGER NOT NULL DEFAULT 0
+            )",
+            "CREATE TABLE copyparty_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              url TEXT NOT NULL DEFAULT '',
+              upload_path TEXT NOT NULL DEFAULT '/',
+              password TEXT NOT NULL DEFAULT ''
+            )",
+            "CREATE TABLE komga_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              url TEXT NOT NULL DEFAULT '',
+              api_key TEXT NOT NULL DEFAULT '',
+              default_library_id TEXT NOT NULL DEFAULT ''
+            )",
+            "CREATE TABLE watches (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              query TEXT NOT NULL,
+              interval_seconds INTEGER NOT NULL,
+              filter_groups TEXT NOT NULL DEFAULT '[]',
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            "CREATE TABLE watch_alerts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              watch_id INTEGER NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
+              guid TEXT NOT NULL,
+              title TEXT NOT NULL,
+              magnet_url TEXT,
+              size INTEGER NOT NULL DEFAULT 0,
+              seeders INTEGER NOT NULL DEFAULT 0,
+              indexer TEXT NOT NULL DEFAULT '',
+              matched_at INTEGER NOT NULL,
+              acknowledged INTEGER NOT NULL DEFAULT 0,
+              UNIQUE(watch_id, guid)
+            )",
+            "CREATE TABLE jobs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              title TEXT NOT NULL,
+              stage TEXT NOT NULL DEFAULT 'UPLOADING',
+              progress INTEGER NOT NULL DEFAULT 0,
+              error TEXT,
+              started_at INTEGER NOT NULL,
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            "INSERT INTO prowlarr_config (id) VALUES (1)",
+            "INSERT INTO alldebrid_config (id) VALUES (1)",
+            "INSERT INTO kcc_config (id) VALUES (1)",
+            "INSERT INTO copyparty_config (id) VALUES (1)",
+            "INSERT INTO komga_config (id) VALUES (1)",
+    ])?
+        2 => run_sql(mut db, [
+            "CREATE TABLE annas_archive_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              api_key TEXT NOT NULL DEFAULT '',
+              base_url TEXT NOT NULL DEFAULT 'https://annas-archive.gl'
+            )",
+            "INSERT INTO annas_archive_config (id) VALUES (1)",
+    ])?
+        3 => run_sql(mut db, [
+            "CREATE TABLE telegram_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              bot_token TEXT NOT NULL DEFAULT '',
+              chat_id TEXT NOT NULL DEFAULT ''
+            )",
+            "INSERT INTO telegram_config (id) VALUES (1)",
+    ])?
+        4 => run_sql(mut db, [
+            "ALTER TABLE watches ADD COLUMN subfolder TEXT",
+    ])?
+        5 => run_sql(mut db, [
+            "ALTER TABLE watch_alerts ADD COLUMN download_url TEXT",
+    ])?
+        6 => run_sql(mut db, [
+            "CREATE TABLE general_config (
+              id INTEGER PRIMARY KEY DEFAULT 1,
+              public_url TEXT NOT NULL DEFAULT ''
+            )",
+            "INSERT INTO general_config (id) VALUES (1)",
+    ])?
+        7 => run_sql(mut db, [
+            "ALTER TABLE kcc_config ADD COLUMN engine TEXT NOT NULL DEFAULT 'kcc'",
+            "ALTER TABLE kcc_config ADD COLUMN rust_binary_path TEXT NOT NULL DEFAULT 'bin/kcc-rust'",
+    ])?
+        _ => {}
+    }
+}
+
+priv fn run_sql(mut db: inkpipe.db.Connection, statements: [str]) needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed } {
+    for sql in statements { db.execute(sql)? }
+}

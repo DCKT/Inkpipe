@@ -1,0 +1,67 @@
+namespace inkpipe.kcc
+
+test "KCC rejects empty ZIP central directories, invalid bounds and invalid signatures" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("output.cbz")?
+        let empty: Vec<u8> = b"PK\x03\x04xPK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        std.sys.Fs.write(path, empty)?
+        assert !has_archive_records(path, empty.len())?
+
+        let archive = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
+        let end = archive.len() - 22
+        let start = std.bytes.load_u32_le(archive, end + 16).to_u64()
+        std.sys.Fs.write(path, archive)?
+        assert has_archive_records(path, archive.len())?
+
+        let bad_offset = archive.clone()
+        bad_offset[end + 19] = 0xfe
+        std.sys.Fs.write(path, bad_offset)?
+        assert !has_archive_records(path, archive.len())?
+
+        let bad_signature = archive.clone()
+        bad_signature[start] = 0
+        std.sys.Fs.write(path, bad_signature)?
+        assert !has_archive_records(path, archive.len())?
+    }
+}
+
+test "KCC accepts ZIP64 directory records and rejects a mismatched locator" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("output.cbz")?
+        let archive = std.sys.Fs.read("platform/kcc/fixtures/three-pages.cbz")?
+        let end = archive.len() - 22
+        let size = std.bytes.load_u32_le(archive, end + 12).to_u64()
+        let start = std.bytes.load_u32_le(archive, end + 16).to_u64()
+        let footer: Vec<u8> = b"PK\x06\x06"
+        footer.push_u64_le(44)
+        footer.push_u32_le(45 | (45 << 16))
+        footer.push_u64_le(0)
+        footer.push_u64_le(3)
+        footer.push_u64_le(3)
+        footer.push_u64_le(size)
+        footer.push_u64_le(start)
+        footer.append_copy(b"PK\x06\x07")
+        footer.push_u32_le(0)
+        footer.push_u64_le(end)
+        footer.push_u32_le(1)
+        footer.append_copy(archive[end..].to_vec())
+        footer.put_u32_le(76 + 16, 0xffffffff)
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(archive[0..end])
+        data.push_bytes(footer)
+        let length = data.len()
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move data))?
+        assert has_archive_records(path, length)?
+
+        footer.put_u32_le(64, 0)
+        let corrupted = std.bytes.Bytes.new()
+        corrupted.push_bytes(archive[0..end])
+        corrupted.push_bytes(footer)
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move corrupted))?
+        assert !has_archive_records(path, length)?
+    }
+}

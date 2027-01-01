@@ -1,0 +1,64 @@
+namespace inkpipe.discovery
+
+/// What the Wasm reader shows for a search address. The same rules as the search page: the
+/// same guard, provider limits, redaction and retained lists.
+pub enum Found {
+    Idle
+    Unconfigured
+    Failed { message: str }
+    Listed { list: ResultList, token: str, all: bool, notice: str }
+    Empty
+}
+
+pub struct Searched {
+    pub status: u16,
+    /// The trimmed query.
+    pub query: str,
+    pub found: Found,
+}
+
+/// `.None` when the search page itself should answer: the query is unreadable, downloads are
+/// off, or a retained list is gone.
+pub fn search_for_reader(limits: ProviderLimits, req: http.Request,
+    holder: std.sync.Shared<std.sync.Mutex<Option<Downloads>>>) -> Option<Searched>
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let downloads = current_downloads(holder)
+    defer close_options(move downloads)
+    searched(limits, req, downloads)
+}
+
+priv fn searched(limits: ProviderLimits, req: http.Request, enabled: Option<Downloads>) -> Option<Searched>
+    needs { inkpipe.settings.Settings, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let .Some(downloads) = enabled else { return .None }
+    let raw = std.bytes.to_str(req.query()) ?? return .None
+    let text = (search_text(req) ?? return .None).trim().clone()
+    if listed_token(raw) is .Some(token) {
+        let list = Snapshots.read(downloads.snapshots, token) ?? return .None
+        if list.listing is .Latest { return .None }
+        let query = list.query.clone()
+        let all = (std.url.query_param(raw, "select") ?? "") == "all"
+        return .Some(Searched { status: 200, query, found: .Listed { list: move list, token: token.clone(), all, notice: started_notice(raw) } })
+    }
+    if text == "" { return .Some(Searched { status: 200, query: "", found: .Idle }) }
+    let (config, found) = try { configured(limits, .Search { query: text.clone() })? } catch {
+        error => return .Some(Searched { status: inkpipe.settings.storage_status(error), query: text.clone(),
+            found: .Failed { message: "Could not load settings" } }),
+    }
+    let (status, shown): (u16, Found) = match move found {
+        .Ok(releases) => match retain(downloads, .Search, text, releases.view_of(), config) {
+            .Empty { .. } => (200, .Empty),
+            .Kept { list, token } => (200, .Listed { list: move list, token: token.clone(), all: false, notice: "" }),
+            .Full => (503, .Failed { message: NOT_RETAINED.clone() }),
+        },
+        .Err(.NotConfigured) => (503, .Unconfigured),
+        .Err(.Failed { message }) => (502, .Failed { message: message.clone() }),
+    }
+    .Some(Searched { status, query: text.clone(), found: move shown })
+}
+
+priv fn listed_token(query: str) -> Option<str> {
+    try { .Some(std.url.query_param(query, "list")?) } catch {
+        NotFound => .None,
+        std.Malformed { .. } => .None,
+    }
+}

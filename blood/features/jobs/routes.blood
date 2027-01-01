@@ -1,0 +1,84 @@
+namespace inkpipe.jobs
+
+const LIST: u32 = 300
+const CLEAR: u32 = 301
+const CLEAR_ACTIVE: u32 = 302
+const PAGE: u32 = 303
+const CLEAR_FORM: u32 = 304
+const CLEAR_ACTIVE_FORM: u32 = 305
+
+/// The jobs API and the `/jobs` page, ahead of the application's other routes.
+pub layer Routes: http.App needs { http.App, Jobs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/api/jobs", LIST)?
+        b.add(.Delete, "/api/jobs", CLEAR)?
+        b.add(.Delete, "/api/jobs/active", CLEAR_ACTIVE)?
+        b.add(.Get, "/jobs", PAGE)?
+        b.add(.Post, "/jobs/clear", CLEAR_FORM)?
+        b.add(.Post, "/jobs/clear-active", CLEAR_ACTIVE_FORM)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = req.route_id()
+        if route < LIST || route > CLEAR_ACTIVE_FORM { return http.App.handle(mut req) }
+        if !inkpipe.settings.local_request(req) {
+            return inkpipe.settings.no_store(http.Response.status(403))
+        }
+        match route {
+            LIST => inkpipe.settings.no_store(list_response()),
+            CLEAR => inkpipe.settings.no_store(deletion(false)),
+            CLEAR_ACTIVE => inkpipe.settings.no_store(deletion(true)),
+            PAGE => inkpipe.web.shell.jobs_page(200, ""),
+            _ => submitted(req, route == CLEAR_ACTIVE_FORM),
+        }
+    }
+}
+
+fn failure(error: JobFailure, message: str) -> (u16, str) {
+    match error {
+        .Unavailable => (500, message.clone()),
+        .Busy => (503, "The job database is busy. Try again."),
+        .NotOwner => (503, READ_ONLY.clone()),
+    }
+}
+
+fn api_failure(error: JobFailure, message: str) -> http.Response {
+    let (status, message) = failure(error, message)
+    http.Response.json(status, inkpipe.domain.ApiError.InternalServerError { message })
+}
+
+fn list_response() -> http.Response needs { Jobs } {
+    let jobs = try { Jobs.list()? } catch {
+        error => return api_failure(error, "Could not load jobs"),
+    }
+    let listed: Vec<ListedJob> = []
+    for job in jobs { listed.push(listed_job(job)) }
+    http.Response.json(200, Listed { jobs: move listed })
+}
+
+fn delete(active: bool) -> i64 needs { Jobs } fails { JobFailure } {
+    if active { Jobs.clear_active()? } else { Jobs.clear_completed()? }
+}
+
+fn deletion(active: bool) -> http.Response needs { Jobs } {
+    try { http.Response.json(200, Deleted { deleted: delete(active)? }) } catch {
+        error => api_failure(error, "Could not clear jobs"),
+    }
+}
+
+/// A browser form must prove same origin.
+fn submitted(req: http.Request, active: bool) -> http.Response needs { Jobs } {
+    if req.header("Origin") is .None && req.header("Sec-Fetch-Site") != .Some("same-origin") {
+        return inkpipe.settings.no_store(http.Response.status(403))
+    }
+    try {
+        let _ = delete(active)?
+        inkpipe.settings.no_store(http.Response.status(303).with_header("Location", "/jobs"))
+    } catch {
+        error => {
+            let (status, message) = failure(error, "Could not clear jobs. Try again.")
+            inkpipe.web.shell.jobs_page(status, message)
+        },
+    }
+}

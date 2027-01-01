@@ -1,0 +1,162 @@
+namespace inkpipe.delivery
+
+priv const MAX_SEGMENT: u64 = 255
+priv const MAX_NAME: u64 = 512
+priv const MAX_NESTING: u64 = 8
+
+/// Messages are safe to show: they never carry the address or the password.
+pub enum DeliveryError {
+    NotConfigured,
+    /// A folder or file name that is not sent to Copyparty.
+    BadName { message: str },
+    Failed { message: str },
+    /// An upload failed in a way that may have left the file stored. Do not repeat it
+    /// without looking on Copyparty, including outside the requested folder.
+    MayBeStored { message: str },
+}
+
+pub const NOT_CONFIGURED: str = "Copyparty URL not configured"
+
+pub fn delivery_message(error: DeliveryError) -> str {
+    match error {
+        .NotConfigured => NOT_CONFIGURED.clone(),
+        .BadName { message } => message.clone(),
+        .Failed { message } => message.clone(),
+        .MayBeStored { message } => "${message}. Look for the file on Copyparty before trying again. It may be outside the requested folder",
+    }
+}
+
+/// Why one path segment cannot be used. A segment is the bytes of a name, which need not be
+/// UTF-8.
+priv fn segment_fault(segment: [u8]) -> Option<str> {
+    if segment.len == 0 { return .Some("has an empty part between slashes") }
+    if segment == b"." || segment == b".." { return .Some("cannot contain . or .. as a part") }
+    // With `--uqe` or `--og`, Copyparty reads a request holding `/.uqe/` as one for the folder
+    // above it with a query of the client's choosing, `?delete` included.
+    if segment == b".uqe" { return .Some("cannot contain .uqe, which Copyparty reads as a command") }
+    if segment.len > MAX_SEGMENT { return .Some("is too long") }
+    for byte in segment {
+        if byte < 32 || byte == 127 { return .Some("cannot contain control characters") }
+        if byte == '/' { return .Some("cannot contain a slash") }
+    }
+    let text: Option<str> = try { .Some(std.text.from_utf8_slice(segment)?) } catch { std.Malformed { .. } => .None }
+    match text {
+        .Some(name) => {
+            for scalar in name.chars() {
+                if scalar >= 128 && scalar < 160 { return .Some("cannot contain control characters") }
+                if scalar == 92 { return .Some("cannot contain a backslash") }
+            }
+        },
+        // In Shift-JIS a backslash byte ends many characters, so only one that could step
+        // out of a folder on a Windows server is refused.
+        .None => {
+            let from = 0u64
+            for i in 0..(segment.len + 1) {
+                if i < segment.len && segment[i] != '\\' { continue }
+                if segment[from..i] == b"." || segment[from..i] == b".." { return .Some("cannot contain . or .. as a part") }
+                from = i + 1
+            }
+        },
+    }
+    .None
+}
+
+/// A folder below the upload folder, as validated path parts. It cannot name anything
+/// outside the upload folder.
+pub struct Folder {
+    priv segments: Vec<Vec<u8>>,
+}
+
+/// The upload folder itself.
+pub fn Folder.root() -> Folder { Folder { segments: Vec<Vec<u8>>.new() } }
+
+priv fn folder_of(name: [u8]) -> Folder fails { DeliveryError } {
+    let from = 0u64
+    let to = name.len
+    while from < to && name[from] == '/' { from += 1 }
+    while to > from && name[to - 1] == '/' { to -= 1 }
+    if from == to { return Folder.root() }
+    if to - from > MAX_NAME { fail DeliveryError.BadName { message: "The folder name is too long" } }
+    let segments = Vec<Vec<u8>>.new()
+    let start = from
+    for i in from..(to + 1) {
+        if i < to && name[i] != '/' { continue }
+        if segment_fault(name[start..i]) is .Some(fault) {
+            fail DeliveryError.BadName { message: "The folder name ${fault}" }
+        }
+        segments.push(std.slice.to_vec(name[start..i]))
+        start = i + 1
+    }
+    if segments.len() > MAX_NESTING { fail DeliveryError.BadName { message: "The folder is nested too deeply" } }
+    Folder { segments: move segments }
+}
+
+/// A name as a person typed it, which may be nested, as `a/b`. Outer slashes are dropped,
+/// as the legacy server did, and an empty name is the upload folder.
+pub fn Folder.typed(name: str) -> Folder fails { DeliveryError } {
+    folder_of(std.bytes.of_str(name).view_of())?
+}
+
+/// A folder as Copyparty lists it: percent-encoded. It stands for the listed bytes, which are
+/// sent back as they are, and it is held to the same rules as a typed name.
+pub fn Folder.listed(value: str) -> Folder fails { DeliveryError } {
+    folder_of(inkpipe.web.shell.folder_bytes(value).view_of())?
+}
+
+/// The `subfolder` and `newFolder` of a download request: a new name is taken as typed, and
+/// anything else as a listed folder.
+pub fn Folder.requested(subfolder: str, is_new: Option<bool>) -> Folder fails { DeliveryError } {
+    if is_new == .Some(true) { Folder.typed(subfolder)? } else { Folder.listed(subfolder)? }
+}
+
+/// Watches store a URL path with literal separators between encoded segments.
+/// Refuse old spellings that can change the destination when decoded.
+pub fn Folder.saved_watch(value: str) -> Folder fails { DeliveryError } {
+    let bytes = try { std.enc.percent_decode_bytes(std.bytes.of_str(value).view_of())? } catch {
+        std.Malformed { .. } => fail DeliveryError.BadName { message: "The saved folder has invalid percent encoding" },
+    }
+    let slashes = 0u64
+    for byte in bytes.view_of() { if byte == '/' { slashes += 1 } }
+    if slashes != std.text.count(value, "/") { fail DeliveryError.BadName { message: "The saved folder contains an encoded slash" } }
+    let folder = folder_of(bytes.view_of())?
+    if folder.is_root() { fail DeliveryError.BadName { message: "The saved folder points at the upload root" } }
+    folder
+}
+
+pub fn Folder.encoded_path(folder: Folder) -> str {
+    let parts = Vec<str>.new()
+    for segment in folder.segments.view_of() { parts.push(encoded(segment.view_of())) }
+    std.text.join(parts, "/")
+}
+
+pub fn Folder.is_root(folder: Folder) -> bool { folder.segments.len() == 0 }
+
+/// The parts joined with `/`, for display only: bytes that are not text are replaced.
+pub fn Folder.name(folder: Folder) -> str {
+    let out = Vec<str>.new()
+    for part in folder.segments.view_of() { out.push(std.text.from_utf8_lossy(part.view_of())) }
+    std.text.join(out, "/")
+}
+
+fn Folder.parts(folder: Folder) -> Vec<Vec<u8>> { folder.segments.clone() }
+
+/// Why a file name cannot be uploaded.
+pub fn file_name_fault(name: str) -> Option<str> {
+    segment_fault(std.bytes.of_str(name).view_of()).map({ move fault => "The file name ${fault}" })
+}
+
+/// Everything but the unreserved characters, so nothing in a name is read as URL syntax.
+fn encoded(value: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for byte in value {
+        if std.text.is_ascii_alnum(byte) || byte == '-' || byte == '.' || byte == '_' || byte == '~' {
+            out.push_byte(byte)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(digits[(byte / 16).to_u64()])
+            out.push_byte(digits[(byte % 16).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}

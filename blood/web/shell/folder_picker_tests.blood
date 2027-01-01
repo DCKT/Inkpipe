@@ -1,0 +1,83 @@
+namespace inkpipe.web.shell
+
+priv const MARKER: str = "<!--inkpipe:jobs-->\" autofocus=\"x"
+
+priv fn found(folders: [str], input: str) -> str { find_folder(folders, input) ?? "-" }
+
+priv fn chosen(folders: Option<[str]>, selected: str, typed: str) -> str {
+    let .Some(choice) = chosen_folder(folders, selected, typed) else { return "-" }
+    let claim = match choice.is_new { .Some(true) => "new", .Some(false) => "existing", .None => "unknown" }
+    "${claim} ${choice.subfolder}"
+}
+
+test "a name matches a listed folder as the legacy picker did" {
+    assert folder_bytes("My%20Manga").view_of() == b"My Manga" && folder_bytes("%FF").view_of() == b"\xff"
+    assert folder_bytes("100%").view_of() == b"100%" && folder_bytes("%E0%A4%A").view_of() == b"%E0%A4%A"
+    let folders = ["My%20Manga", "action", "caf%C3%A9"]
+    assert found(folders, "my manga") == "My%20Manga"
+    assert found(folders, "  ACTION ") == "action"
+    assert found(folders, "CAFÉ") == "caf%C3%A9"
+    assert found(folders, "manga") == "-"
+    assert found(["Manga", "manga"], "manga") == "manga" && found(["Manga", "manga"], "MANGA") == "Manga"
+    assert found(["manga"], "/manga/") == "manga"
+    // Decomposed names, as macOS writes them.
+    assert found(["cafe%CC%81"], "café") == "cafe%CC%81"
+    assert folder_name("\u{304B}\u{3099}\u{30CF}\u{309A}") == "\u{304C}\u{30D1}"
+}
+
+test "a listed name that is not text matches no typed name and reads unlike any other" {
+    let folders = ["%FF", "%25FF", "%83%7D", "cafe%CC%81", "caf%C3%A9"]
+    assert found(folders, "%FF") == "%25FF"
+    assert found(folders, "%83%7D") == "-" && found(folders, "\u{FFFD}") == "-"
+    let listed: Vec<str> = []
+    for folder in folders { listed.push(folder.clone()) }
+    let shown = labels(listed.view_of())
+    assert shown[0] == "\u{FFFD} (listed as %FF)" && shown[1] == "%FF"
+    assert shown[2] == "\u{FFFD}} (listed as %83%7D)"
+    for i in 0..shown.len() {
+        for j in (i + 1)..shown.len() { assert shown[i] != shown[j] }
+    }
+    let picker = folder_picker("d", FolderPicker { folders: .Some(move listed), selected: "%FF" })
+    assert picker.contains("<option value=\"%FF\" selected>\u{FFFD} (listed as %FF)</option>")
+}
+
+test "outer spaces are those the browser trims, and decomposed names compose" {
+    assert folder_name("\u{3000}\u{A0}\u{2003}\u{FEFF}Manga\u{3000}shelf\u{2028}\u{202F}") == "Manga\u{3000}shelf"
+    assert folder_name("\u{3000} \u{A0}") == ""
+    // Cyrillic й and ё, and Korean as macOS writes it.
+    assert folder_name("\u{438}\u{306}\u{435}\u{308}") == "\u{439}\u{451}"
+    assert folder_name("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}") == "\u{D55C}\u{AE00}"
+    assert found(["%E1%84%92%E1%85%A1%E1%86%AB"], "한") == "%E1%84%92%E1%85%A1%E1%86%AB"
+}
+
+test "a typed name wins, and newness is claimed only for a known list" {
+    let folders: Vec<str> = ["My%20Manga"]
+    let known = folders.view_of()
+    assert chosen(.Some(known), "", "") == "-" && chosen(.Some(known), "", "  / ") == "-"
+    assert chosen(.Some(known), "My%20Manga", "") == "existing My%20Manga"
+    assert chosen(.Some(known), "My%20Manga", "/fresh/") == "new fresh"
+    assert chosen(.Some(known), "", "my manga") == "existing My%20Manga"
+    assert chosen(.Some(known), "gone", "") == "unknown gone"
+    assert chosen(.None, "", "manga") == "unknown manga"
+}
+
+test "the picker keeps the choice, names the problem and lets no name become markup" {
+    let empty = folder_picker("d", FolderPicker { folders: .Some(Vec<str>.new()) })
+    assert empty.contains("There are no folders yet.") && empty.contains("name=\"folder\"") && empty.contains("name=\"new-folder\"")
+    assert !empty.contains("role=\"alert\"") && !empty.contains("selected")
+    let folders: Vec<str> = [MARKER.clone(), "My%20Manga"]
+    let taken = folder_picker(MARKER, FolderPicker {
+        folders: .Some(move folders), selected: "My%20Manga", typed: MARKER.clone(),
+        problem: .Some(.NewName { message: MARKER.clone() }),
+    })
+    assert !taken.contains("<!--") && !taken.contains("\" autofocus")
+    assert taken.contains("value=\"My%20Manga\" selected>My Manga</option>")
+    assert taken.contains("aria-invalid=\"true\"") && taken.contains("role=\"alert\"")
+    let lost = folder_picker("w", FolderPicker {
+        folders: .None, selected: "kept%20here", problem: .Some(.ListFailed { message: MARKER.clone() }),
+    })
+    assert lost.contains("value=\"kept%20here\" selected>kept here</option>") && lost.contains("You can still type a name.")
+    assert !lost.contains("<!--")
+    let off = folder_picker("w", FolderPicker { folders: .None, problem: .Some(.Unconfigured) })
+    assert off.contains("href=\"/settings#copyparty\"")
+}

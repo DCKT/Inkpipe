@@ -1,0 +1,102 @@
+namespace inkpipe.web.reader
+
+// How a job reads, and the frames of `/api/jobs/ws`.
+
+/// The jobs panel lists this many jobs.
+pub const SHOWN: u64 = 50
+
+pub fn finished(stage: str) -> bool { stage == "DONE" || stage == "FAILED" }
+
+pub fn whole_percent(progress: f64) -> u64 {
+    if !(progress > 0.0) { return 0 }
+    if progress >= 100.0 { return 100 }
+    std.f64.floor(progress).to_i64().to_u64()
+}
+
+pub fn age(now_ms: i64, started_ms: i64) -> str {
+    // A stored time before 1970 is nonsense, and subtracting an extreme one would overflow.
+    let started = std.num.max<i64>(started_ms, 0)
+    let minutes = if now_ms > started { (now_ms - started) / 60_000 } else { 0 }
+    if minutes < 1 { "just now" }
+    else if minutes < 60 { "${minutes} min ago" }
+    else if minutes < 1440 { "${minutes / 60} h ago" }
+    else { "${minutes / 1440} d ago" }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Sent {
+    id: i64,
+    title: str,
+    stage: str,
+    progress: f64,
+    error: Option<str> = .None,
+    started_at: i64,
+}
+
+@derive(std.Json)
+priv struct Frame {
+    @std.Json(rename: "type")
+    kind: str,
+    jobs: Option<Vec<Sent>> = .None,
+    job: Option<Sent> = .None,
+}
+
+priv fn job_of(sent: Sent) -> Job {
+    Job {
+        id: sent.id,
+        title: sent.title.clone(),
+        stage: sent.stage.clone(),
+        percent: whole_percent(sent.progress),
+        error: sent.error.clone() ?? "",
+        started_ms: sent.started_at,
+    }
+}
+
+/// What one text frame changes.
+pub enum Change {
+    /// `init`: every job, newest first.
+    Snapshot { jobs: Vec<Job> }
+    /// `update`: one job, new or changed.
+    One { job: Job }
+    /// Not a frame this page knows.
+    Nothing
+}
+
+pub fn frame(text: str) -> Change {
+    let parsed = try { std.json.decode<Frame>(text)? } catch { std.json.Bad { .. } => return .Nothing }
+    if parsed.kind == "init" && parsed.jobs is .Some(sent) {
+        let jobs = Vec<Job>.new()
+        for i in 0..sent.len() { jobs.push(job_of(sent[i])) }
+        return .Snapshot { jobs: move jobs }
+    }
+    if parsed.kind == "update" && parsed.job is .Some(sent) { return .One { job: job_of(sent) } }
+    .Nothing
+}
+
+/// A changed job keeps its place, and a new one goes first, as the server intends.
+pub fn merged(jobs: [Job], one: Job) -> Vec<Job> {
+    let out = Vec<Job>.new()
+    let known = for i in 0..jobs.len { if jobs[i].id == one.id { break true } } else { false }
+    if !known { out.push(one.clone()) }
+    for i in 0..jobs.len { out.push(if jobs[i].id == one.id { one.clone() } else { jobs[i].clone() }) }
+    out
+}
+
+/// The jobs as the page's markup carries them: those the panel lists, and the others counted.
+/// The socket's snapshot brings the whole list.
+pub fn shortened(jobs: Jobs) -> Jobs {
+    let out = Jobs { unavailable: jobs.unavailable, notice: jobs.notice.clone(), now_ms: jobs.now_ms,
+        older_active: jobs.older_active, older_finished: jobs.older_finished, older_failed: jobs.older_failed }
+    for i in 0..jobs.jobs.len() {
+        if i < SHOWN {
+            out.jobs.push(jobs.jobs[i].clone())
+        } else if finished(jobs.jobs[i].stage) {
+            out.older_finished += 1
+            if jobs.jobs[i].stage == "FAILED" { out.older_failed += 1 }
+        } else {
+            out.older_active += 1
+        }
+    }
+    move out
+}

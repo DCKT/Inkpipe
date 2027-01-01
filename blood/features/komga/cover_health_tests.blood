@@ -1,0 +1,78 @@
+namespace inkpipe.komga
+
+priv const SECOND: u64 = 1_000_000_000
+
+test "one silent cover is remembered alone, then forgotten" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    health.timed_out("a", SECOND, limits)
+    assert health.refuses("a", 2 * SECOND)
+    assert !health.refuses("b", 2 * SECOND)
+    assert !health.refuses("a", SECOND + limits.cover_stall_ms * 1_000_000)
+    // The same cover again is no sign that Komga is silent.
+    health.timed_out("a", 2 * SECOND, limits)
+    health.timed_out("a", 3 * SECOND, limits)
+    health.timed_out("a", 4 * SECOND, limits)
+    assert !health.refuses("b", 5 * SECOND)
+}
+
+test "four different silent covers in a row stop all asking until time or an answer" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for id in ["a", "b", "c"] { health.timed_out(id, SECOND, limits) }
+    // Three can run at once, so three may be slow covers or one pause.
+    assert !health.refuses("z", 2 * SECOND)
+    health.timed_out("d", SECOND, limits)
+    assert health.refuses("z", 2 * SECOND)
+    let later = SECOND + limits.cover_quiet_ms * 1_000_000
+    assert !health.refuses("z", later)
+    // Still unanswered, so one more is enough.
+    health.timed_out("e", later, limits)
+    assert health.refuses("z", later + 1)
+    health.answered("y")
+    assert !health.refuses("z", later + 1)
+    for id in ["f", "g", "h"] { health.timed_out(id, later + 1, limits) }
+    assert !health.refuses("z", later + 2)
+}
+
+test "a long silence spills into neither the pending probes nor the quiet time" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for id in ["a", "b", "c"] { assert health.admit(id, SECOND) is .Begin }
+    for i in 0..100u64 { health.timed_out("s${i}", SECOND, limits) }
+    let later = SECOND + limits.cover_quiet_ms * 1_000_000
+    assert health.admit("d", later - 1) is .Refuse
+    assert health.admit("d", later) is .Wait
+    for id in ["a", "b", "c"] { health.finish(id, later, limits, .Aborted) }
+    // One probe at a time until Komga answers, then three again.
+    assert health.admit("d", later) is .Begin
+    assert health.admit("e", later) is .Wait
+    health.finish("d", later, limits, .Answered)
+    for id in ["e", "f", "g"] { assert health.admit(id, later) is .Begin }
+    assert health.admit("h", later) is .Wait
+}
+
+test "the memory of silent covers is bounded" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for i in 0..600u64 { health.timed_out("s${i}", SECOND, limits) }
+    assert health.remembered() == 256
+    health.answered("s599")
+    assert health.remembered() == 255
+}
+
+test "probes are three at once, fewer near the limit, and an answer reopens them" {
+    let health = CoverHealth.new()
+    let limits = ProviderLimits {}
+    for id in ["a", "b", "c"] { assert health.admit(id, SECOND) is .Begin }
+    assert health.admit("d", SECOND) is .Wait
+    // After one timeout, three pending ones cannot yet pass the limit of four.
+    health.finish("a", 9 * SECOND, limits, .TimedOut)
+    assert health.admit("d", 9 * SECOND) is .Begin
+    // After two, they could.
+    health.finish("b", 9 * SECOND, limits, .TimedOut)
+    assert health.admit("e", 9 * SECOND) is .Wait
+    health.finish("c", 9 * SECOND, limits, .Answered)
+    assert health.admit("e", 9 * SECOND) is .Begin
+    assert health.admit("a", 9 * SECOND) is .Refuse
+}

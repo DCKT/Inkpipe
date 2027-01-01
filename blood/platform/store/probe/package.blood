@@ -1,0 +1,11 @@
+Package {
+    name: "inkpipe.store.probe"
+    entry: "inkpipe.store.probe.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.domain", caps: [] }
+    ]
+}

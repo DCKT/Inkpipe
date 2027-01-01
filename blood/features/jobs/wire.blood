@@ -1,0 +1,59 @@
+namespace inkpipe.jobs
+
+/// A job on `/api/jobs/ws`. An absent error is omitted.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SocketJob {
+    id: i64,
+    title: str,
+    stage: str,
+    progress: std.json.Value,
+    @std.Json(omit_empty: true)
+    error: Option<str>,
+    started_at: i64,
+    created_at: str,
+    updated_at: str,
+}
+
+/// A job in `GET /api/jobs`. An absent error is `null`, as the legacy server sent it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ListedJob {
+    id: i64,
+    title: str,
+    stage: str,
+    progress: std.json.Value,
+    error: Option<str>,
+    started_at: i64,
+    created_at: str,
+    updated_at: str,
+}
+
+/// Whole numbers go out without a fraction, as the legacy server wrote them.
+fn number(value: f64) -> std.json.Value {
+    let whole = value >= -1.0e15 && value <= 1.0e15 && std.f64.floor(value) == value
+    let text = if whole { "${value.to_i64()}" } else { "${value}" }
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => .Null }
+}
+
+@derive(std.Json)
+struct Listed { jobs: Vec<ListedJob> }
+
+@derive(std.Json)
+struct Deleted { deleted: i64 }
+
+fn socket_job(job: inkpipe.store.Job) -> SocketJob {
+    SocketJob {
+        id: job.id.value, title: job.title.clone(), stage: inkpipe.store.stage_name(job.stage),
+        progress: number(job.progress), error: job.error.clone(), started_at: job.started_at,
+        created_at: job.created_at.clone(), updated_at: job.updated_at.clone(),
+    }
+}
+
+fn listed_job(job: inkpipe.store.Job) -> ListedJob {
+    ListedJob {
+        id: job.id.value, title: job.title.clone(), stage: inkpipe.store.stage_name(job.stage),
+        progress: number(job.progress), error: job.error.clone(), started_at: job.started_at,
+        created_at: job.created_at.clone(), updated_at: job.updated_at.clone(),
+    }
+}

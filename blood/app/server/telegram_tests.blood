@@ -1,0 +1,447 @@
+namespace inkpipe.server
+
+test "Telegram test endpoint returns the legacy error when no saved bot is configured" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, inkpipe.db.Native, std.Unsafe } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        provide { LocalSettings(root), inkpipe.settings.Api, inkpipe.telegram.App(inkpipe.telegram.Client {}) } {
+            let response = http.call(.Post, "/api/telegram/test")
+            assert response.status == 503
+            assert response.header("Cache-Control") == .Some("no-store")
+            assert response.body.as_bytes() == b"{\"_tag\":\"TelegramNotConfigured\",\"message\":\"Telegram is not configured\"}"
+        }
+    }
+}
+
+priv const TEST_TOKEN: str = "fixture-test:AAAA"
+priv const TEST_CHAT: str = "-9001"
+priv const TEST_OK: str = r#"{"ok":true,"result":{"message_id":123}}"#
+priv const ACK_OK: str = r#"{"ok":true,"result":true}"#
+
+priv fn telegram_recipient(token: str = TEST_TOKEN, chat: str = TEST_CHAT) -> inkpipe.domain.TelegramConfig {
+    inkpipe.domain.TelegramConfig { bot_token: token.clone(), chat_id: chat.clone() }
+}
+
+priv fn telegram_request(mut socket: http.Socket, target: str) -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let wire = provider_head(mut socket)?
+    assert wire.starts_with("POST ${target} HTTP/1.1\r\n")
+    let parts = std.text.split(wire, "\r\n\r\n")
+    assert parts.len() >= 2
+    let body = parts[1].clone()
+    let length = 0u64
+    for line in std.text.split(parts[0], "\r\n").view_of() {
+        if line.starts_with("Content-Length: ") {
+            length = std.text.parse_u64(line[16..line.len()]) ?? 0
+        }
+    }
+    assert length > 0 && length < 65536
+    let tail = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 5_000_000_000
+    try {
+        while body.len() + tail.len() < length {
+            if socket.read(mut tail, length - body.len() - tail.len(), until)? == 0 { break }
+        }
+    } catch { _ => fail std.sys.io(.Invalid, "Could not read the Telegram fixture request") }
+    body.push(std.bytes.to_str(tail.view_of()) ?? "")
+    assert body.len() == length
+    body
+}
+
+priv fn telegram_reply(mut socket: http.Socket, body: str, status: str = "200 OK")
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let reply = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    try { socket.write_all(std.bytes.of_str(reply).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(.Invalid, "Could not write the Telegram fixture reply"),
+    }
+}
+
+priv fn exchange(listener: std.os.Fd, token: str, method: str, reply: str, status: str = "200 OK") -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer socket.close()
+    let body = telegram_request(mut socket, "/bot${token}/${method}")?
+    telegram_reply(mut socket, reply, status)?
+    body
+}
+
+priv fn assert_test_message(body: str) {
+    assert body.contains("\"chat_id\":\"${TEST_CHAT}\"")
+    assert body.contains("\"text\":\"✅ Inkpipe test notification\"")
+    assert body.contains("\"parse_mode\":\"HTML\"")
+    assert !body.contains("reply_markup") && !body.contains(TEST_TOKEN) && !body.contains("unsaved")
+}
+
+priv fn test_messages(listener: std.os.Fd, data: str) needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer socket.close()
+        assert_test_message(telegram_request(mut socket, "/bot${TEST_TOKEN}/sendMessage")?)
+        mark("${data}/telegram-held")
+        await_mark("${data}/telegram-release")?
+        telegram_reply(mut socket, TEST_OK)?
+        assert_test_message(exchange(listener, TEST_TOKEN, "sendMessage", TEST_OK)?)
+        assert_test_message(exchange(listener, TEST_TOKEN, "sendMessage", "{\"ok\":false,\"description\":\"${TEST_TOKEN} <b>problem</b>\"}", "400 Bad Request")?)
+    } catch { _ => assert false }
+}
+
+priv fn test_message_api(port: u16) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    watch_request(port, "POST", "/api/telegram/test") ?? ""
+}
+
+test "Telegram Settings uses saved credentials, bounds concurrent sends and leaves other requests free" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-http")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let fixture = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move fixture)
+        let fixture_port = std.sys.Net.local_port(fixture)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        provide {
+            FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, ShellBrowser, Site(.None, false),
+            inkpipe.telegram.App(inkpipe.telegram.Client { base: "http://127.0.0.1:${fixture_port}", request_ms: 10_000 }),
+            inkpipe.convert.NoUnlocked, inkpipe.telegram.Concurrent, inkpipe.convert.NoLive,
+        } {
+            inkpipe.settings.Settings.edit(.Telegram(telegram_recipient()), false)?
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let fake = fork { test_messages(fixture, data) }
+                defer std.tasks.Task.join_ok(move fake)
+                let pending = fork { test_message_api(port) }
+                settle("${data}/telegram-held")
+                let settings = page_of(port, "/settings")
+                assert settings.starts_with("HTTP/1.1 200 ") && settings.contains("Send test message")
+                assert !settings.contains(TEST_TOKEN)
+                assert test_message_api(port).starts_with("HTTP/1.1 503 ")
+                let cross = raw_reply(port, "POST /api/telegram/test HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: https://elsewhere.invalid\r\nContent-Length: 0\r\n\r\n")
+                assert cross.starts_with("HTTP/1.1 403 ")
+                let rebound = raw_reply(port, "POST /api/telegram/test HTTP/1.1\r\nHost: rebinding.invalid\r\nContent-Length: 0\r\n\r\n")
+                assert rebound.starts_with("HTTP/1.1 403 ")
+                let no_origin = raw_reply(port, "POST /settings/telegram/test HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\n\r\n")
+                assert no_origin.starts_with("HTTP/1.1 403 ")
+                mark("${data}/telegram-release")
+                let success = std.tasks.Task.join_ok(move pending)
+                assert success.starts_with("HTTP/1.1 200 ") && success.contains("{\"success\":true}")
+                let page = watch_request(port, "POST", "/settings/telegram/test", "telegram-token=unsaved&telegram-chat=0", "application/x-www-form-urlencoded")?
+                assert page.starts_with("HTTP/1.1 200 ") && page.contains("Telegram test message sent.")
+                assert !page.contains("unsaved") && !page.contains(TEST_TOKEN)
+                let error = test_message_api(port)
+                assert error.starts_with("HTTP/1.1 502 ") && error.contains("TelegramHttpError")
+                assert !error.contains(TEST_TOKEN) && !error.contains("<b>problem</b>")
+                assert inkpipe.settings.Settings.load()?.telegram.bot_token == TEST_TOKEN
+            }
+        }
+    }
+}
+
+priv layer RecordedActions(data: str): inkpipe.telegram.Actions
+    needs { inkpipe.db.Native, std.Unsafe } {
+    fn act(target: inkpipe.telegram.Target, recipient: inkpipe.domain.TelegramConfig) -> inkpipe.telegram.ActionResult {
+        if recipient.bot_token != TEST_TOKEN || recipient.chat_id != TEST_CHAT { return .Failed }
+        try {
+            let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+            defer inkpipe.db.Connection.close(move db)
+            db.transaction(.Immediate) { tx =>
+                let alert = inkpipe.store.get_alert(mut tx, target.watch_id, target.alert_id)?.get()?
+                let watch = inkpipe.store.get_watch(mut tx, target.watch_id)?.get()?
+                if alert.fields.acknowledged { return inkpipe.telegram.ActionResult.AlreadyHandled { title: alert.fields.title.clone() } }
+                let download = (watch.fields.subfolder ?? "") != ""
+                if download != (target.action is .Download) || watch.id.value == 3 { return inkpipe.telegram.ActionResult.Failed }
+                tx.execute("INSERT INTO successful_transfers VALUES (?1)", [.Integer(alert.id.value)])?
+                assert inkpipe.store.acknowledge_alert(mut tx, watch.id, alert.id)?
+                tx.execute("UPDATE watches SET enabled = 0 WHERE id = ?1", [.Integer(watch.id.value)])?
+                if download { inkpipe.telegram.ActionResult.Queued { title: alert.fields.title.clone() } }
+                else { inkpipe.telegram.ActionResult.Saved { title: alert.fields.title.clone() } }
+            }?
+        } catch { _ => { assert false; .Failed } }
+    }
+}
+
+priv fn fixture_alerts(data: str) needs { inkpipe.db.Native, std.Unsafe } fails {
+    inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad,
+} {
+    let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+    defer inkpipe.db.Connection.close(move db)
+    db.execute("CREATE TABLE successful_transfers (alert INTEGER NOT NULL)")?
+    for book in [true, false, false] {
+        let watch = inkpipe.store.create_watch(mut db, inkpipe.store.WatchFields {
+            name: "Synthetic watch", query: "books", interval_seconds: 300.0, filter_groups: [],
+            enabled: true, subfolder: if book { .Some("Comics") } else { .None },
+        })?
+        let _ = inkpipe.store.insert_alert(mut db, inkpipe.store.AlertFields {
+            watch_id: watch.id, guid: "private-fixture-guid", title: "<book> ${TEST_TOKEN}", matched_at: 0,
+            download_url: .Some("https://unused.invalid/old"),
+        })?
+    }
+}
+
+priv fn update_json(id: i64, cb: str, data: str, chat: i64 = -9001) -> str {
+    """
+    {"update_id":${id},"callback_query":{"id":"${cb}","data":"${data}","message":{"message_id":123,"chat":{"id":${chat}}}}}
+    """
+}
+
+priv fn check_callback(listener: std.os.Fd, cb: str, text: str, detail: str = "")
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let answer = exchange(listener, TEST_TOKEN, "answerCallbackQuery", ACK_OK)?
+    assert answer.contains("\"callback_query_id\":\"${cb}\"")
+    assert answer.contains("\"text\":\"${text}\"")
+    if detail != "" {
+        let edit = exchange(listener, TEST_TOKEN, "editMessageText", TEST_OK)?
+        assert edit.contains("\"chat_id\":\"${TEST_CHAT}\"") && edit.contains("\"message_id\":123")
+        assert edit.contains("&lt;book&gt; …") && !edit.contains(TEST_TOKEN)
+        assert edit.contains(detail) && edit.contains("\"inline_keyboard\":[]")
+    }
+}
+
+priv fn callback_batch(listener: std.os.Fd, root: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let entries: Vec<str> = [
+            update_json(98, "wrong-chat", "dl:1:1", -42),
+            update_json(101, "save", "sm:2:2"),
+            update_json(99, "wrong-shape", "dl:1:1:1"),
+            update_json(100, "download", "dl:1:1"),
+            update_json(100, "download", "dl:1:1"),
+            update_json(102, "new-click", "dl:1:1"),
+            update_json(103, "failed-save", "sm:3:3"),
+        ]
+        let poll = exchange(listener, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${std.text.join(entries, ",")}]}" )?
+        assert poll.contains("\"offset\":0") && poll.contains("\"timeout\":25")
+        assert poll.contains("\"allowed_updates\":[\"callback_query\"]") && poll.contains("\"limit\":20")
+        check_callback(listener, "download", "Download request sent", "check the Jobs page for progress")?
+        check_callback(listener, "save", "Saved to magnet", "Saved to magnet")?
+        check_callback(listener, "new-click", "Already downloaded", "Already downloaded")?
+        check_callback(listener, "failed-save", "Could not complete the watch action")?
+        let empty = exchange(listener, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[]}")?
+        assert empty.contains("\"offset\":104")
+        mark("${root}/first-complete")
+    } catch { _ => assert false }
+}
+
+priv fn replay_batch(listener: std.os.Fd, root: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let repeated = update_json(100, "download", "dl:1:1")
+        let reset_poll = exchange(listener, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${repeated}]}")?
+        assert reset_poll.contains("\"offset\":0")
+        check_callback(listener, "download", "Already downloaded", "Already downloaded")?
+        mark("${root}/replay-complete")
+    } catch { _ => assert false }
+}
+
+priv fn assert_callback_state(data: str) needs { inkpipe.db.Native, std.Unsafe } fails {
+    inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound,
+} {
+    let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
+    defer inkpipe.db.Connection.close(move db)
+    let accepted = db.with_statement("SELECT COUNT(*) FROM successful_transfers", []) { stmt =>
+        assert stmt.step()? == .Row
+        let .Integer(count) = stmt.column(0)? else { assert false; return 0i64 }
+        count
+    }?
+    assert accepted == 2
+    for id in [1i64, 2i64, 3i64] {
+        let watch_id = inkpipe.domain.WatchId { value: id }
+        let alert = inkpipe.store.get_alert(mut db, watch_id, inkpipe.domain.AlertId { value: id })?.get()?
+        let watch = inkpipe.store.get_watch(mut db, watch_id)?.get()?
+        assert alert.fields.acknowledged == (id != 3)
+        assert watch.fields.enabled == (id == 3)
+    }
+}
+
+test "Telegram callbacks reject wrong chats and replay, acknowledge and pause on successful actions, and report download outcomes" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-callbacks")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        fixture_alerts(root)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let client = inkpipe.telegram.Client { base: "http://127.0.0.1:${port}" }
+        provide { LocalSettings(root), RecordedActions(root) } {
+            inkpipe.settings.Settings.edit(.Telegram(telegram_recipient()), false)?
+            scope {
+                let fake = fork { callback_batch(listener, root) }
+                defer std.tasks.Task.join_ok(move fake)
+                let cancel = std.tasks.scope_token()
+                let worker = fork { inkpipe.telegram.work(root, client, 25, 50) }
+                defer std.tasks.Task.join_ok(move worker)
+                defer cancel.cancel()
+                await_mark("${root}/first-complete")?
+            }
+            assert_callback_state(root)?
+            scope {
+                let fake = fork { replay_batch(listener, root) }
+                defer std.tasks.Task.join_ok(move fake)
+                let cancel = std.tasks.scope_token()
+                let worker = fork { inkpipe.telegram.work(root, client, 25, 50) }
+                defer std.tasks.Task.join_ok(move worker)
+                defer cancel.cancel()
+                await_mark("${root}/replay-complete")?
+            }
+            assert_callback_state(root)?
+            scope {
+                let fake = fork {
+                    try {
+                        let delivered = exchange(listener, TEST_TOKEN, "sendMessage", TEST_OK)?
+                        let failed = exchange(listener, TEST_TOKEN, "sendMessage", TEST_OK)?
+                        assert delivered.contains("Download complete: &lt;book&gt; …")
+                        assert failed.contains("Download failed: &lt;book&gt; …")
+                        assert !delivered.contains(TEST_TOKEN) && !failed.contains(TEST_TOKEN)
+                    } catch { _ => assert false }
+                }
+                defer std.tasks.Task.join_ok(move fake)
+                inkpipe.telegram.send_download_outcome(client, telegram_recipient(), "<book> ${TEST_TOKEN}", true)?
+                inkpipe.telegram.send_download_outcome(client, telegram_recipient(), "<book> ${TEST_TOKEN}", false)?
+            }
+        }
+    }
+}
+
+priv const NEW_TOKEN: str = "fixture-test:BBBB"
+priv const NEW_CHAT: str = "-9002"
+
+priv fn config_rotation(listener: std.os.Fd, root: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let start = exchange(listener, TEST_TOKEN, "getUpdates", r#"{"ok":true,"result":[{"update_id":1000}]}"#)?
+        assert start.contains("\"offset\":0")
+        {
+            let stale = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+            defer stale.close()
+            let followup = telegram_request(mut stale, "/bot${TEST_TOKEN}/getUpdates")?
+            assert followup.contains("\"offset\":1001")
+            mark("${root}/old-poll")
+            await_mark("${root}/rotate")?
+            let cb = update_json(1001, "stale", "dl:1:1")
+            telegram_reply(mut stale, "{\"ok\":true,\"result\":[${cb}]}")?
+        }
+        let current = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer current.close()
+        let reset = telegram_request(mut current, "/bot${NEW_TOKEN}/getUpdates")?
+        assert reset.contains("\"offset\":0")
+        mark("${root}/new-poll")
+        let bytes = std.bytes.Bytes.new()
+        try {
+            assert current.read(mut bytes, 16, std.sys.Clock.now() + 10_000_000_000)? == 0
+        } catch { _ => assert false }
+        mark("${root}/poll-closed")
+    } catch { _ => assert false }
+}
+
+priv fn can_lock_telegram(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("${root}/telegram.lock", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => false,
+        error => fail error,
+    }
+}
+
+test "Telegram owns one poller per data directory, resets the offset on recipient rotation and cancels a held poll at shutdown" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-rotate")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let client = inkpipe.telegram.Client { base: "http://127.0.0.1:${port}" }
+        provide { LocalSettings(root), inkpipe.telegram.NoActions } {
+            inkpipe.settings.Settings.edit(.Telegram(telegram_recipient()), false)?
+            scope {
+                let fake = fork { config_rotation(listener, root) }
+                defer std.tasks.Task.join_ok(move fake)
+                let stopping = scope {
+                    let cancel = std.tasks.scope_token()
+                    let worker = fork { inkpipe.telegram.work(root, client, 25, 50) }
+                    defer std.tasks.Task.join_ok(move worker)
+                    defer cancel.cancel()
+                    await_mark("${root}/old-poll")?
+                    assert !can_lock_telegram(root)?
+                    inkpipe.settings.Settings.edit(.Telegram(telegram_recipient(NEW_TOKEN, NEW_CHAT)), false)?
+                    mark("${root}/rotate")
+                    await_mark("${root}/new-poll")?
+                    assert !can_lock_telegram(root)?
+                    // An outcome accepted under the old settings cannot be sent to either chat.
+                    inkpipe.telegram.send_download_outcome(client, telegram_recipient(), "<old release>", true)?
+                    std.sys.Clock.now()
+                }
+                assert std.sys.Clock.now() - stopping < 2_000_000_000
+                await_mark("${root}/poll-closed")?
+                assert can_lock_telegram(root)?
+            }
+        }
+    }
+}
+
+priv layer Logged(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn eprintln(line: str) {
+        try {
+            let before = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+            std.sys.write_text(path, "${before}${line}\n")?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("the log could not be recorded"),
+            std.Malformed { .. } => std.sys.Stdio.eprintln("the log could not be read"),
+        }
+    }
+    ..
+}
+
+priv fn let_retries_pass() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(200)) }
+
+priv fn await_poller_lock(root: str) needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while !(std.sys.Fs.exists("${root}/telegram.lock")? && !can_lock_telegram(root)?) {
+        assert std.sys.Clock.now() < until
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+test "a poller that cannot open its lock says so once, retries, and takes it when it can" {
+    provide { std.os.Libc, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-telegram-lock")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(root)?
+        let log = "${root}/log"
+        // A directory where the lock file belongs cannot be opened for writing.
+        std.sys.Fs.create_dir_mode("${root}/telegram.lock", 0o700)?
+        provide { LocalSettings(root), inkpipe.telegram.NoActions, Logged(log) } {
+            let stopping = scope {
+                let cancel = std.tasks.scope_token()
+                let worker = fork { inkpipe.telegram.work(root, inkpipe.telegram.Client {}, 10, 10) }
+                defer std.tasks.Task.join_ok(move worker)
+                defer cancel.cancel()
+                await_mark(log)?
+                // Many retries later there is still one line.
+                let_retries_pass()
+                std.sys.Fs.remove("${root}/telegram.lock")?
+                await_poller_lock(root)?
+                std.sys.Clock.now()
+            }
+            assert std.sys.Clock.now() - stopping < 2_000_000_000
+        }
+        let lines = std.sys.Fs.read_text(log)?
+        assert lines.starts_with("{\"operation\":\"telegram_lock\",\"status\":0,\"kind\":\"")
+        assert std.text.split(lines.trim(), "\n").len() == 1
+        assert !lines.contains(root)
+    }
+}

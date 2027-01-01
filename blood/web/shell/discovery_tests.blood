@@ -1,0 +1,132 @@
+namespace inkpipe.web.shell
+
+// Ported from packages/web/app/results.test.ts at the legacy baseline bb01f7e0bf.
+
+test "sizes read as the legacy list shows them" {
+    let cases: [(i64, str); 10] = [
+        (0, "0 B"), (-5, "0 B"), (1, "1.0 B"), (1023, "1023.0 B"), (1024, "1.0 KB"), (1536, "1.5 KB"),
+        (52_428_800, "50.0 MB"), (5_368_709_120, "5.0 GB"), (5_497_558_138_880, "5120.0 GB"),
+        (1_048_575, "1024.0 KB"),
+    ]
+    for (bytes, expected) in cases {
+        assert format_size(bytes) == expected
+    }
+    assert format_size(9_223_372_036_854_775_807).ends_with(" GB")
+}
+
+priv const NOW: str = "2026-06-15T12:00:00Z"
+
+test "ages read as the legacy list shows them" {
+    let now = std.time.parse_rfc3339(NOW)?.ns / 1_000_000
+    let day: i64 = 86_400
+    let cases: [(i64, str); 17] = [
+        (10, "just now"), (59, "just now"), (60, "1m ago"), (59 * 60, "59m ago"), (3600, "1h ago"),
+        (23 * 3600, "23h ago"), (day, "1d ago"), (6 * day, "6d ago"), (7 * day, "1w ago"), (34 * day, "4w ago"),
+        (35 * day, "1mo ago"), (359 * day, "11mo ago"), (360 * day, "1y ago"), (364 * day, "1y ago"),
+        (365 * day, "1y ago"), (800 * day, "2y ago"), (-300, "just now"),
+    ]
+    for (ago, expected) in cases {
+        let at = std.time.format_rfc3339(std.time.Timestamp { ns: (now - ago * 1000) * 1_000_000 })
+        let .Some(age) = release_age(now, .Some(at)) else { assert false; return }
+        if age.relative != expected { std.test.fail_msg("${ago}s -> ${age.relative}") }
+    }
+    assert release_age(now, .Some("2026-06-14T23:30:00.5+02:00")).map({ move age => age.full }) == .Some("2026-06-14")
+    assert release_age(now, .Some("2026-06-14T12:00:00")).map({ move age => age.relative }) == .Some("1d ago")
+    assert release_age(now, .None) is .None
+    assert release_age(now, .Some("not a date")) is .None
+}
+
+priv fn hostile(guid: str, magnet: Option<str>) -> inkpipe.domain.ProwlarrResult {
+    let categories = Vec<str>.new()
+    categories.push("<b>Comics</b>")
+    inkpipe.domain.ProwlarrResult {
+        title: "<img src=x onerror=alert(1)> \"quoted\"", guid: guid.clone(), magnet_url: magnet.clone(),
+        download_url: .Some("https://prowlarr.invalid/download?apikey=secret"), size: 1536, seeders: 4,
+        indexer: "A&B", categories: move categories, publish_date: .None,
+    }
+}
+
+priv fn markup(response: http.Response) -> str {
+    if response.body is .Text(text) { text.clone() } else { std.bytes.to_str(response.body.as_bytes()) ?? "" }
+}
+
+priv fn results() -> ListingState {
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(hostile("\"><script>", .Some("magnet:?xt=a&dn=\"x\"")))
+    items.push(hostile("second", .Some("javascript:alert(1)")))
+    .Results { items: move items, now_ms: 0 }
+}
+
+test "result rows escape provider text, link only magnets and state their order" {
+    let none = Vec<SelectionAction>.new()
+    let response = listing_page(200, .Search, "a\"b", results(), none.view_of())
+    let page = markup(response)
+    // The caption names the table, so the live region that announces the count is its own element.
+    assert page.contains("<caption>2 results, newest first</caption>") && page.contains("aria-sort=\"ascending\"")
+    assert page.contains("role=\"status\">2 results, newest first</p>")
+    assert page.contains("<span class=\"indexer\">A&amp;B</span>")
+    assert page.contains("&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;") && !page.contains("<img")
+    assert page.contains("&lt;b&gt;Comics&lt;/b&gt;") && page.contains("A&amp;B") && page.contains("1.5 KB")
+    assert page.contains("href=\"magnet:?xt=a&amp;dn=&quot;x&quot;\"")
+    assert !page.contains("javascript:") && !page.contains("prowlarr.invalid") && !page.contains("apikey")
+    assert page.contains("value=\"a&quot;b\"") && page.contains("href=\"/search\" data-stock=\"search\" aria-current=\"page\"")
+    // Without an action there is nothing to select.
+    assert !page.contains("type=\"checkbox\"") && !page.contains("<form method=\"post\"")
+    assert !page.contains("<script")
+}
+
+test "a registered action brings a checkbox per release and one for all of them" {
+    let actions = Vec<SelectionAction>.new()
+    actions.push(SelectionAction { label: "Download selected", path: "/download" })
+    let page = markup(listing_page(200, .Latest, "", results(), actions.view_of()))
+    assert page.contains("name=\"all\" value=\"1\">Select all 2 results")
+    assert page.contains("name=\"select\" value=\"&quot;&gt;&lt;script&gt;\"") && page.contains("name=\"select\" value=\"second\"")
+    assert page.contains("formaction=\"/download\">Download selected</button>")
+    assert page.contains("href=\"/latest\" data-stock=\"latest\" aria-current=\"page\"")
+}
+
+test "empty, unconfigured and failed pages say what to do next" {
+    let none = Vec<SelectionAction>.new()
+    let empty = markup(listing_page(200, .Search, "<q>", .Results { items: Vec<inkpipe.domain.ProwlarrResult>.new(), now_ms: 0 }, none.view_of()))
+    assert empty.contains("No results for \"&lt;q&gt;\".") && !empty.contains("<table")
+    let latest = markup(listing_page(200, .Latest, "", .Results { items: Vec<inkpipe.domain.ProwlarrResult>.new(), now_ms: 0 }, none.view_of()))
+    assert latest.contains("No recent releases found.") && latest.contains("href=\"/latest\">Refresh</a>")
+    let setup = listing_page(503, .Latest, "", .Unconfigured, none.view_of())
+    assert setup.status == 503 && markup(setup).contains("href=\"/settings#prowlarr\"")
+    let failed = markup(listing_page(502, .Search, "a b&c", .Failed { message: "<down>" }, none.view_of()))
+    assert failed.contains("role=\"alert\"><p>&lt;down&gt;</p>") && failed.contains("href=\"/search?q=a+b%26c\">Try again</a>")
+}
+
+test "outside text never forges the place of the jobs panel" {
+    let mark = "<!--inkpipe:jobs--><!--inkpipe:jobs-page-->"
+    let categories = Vec<str>.new()
+    categories.push(mark.clone())
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(inkpipe.domain.ProwlarrResult {
+        title: mark.clone(), guid: mark.clone(), magnet_url: .Some("magnet:?dn=${mark}"), download_url: .None,
+        size: 1, seeders: 1, indexer: mark.clone(), categories: move categories, publish_date: .Some(mark.clone()),
+    })
+    let actions = Vec<SelectionAction>.new()
+    actions.push(SelectionAction { label: "Get", path: "/get" })
+    let empty = Vec<inkpipe.domain.ProwlarrResult>.new()
+    let pages = [
+        listing_page(200, .Search, mark, .Results { items: move items, now_ms: 0 }, actions.view_of()),
+        listing_page(200, .Search, mark, .Results { items: move empty, now_ms: 0 }, actions.view_of()),
+        listing_page(502, .Search, mark, .Failed { message: mark.clone() }, actions.view_of()),
+        listing_page(200, .Search, mark, .Linked, actions.view_of()),
+    ]
+    // Only the shell's own place for the sidebar is left.
+    for page in pages {
+        assert std.text.count(markup(page), "<!--inkpipe:") == 1
+    }
+}
+
+test "result pages space an age from its date and announce emptiness apart from the heading" {
+    let none = Vec<SelectionAction>.new()
+    let items = Vec<inkpipe.domain.ProwlarrResult>.new()
+    items.push(inkpipe.domain.ProwlarrResult { title: "t", guid: "g", size: 1, seeders: 1, indexer: "i", categories: [], magnet_url: .None, download_url: .None, publish_date: .Some("2026-01-02T00:00:00Z") })
+    let listed = markup(listing_page(200, .Search, "t", .Results { items: move items, now_ms: 0 }, none.view_of()))
+    assert listed.contains("</time> <span class=\"hint\">2026-01-02</span>")
+    let empty = markup(listing_page(200, .Latest, "", .Results { items: Vec<inkpipe.domain.ProwlarrResult>.new(), now_ms: 0 }, none.view_of()))
+    assert empty.contains("<h2>No recent releases found.</h2><p class=\"vh\" role=\"status\">No recent releases found.</p>")
+}

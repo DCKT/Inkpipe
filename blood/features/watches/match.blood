@@ -1,0 +1,167 @@
+namespace inkpipe.watches
+
+pub const MIN_INTERVAL: f64 = 300.0
+
+@derive(Copy)
+pub enum MatchMode { Manual, Scheduled }
+
+pub enum RunFailure {
+    Missing
+    Changed
+    Disabled
+    Cancelled
+    Busy
+    Storage
+    Provider(inkpipe.discovery.ProwlarrError)
+}
+
+struct MatchInput {
+    watch: inkpipe.store.Watch,
+    prowlarr: inkpipe.domain.ProwlarrConfig,
+}
+
+/// Only committed new rows are returned. This is the dispatch boundary for the
+/// scheduler and Telegram. Neither duplicate nor failed runs return an alert.
+pub struct Matches {
+    pub watch: inkpipe.store.Watch,
+    pub alerts: Vec<inkpipe.store.Alert>,
+}
+
+priv fn db_failure(code: i32) -> RunFailure {
+    let error = inkpipe.db.SqliteFailure { code }
+    if error.is_locked() { .Busy } else { .Storage }
+}
+
+/// Browser CRUD waits only briefly because it may own the application lock.
+priv fn with_db<T>(path: str, busy_ms: i32, action: (mut inkpipe.db.Connection) -> T fails E) -> T
+    needs { inkpipe.db.Native, std.Unsafe } fails { inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, E } {
+    let db = inkpipe.db.Connection.open_existing(path, busy_ms)?
+    defer inkpipe.db.Connection.close(move db)
+    db.execute("PRAGMA foreign_keys = ON")?
+    action(mut db)?
+}
+
+priv fn input(mut db: inkpipe.db.Connection, id: inkpipe.domain.WatchId, mode: MatchMode) -> MatchInput
+    needs { inkpipe.db.Native, std.Unsafe } fails { RunFailure, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad } {
+    let .Some(watch) = inkpipe.store.get_watch(mut db, id)? else { fail RunFailure.Missing }
+    if mode is .Scheduled && !watch.fields.enabled { fail RunFailure.Disabled }
+    MatchInput { watch: move watch, prowlarr: inkpipe.store.load_prowlarr(mut db)? }
+}
+
+priv fn unchanged(before: MatchInput, after: MatchInput) -> bool {
+    before.prowlarr.url == after.prowlarr.url && before.prowlarr.api_key == after.prowlarr.api_key
+        && inkpipe.store.same_watch(before.watch, after.watch)
+}
+
+priv fn encoded_hash(hash: str, length: u64, base32: bool = false) -> bool {
+    if hash.len() != length { return false }
+    for i in 0..length {
+        let byte = std.text.byte(hash, i)
+        let valid = if base32 { (byte >= 'a' && byte <= 'z') || (byte >= '2' && byte <= '7') }
+            else { (byte >= 'a' && byte <= 'f') || (byte >= '0' && byte <= '9') }
+        if !valid { return false }
+    }
+    true
+}
+
+priv fn torrent_topic(topic: str) -> bool {
+    let topic = std.text.ascii_lower_str(topic)
+    if topic.starts_with("urn:btih:") {
+        let hash = topic[9..topic.len()]
+        return encoded_hash(hash, 40) || encoded_hash(hash, 32, true)
+    }
+    topic.starts_with("urn:btmh:1220") && encoded_hash(topic[13..topic.len()], 64)
+}
+
+priv fn alert_magnet(link: str, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    if !link.starts_with("magnet:?") { return .None }
+    let .Some(safe) = inkpipe.discovery.public_provider_link(link, config) else { return .None }
+    let parsed = std.url.parse_view(safe) ?? return .None
+    if parsed.fragment.is_some() { return .None }
+    let query = link[8..link.len()].clone()
+    for field in std.text.split(query, "&").view_of() {
+        let topic = std.url.query_param(field, "xt") ?? continue
+        if torrent_topic(topic) { return .Some(safe.clone()) }
+    }
+    .None
+}
+
+/// Prefer a valid magnet, with a publicly usable torrent as the fallback.
+pub fn alert_target(alert: inkpipe.store.Alert, config: inkpipe.domain.ProwlarrConfig) -> Option<str> {
+    if alert_magnet(alert.fields.magnet_url ?? "", config) is .Some(magnet) { return .Some(magnet.clone()) }
+    inkpipe.discovery.public_torrent_link(alert.fields.download_url ?? "", config)
+}
+
+/// Use only a refreshed result with the exact private GUID. A protected torrent
+/// is usable server-side through the existing download path and stays out of alert rows.
+pub fn refresh_target(config: inkpipe.domain.ProwlarrConfig, watch: inkpipe.store.Watch, guid: str,
+    limits: inkpipe.discovery.ProviderLimits) -> Option<str>
+    needs { std.sys.Clock, std.sys.Process } fails { inkpipe.discovery.ProwlarrError } {
+    if !inkpipe.discovery.usable_watch_guid(guid) { return .None }
+    let found = inkpipe.discovery.find_watch_releases(config, watch.fields.query, limits)?
+    for result in found.view_of() {
+        if result.guid != guid || !inkpipe.domain.matches_filter(result.title, watch.fields.filter_groups.view_of()) { continue }
+        if alert_magnet(result.magnet_url ?? "", config) is .Some(magnet) { return .Some(magnet.clone()) }
+        let torrent = result.download_url ?? ""
+        if torrent.starts_with("https://") || torrent.starts_with("http://") {
+            let checked = inkpipe.discovery.submitted_link(torrent, config)
+            if checked != "" { return .Some(checked.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn matches(found: [inkpipe.domain.ProwlarrResult], snapshot: MatchInput, at: i64) -> Vec<inkpipe.store.AlertFields> fails { RunFailure } {
+    let fields = Vec<inkpipe.store.AlertFields>.new()
+    let seen = Set<str>.new()
+    for result in found {
+        if std.tasks.scope_cancelled() { fail RunFailure.Cancelled }
+        if !inkpipe.domain.matches_filter(result.title, snapshot.watch.fields.filter_groups.view_of()) { continue }
+        if !seen.insert(result.guid.clone()) { continue }
+        fields.push(inkpipe.store.AlertFields {
+            watch_id: snapshot.watch.id, guid: result.guid.clone(),
+            title: inkpipe.discovery.public_provider_text(result.title, snapshot.prowlarr.api_key),
+            indexer: inkpipe.discovery.public_provider_text(result.indexer, snapshot.prowlarr.api_key),
+            magnet_url: alert_magnet(result.magnet_url ?? "", snapshot.prowlarr),
+            download_url: inkpipe.discovery.public_torrent_link(result.download_url ?? "", snapshot.prowlarr),
+            size: result.size.to_f64(), seeders: result.seeders.to_f64(), matched_at: at,
+        })
+    }
+    fields
+}
+
+/// Release the read transaction before waiting on Prowlarr. The write
+/// transaction rechecks the watch and Prowlarr configuration before admission.
+pub fn run_matches(path: str, id: inkpipe.domain.WatchId, mode: MatchMode, limits: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits {}) -> Matches
+    needs { inkpipe.db.Native, std.Unsafe, std.sys.Clock, std.sys.Process } fails { RunFailure } {
+    try {
+        let snapshot = with_db(path, 1000, { db => db.transaction(.Deferred) { tx => input(mut tx, id, mode)? }? })?
+        let found = try {
+            inkpipe.discovery.find_watch_releases(snapshot.prowlarr, snapshot.watch.fields.query, limits)?
+        } catch { failure => fail RunFailure.Provider(failure) }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let candidates = matches(found.view_of(), snapshot, now)?
+        with_db(path, 1000, { db =>
+            db.transaction(.Immediate) { tx =>
+                if std.tasks.scope_cancelled() { fail RunFailure.Cancelled }
+                let current = input(mut tx, id, mode)?
+                if !unchanged(snapshot, current) { fail RunFailure.Changed }
+                let alerts = Vec<inkpipe.store.Alert>.new()
+                for fields in candidates.view_of() {
+                    if std.tasks.scope_cancelled() { fail RunFailure.Cancelled }
+                    let result = inkpipe.store.insert_alert_in_transaction(mut tx, fields)?
+                    if result.inserted { alerts.push(inkpipe.store.Alert { id: result.id, fields: fields.clone() }) }
+                }
+                Matches { watch: current.watch.clone(), alerts: move alerts }
+            }?
+        })?
+    } catch {
+        inkpipe.db.SqliteFailure { code } => fail db_failure(code),
+        RunFailure.Missing => fail RunFailure.Missing,
+        RunFailure.Disabled => fail RunFailure.Disabled,
+        RunFailure.Changed => fail RunFailure.Changed,
+        RunFailure.Cancelled => fail RunFailure.Cancelled,
+        RunFailure.Provider(error) => fail RunFailure.Provider(error),
+        _ => fail RunFailure.Storage,
+    }
+}

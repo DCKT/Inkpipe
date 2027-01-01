@@ -1,0 +1,262 @@
+# Rebuilding Inkpipe in Blood
+
+**Migration in progress · baseline `bb01f7e0bf` · Bun remains the active runtime**
+
+Build a second Inkpipe under `blood/` while the existing app remains runnable. The first
+milestone is a browser upload of a synthetic CBZ, live progress from the real Rust converter,
+and a readable KEPUB download. Prove that path before porting every integration. Ship only
+after the new server and watcher can take over a copy of the existing data and roll back.
+
+## Where things stand
+
+[The current state](blood-status.md) says what is done and open. The log behind it, with every row's
+evidence and review, is in [the evidence archive](blood-evidence.md).
+
+## What “Blood only” means
+
+- Write all new Inkpipe application code and tests in [Blood](https://github.com/anomalyco/blood).
+  Compile the server and watcher to native executables and the browser UI to WebAssembly.
+  Share domain types, validation and API definitions between them. The finished app has no
+  Bun, Node, TypeScript, Effect, Foldkit, Vite or Tailwind build requirement.
+- Include the existing Rust KCC as the **only converter**, built separately from a pinned
+  source snapshot. Keep Rust out of Inkpipe orchestration. Retire the Python KCC container,
+  Docker socket and engine switch. This trades away PDF conversion, non-Kobo profiles and
+  some image options. Treat that trade as a release decision. Never silently change books.
+- Allow static assets, declarative build files, existing platform libraries and toolchain
+  runtime assets. No handwritten JavaScript, including a replacement for `public/sw.js`.
+  [Blood's browser host](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/web/README.md)
+  includes JavaScript. Prove the host can supply the needed browser bindings and a generated
+  service worker. Embedding handwritten JS strings in Blood doesn't count. If even runtime
+  JS is excluded, or the host lacks a needed binding, record the affected features and
+  stop that work at B2. Server-rendered HTML can cover basic forms, but misses the live
+  updates and background push required for parity.
+- The work started on Blood 0.0.25 and is now pinned to **0.0.28**. Pin compiler, packages and build tools
+  in the first reproducible build. [Upstream warns](https://github.com/anomalyco/blood#readme)
+  that the language is pre-alpha and its TLS and cryptography are unaudited. Use established
+  system libraries through narrow Blood bindings for outbound HTTPS and Web Push. Do not
+  ship a custom crypto implementation or turn off certificate checks.
+
+This proposal would supersede the stack choices in [ADR 0002](adr/0002-effect-bun-refactor.md),
+[0007](adr/0007-effect-sql-migration.md) and [0009](adr/0009-foldkit-frontend.md).
+Keep the behavior behind [job logging](adr/0004-unified-logger.md),
+[dark theme tokens](adr/0005-tailwind-token-architecture.md),
+[FilterGroup matching](adr/0006-filter-group-dsl.md) and [distinct IDs](adr/0008-branded-id-types.md).
+Record the proven choices in a new ADR before retiring the old packages.
+
+## How to run the migration with agents
+
+Each of the 27 assignments gets a separate review. **Sol at medium effort** implements
+each assignment in an isolated worktree on `blood/<id>`. **Astra at medium effort** reviews the resulting
+commit in a fresh context. Use separate Sol instances for ready rows and queue their reviews
+with Astra. With one of each, have Sol take another independent row while Astra reviews.
+
+1. Dispatch A0 and A1 first. After A0, B1–B4 can proceed in parallel. Start a row only
+   when all its dependencies have an Astra approval on the merged base. A blocked browser
+   experiment still leaves the database, converter and protocol work available.
+2. Paths in the tables are relative to `blood/` unless stated otherwise. The row owner
+   owns its tests and fixtures too. A0 defines registration points for features. One Sol
+   acting as integrator serializes changes to root manifests, routing, process composition,
+   shared contracts and CI. Request an interface change there before building dependent work.
+   Never have two branches rewrite a shared file concurrently.
+3. For each feature deliver the contract, handler, service, UI and tests together, plus
+   watcher behavior where applicable. Infrastructure rows expose testable interfaces.
+   Cover loading, empty, error and stale data in every page. Use isolated fake providers
+   until the real dependency is merged. No placeholder can satisfy a milestone.
+4. Sol hands off the base and head SHAs, owned paths, acceptance cases, commands with
+   results, relevant artifacts and remaining risks. Astra independently reruns the key
+   cases and one failure case, checks adjacent consumers and reports **approve**, **revise**
+   or **blocked**. Findings need file and line, reproduction, impact and expected behavior.
+   Sol fixes and Astra rechecks the new head. The integrator reruns checks after merging.
+5. Keep a row's status, evidence and approved SHA on its PR. Split a large row by its
+   acceptance cases if needed. Keep its outgoing dependencies blocked until all parts pass.
+   A scope change such as dropping push needs an explicit decision before approval.
+
+### Wave 0 · Establish the reference
+
+| ID  | Depends on | Sol deliverable                                                                                                                                                                                                             | Astra acceptance test                                                                                                                                                                                   |
+| --- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A0  | —          | Workspace, pinned manifest, native and browser targets, test harness, CI and module ownership map. Reserve `domain/`, `platform/`, `features/`, `app/`, `web/`, `watcher/` and `tests/`.                                    | Clean checkout typechecks, tests, lints and builds minimal targets. Nothing in `packages/` depends on Blood.                                                                                            |
+| A1  | —          | `fixtures/legacy/` and a compatibility matrix keyed by operation and page. Record sanitized inputs, responses, errors, streams and state transitions from the baseline. Use a disposable data directory and stub upstreams. | Account for **37 endpoints across 13 groups**, the jobs socket, native browser flows and persisted data. Replay a success and validation failure. No personal books, database or credentials committed. |
+
+Use [the HTTP groups](../packages/shared/src/httpApi/groups/), [handlers](../packages/server/src/api/handlers/),
+[raw routes](../packages/server/src/api/raw.ts), [page routes](../packages/web/app/route.ts)
+and adjacent tests as the inventory. Include headers, status codes, JSON field casing,
+nullable versus omitted fields, binary bodies, CORS, `/openapi.json` and `/docs`.
+Label every difference **preserved**, **intentional change** with rationale, or **unresolved**.
+Capture actual behavior where the README and code disagree.
+
+### Wave 1 · Prove the risky boundaries
+
+| ID  | Depends on | Sol deliverable                                                                                                                                                                                                                              | Astra acceptance test                                                                                                                                                                                                                                              |
+| --- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| B1  | A0         | `platform/http/` with typed JSON routes and client, streaming multipart input, SSE, WebSocket upgrade, file responses and an HTTPS client. Try Blood's HTTP derivation on JSON and explicit stream handlers for raw routes.                  | Loopback tests stream a file larger than the buffer, cancel a transfer and reconnect a socket. Record peak memory. Verify timeout and untrusted certificate failure.                                                                                               |
+| B2  | A0         | `web/host/` browser proof using Blood/Wasm. Document exactly which host files ship and their origin. Test file selection, upload, download, SSE, WebSocket, navigation, notifications and service worker registration with a fixture server. | In a real browser, verify keyboard focus, deep links, live progress, a downloaded file, permission denial and a background notification opening `/watches`. Report separate verdicts for the core UI and background push. Block the affected paths if unsupported. |
+| B3  | A0         | `platform/db/` binding to system SQLite with prepared statements, transactions, locks and WAL. Use two native processes on one temporary file.                                                                                               | Run concurrent reads and writes, interrupt a writer, reopen with legacy SQLite and check integrity. An in-memory test alone cannot establish file compatibility.                                                                                                   |
+| B4  | A0         | `platform/kcc/` and `vendor/kcc/` with the pinned CLI, process runner, typed options and results described below.                                                                                                                            | From a clean checkout build KCC, convert synthetic archives and verify output contents. Force process, parse and timeout failures. Verify a queued conversion still runs.                                                                                          |
+
+**Decision after B1–B4.** Record working targets, dependencies, measured limits and gaps.
+Do not start a full UI port on the strength of a Wasm build alone. Do not point an
+experimental SQLite engine at the user's database.
+
+### Wave 2 · Deliver the first usable conversion
+
+| ID  | Depends on         | Sol deliverable                                                                                                                       | Astra acceptance test                                                                                                                                                                                     |
+| --- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | A1, B1             | `domain/` and `app/server/` shared ID types, config and error codecs, API registration, log context, static assets and port handling. | Replay legacy success and failure fixtures. Distinguish Job, Watch and Alert IDs. Ensure bad API paths never return the SPA.                                                                              |
+| C2  | A1, B3             | `platform/store/` migration runner and repositories for settings, jobs, watches and alerts.                                           | Run the upgrade matrix below twice and verify counters, constraints and rollback.                                                                                                                         |
+| C3  | A1, B1, B2 core UI | `web/shell/` typed request lifecycle, layout, navigation, forms, dialogs, toasts, sidebar slots and 404.                              | Back/forward, direct navigation, mobile and keyboard operation work. Late responses cannot overwrite current data. Errors stay visible in dialogs.                                                        |
+| C4  | B4, C1, C2, C3     | `features/settings/` all config sections, import/export, Rust compatibility report and reusable converter controls.                   | Load old JSON with missing engine fields and an unsupported profile. Invalid imports leave settings intact. Save, restart and export without losing unrelated fields.                                     |
+| C5  | C4                 | `features/convert/` multipart start, ephemeral conversion registry, progress stream, one-time download and `/convert` page.           | Upload CBZ, reconnect mid-stream, replay progress, observe exactly one terminal event, download and inspect the book. Reject non-CBZ uploads. Test missing IDs, failures, duplicate downloads and expiry. |
+
+**Milestone 1.** Astra runs C5 with the actual B4 binary, no provider credentials and an
+empty temporary data directory. Verify no stranded process or file after download, failure
+or the ten-minute expiry. The milestone ends with a working book, independent of Prowlarr.
+
+### Wave 3 · Restore the library and download workflows
+
+Start D1–D4 in parallel after C5. Reuse typed domain models and fake upstream services.
+
+| ID  | Depends on | Sol deliverable                                                                                                                          | Astra acceptance test                                                                                                                                 |
+| --- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | C5         | `features/jobs/` persisted jobs, progress, clear completed, force-clear active, startup recovery and `/api/jobs/ws` with the jobs panel. | Verify initial `init`, incremental `update`, fresh list after clear and reconnect. Restart marks interrupted jobs FAILED and preserves terminal jobs. |
+| D2  | C5         | `features/discovery/` Prowlarr search, Latest, sorting, selection, title cleanup, trigram scoring and FilterGroup matching.              | Replay shared title and page tests including mixed case, Unicode, empty groups and out-of-order results.                                              |
+| D3  | C5         | `features/delivery/` Copyparty folder list/create/delete, folder picker, streaming upload and job-scoped temporary storage.              | Exercise unconfigured destination, conflicts, failed upload, cancellation and cleanup. Never delete an existing folder or another job's files.        |
+| D4  | C5         | `features/komga/` library choice, series, books, filters, thumbnails and settings redirect.                                              | Verify external string IDs, JPEG data URLs in JSON, empty libraries, paging and missing configuration.                                                |
+| D5  | D1, D2, D3 | `features/download/` AllDebrid save-only, batch dialog, download endpoint and full pipeline.                                             | Run the pipeline cases below including two items sharing a new folder. Saving only must never create a local download.                                |
+| D6  | D1, D3     | `features/annas/` Anna's Archive search and direct download, mirror failover and optional delivery.                                      | Check extension fallback, sanitized filenames, progress, error cleanup and absence of KCC or AllDebrid calls.                                         |
+| D7  | D2, D4, D5 | `features/results/` connect discovery results, Komga matches and selected downloads across Search and Latest.                            | Match both series name and metadata title at the existing 0.4 threshold. Check stale results, batch selection and job visibility without a reload.    |
+
+**Milestone 2.** Run Search → AllDebrid → Rust KCC → Copyparty with recorded provider replies
+and real files. Exercise immediate and delayed readiness, three-second polling, status code
+≥ 5, empty results, partial downloads, multiple archives, existing EPUB bypass, conversion
+failure and missing Copyparty. Assert stages, progress, outcome and final cleanup of local
+files and the remote magnet. Upload generated outputs once. Keep the existing fallback
+order for unconverted files. A failed sibling job must not remove a successful upload.
+
+### Wave 4 · Restore watches and notifications
+
+The owner approved Telegram-only E5 for now. E3 remains blocked on the
+browser host bindings. Keep the two-channel acceptance case pending until
+browser push is available.
+
+| ID  | Depends on  | Sol deliverable                                                                                                              | Astra acceptance test                                                                                                                                                     |
+| --- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E1  | D2, D5      | `features/watches/` CRUD, detail, filter editor, unread badge, acknowledge one/all, manual trigger and shared match service. | Enforce 300-second minimum and AND across groups. Race two triggers and require one insert per `(watch_id, guid)`. Preserve magnet and download URL fallback.             |
+| E2  | E1          | `watcher/` separate scheduler executable using the same store and match service.                                             | With a fake clock verify cadence and disabled watches. Race manual and scheduled runs. Only the successful insert emits an alert. Kill the watcher and keep serving HTTP. |
+| E3  | E1, B2 push | `features/push/` subscription APIs, browser controls, worker asset and Web Push delivery via established libraries.          | Preserve VAPID identity, reject corrupt key files without replacement, prevent lost concurrent updates, prune 404/410 endpoints and test click-through.                   |
+| E4  | E1          | `features/telegram/` test message, notification formatting and server-side callback polling.                                 | Check five buttons plus overflow summary and optional public URL. Reject wrong chats and replayed actions. Verify download outcome, acknowledgement and auto-pause.       |
+| E5  | E2, E4      | Wire the same Telegram notification service to manual and scheduled matches.                                                 | A folder selects download, an empty folder selects save-magnet. Exercise both actions from web and Telegram. A channel failure cannot duplicate an alert.                 |
+
+**Milestone 3, Telegram scope.** Start both native processes on a fixture database. Simulate a new release,
+observe one alert and one Telegram notification, act on it via Telegram, then restart.
+Verify that the watch stays paused and the same GUID produces no second notification.
+The E5 merge passed this case with local sinks for messages and callbacks.
+
+### Wave 5 · Release and retire the old stack
+
+| ID  | Depends on              | Sol deliverable                                                                                                                                                                                                 | Astra acceptance test                                                                                                                                                                              |
+| --- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | D6, D7, E5              | `app/ops/` API docs, development debug explorer, structured job logs, metrics and optional OTLP for both processes.                                                                                             | Check all A1 rows, no credentials in telemetry, exporter disabled when unset, no dev explorer in production.                                                                                       |
+| F2  | F1                      | Release packaging, CI, startup and shutdown, backup and restore runbook. Preserve `PORT`, `INKPIPE_DATA_DIR`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `/data` and the existing public port mapping.                      | Build and smoke-test Linux amd64 and arm64 artifacts in CI. Verify native dependencies and converter version. No Bun runtime, Docker CLI, socket mount, old KCC service or external unrar process. |
+| F3  | F2                      | Rehearse cutover and rollback on separate snapshots. Publish the evidence and compatibility report for the release decision.                                                                                    | Run all three milestones, compare data and outputs, restore old app and verify no duplicate external actions. No unresolved parity rows.                                                           |
+| F4  | F3 and accepted cutover | Separate retirement PR after the rollback window. Update README, CONTEXT, AGENTS, ADRs, workflows and developer commands. Remove obsolete packages and binary copies only after artifact retention is verified. | Fresh checkout builds and tests without Bun. Previous release and snapshot remain recoverable.                                                                                                     |
+
+Keep prerelease artifacts isolated from `latest`. The current publication workflow can push
+on successful main builds. Use CI for deployment image validation. Never start Docker
+infrastructure for local agent work.
+
+## Suggested dispatch order
+
+With three active slots, reserve two for Sol and one for Astra. Take the next unblocked
+assignment in each lane. Lanes can exchange tasks if a review takes longer than expected.
+
+| Milestone  | Sol 1 · medium                   | Sol 2 · medium                       | Astra · medium                                                                     |
+| ---------- | -------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------- |
+| First book | A0 → B1 → B3 → C1 → C2 → C4 → C5 | A1 → B2 → B4 → C3                    | Review each branch as it lands, then C4 and C5 in sequence on the integrated base. |
+| Delivery   | D1 → D3 → D5                     | D2 → D4 → D6 → D7                    | Reproduce conversion before opening D1–D4. Review D5 before D7.                    |
+| Alerts     | E1 → E2 → E5                     | E3 → E4                              | Reproduce the race between the two processes and verify both channels.             |
+| Release    | F1 → F2 → F3 → F4                | Assist with independent fixture runs | Review each release step, including the rollback rehearsal.                        |
+
+## Rust converter contract for B4, C4, C5 and D5
+
+The source is the sibling **`../kcc`**, revision
+`785c992d2ac32bd581e1d2e6c72bf36b0149c95c`. The [binary update](https://github.com/DCKT/Inkpipe/commit/107ed0c1ec) records
+that revision for both Linux targets in `bin/`. Use the existing [adapter](../packages/server/src/layers/integrations/Kcc.ts) and [tests](../packages/server/src/layers/integrations/Kcc.test.ts)
+as mapping examples and the Rust CLI and `kcc-core/src/profile.rs` as the authority.
+
+1. Import a clean Git archive of the pinned Cargo workspace under `blood/vendor/kcc/`,
+   including `Cargo.lock`, both crates and their tests. Record the source SHA and update
+   procedure. Exclude local books, output files, `target/` and Git metadata. Leave
+   `../kcc` untouched. CI must work without the sibling checkout.
+2. From that snapshot run `cargo test --workspace --locked` and
+   `cargo build --release --locked -p kcc-cli`. Package the resulting `kcc` as
+   `bin/kcc-rust` with its required runtime libraries, including Linux `libstdc++6`.
+   Record target and checksum. Use an operator-controlled executable path. Imported
+   settings and per-job overrides cannot choose a program to execute.
+3. Share one serial queue between manual and pipeline jobs. Spawn directly with separate
+   arguments, an absolute input path and an isolated output directory. Drain both pipes
+   concurrently, bound log retention, and terminate and reap on timeout or shutdown.
+   Start from `--json --jobs 1 --profile ID --cropping N --title STEM --output DIR INPUT`.
+   Add `--no-erase-rainbow` when disabled. Crop 0 disables cropping, 1 and 2 enable it.
+4. Validate actual Kobo IDs and aliases. The legacy default **`KoBO` fails** in Rust.
+   Default fresh installs to the CLI's `kobo-libra-colour`. Preserve old values for
+   round-trip export. Show unsupported profiles, formats and ignored options before
+   switching. Require a supported selection to convert. Reject PDF conversion explicitly.
+   Feed ZIP/CBZ and RAR/CBR straight to Rust, which detects content even for a mislabeled CBZ.
+5. Auto and EPUB produce KEPUB unless `noKepub` requests plain EPUB. Explicit CBZ wins.
+   The current [manual handler](../packages/server/src/api/handlers/convert.ts) looks only
+   for EPUB. Intentionally extend its download schema, MIME type, filename and UI for CBZ.
+   In both flows consume the reported output, never the first matching file in a directory.
+6. Parse one JSON result per input on stdout. Treat stderr as progress and diagnostics.
+   Require successful exit, `ok` and a complete output inside the job directory. Surface
+   skipped pages as warnings. Fail on missing or malformed results, `ok=false`, missing
+   output or a leftover partial file. Test spaces, Unicode names, corrupt archives,
+   RAR labeled CBZ, timeout and missing binary. Compare page order, counts, metadata
+   and archive structure, allowing timestamps and compression to differ.
+
+## Data migration and rollback for C2 and F3
+
+- Follow [the current migration ledger](../packages/db/src/index.ts) and migrations
+  0001–0007. Keep SQLite WAL, `effect_sql_migrations`, integer IDs, timestamps, JSON
+  filters, unique constraints and snake_case storage. Use a single migration owner
+  before either process serves work. Keep the first release schema compatible.
+- Test empty, partially migrated (including 0006), current, malformed and newer databases.
+  Verify idempotence, failed transaction rollback, matching row counts, next IDs and
+  legacy reads after Blood writes. **Never replay 0001 over an unrecognized database.**
+  It contains destructive drops. Stop on unknown history and preserve the original.
+- Rehearse with synthetic data. For an approved deployment, pause intake, drain jobs
+  and stop both old processes, including Telegram polling. Create a consistent SQLite
+  backup and copy `vapid.json` and `push_subscriptions.json` with restricted permissions.
+  Record missing files on fresh installs. Retain the old release and untouched data.
+- Start Blood on a separate restored copy with outbound actions disabled. Check integrity,
+  settings, job history, watch counts, alerts, push identity and a local conversion.
+  Switch traffic and enable exactly one watcher and one callback listener only after checks pass.
+- On integrity errors, missing data, duplicate actions or failed conversion, stop both new
+  processes and preserve their data. Before new writes, revert to the untouched snapshot.
+  After writes, verify legacy compatibility on a copy or reconcile new rows and provider
+  actions before restoring. Never blindly replay downloads or discard new alerts.
+  Restart the old pair and verify the same checks before reopening intake.
+
+## Checks and reusable dispatch prompts
+
+During coexistence run `blood check`, `blood test`, `blood lint` and the applicable native,
+Wasm, browser and Rust tests from their workspace roots. Finish every change with
+`bun run test` and `bun run typecheck` from the Inkpipe root per AGENTS.md. Keep the
+legacy gates through the transition. Make their replacement explicit in the retirement PR.
+Use a fresh `INKPIPE_DATA_DIR` per test run and no live providers.
+
+**Sol · medium effort**
+
+> Implement row [ID] from docs/blood-migration.md at [base SHA]. Read AGENTS.md, CONTEXT.md,
+> the referenced sources and the approved prerequisite handoffs. Work only in the assigned
+> paths. Start with a failing acceptance case. Deliver the integrated behavior and tests,
+> update the compatibility evidence, then report commands, results, risks and head SHA.
+> Escalate interface gaps to the integrator. Do not merge your own change.
+
+**Astra · medium effort**
+
+> Review [ID] from [base SHA] to [head SHA] against docs/blood-migration.md and its
+> baseline tests. Independently reproduce the acceptance cases and add a failure scenario
+> to your review. Check data safety, cleanup, API/UI alignment and the Blood-only boundary.
+> Report findings in severity order with file, line, reproduction and impact. End with
+> approve, revise or blocked, the reviewed SHA and any unverified behavior. Leave fixes to Sol.

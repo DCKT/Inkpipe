@@ -1,0 +1,131 @@
+[
+  [
+    {
+      "type": "init",
+      "jobs": []
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 1,
+        "title": "Synthetic Sequence v01 CBZ",
+        "stage": "UPLOADING",
+        "progress": 0,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 1,
+        "title": "Synthetic Sequence v01 CBZ",
+        "stage": "UPLOADING",
+        "progress": 50,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 1,
+        "title": "Synthetic Sequence v01 CBZ",
+        "stage": "FAILED",
+        "progress": 50,
+        "error": "No files returned from AllDebrid",
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "UPLOADING",
+        "progress": 0,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "DOWNLOADING",
+        "progress": 0,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "DOWNLOADING",
+        "progress": 8,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "DOWNLOADING",
+        "progress": 100,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "UPLOADING_COPYPARTY",
+        "progress": 0,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "update",
+      "job": {
+        "id": 2,
+        "title": "Synthetic Sequence",
+        "stage": "DONE",
+        "progress": 100,
+        "startedAt": "<unix-ms>",
+        "createdAt": "<sqlite-utc>",
+        "updatedAt": "<sqlite-utc>"
+      }
+    },
+    {
+      "type": "init",
+      "jobs": []
+    },
+    {
+      "type": "init",
+      "jobs": []
+    }
+  ],
+  [
+    {
+      "type": "init",
+      "jobs": []
+    }
+  ]
+]

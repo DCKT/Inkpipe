@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Overview · Inkpipe</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+  </head>
+  <body data-stock="overview">
+    <a class="skip rev" href="#content">Skip to content</a>
+    <header class="top" data-stock="overview">
+      <a class="brand" href="index.html">Inkpipe</a>
+      <button class="jobs-button" type="button" popovertarget="jobs">
+        Jobs <span class="count">3</span>
+      </button>
+    </header>
+    <nav class="edge" aria-label="Main">
+      <a href="overview.html" data-stock="overview" aria-current="page"
+        ><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a
+      >
+      <a href="search.html" data-stock="search"
+        ><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a
+      >
+      <a href="latest.html" data-stock="latest"
+        ><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a
+      >
+      <a href="convert.html" data-stock="convert"
+        ><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a
+      >
+      <a href="library.html" data-stock="library"
+        ><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a
+      >
+      <a href="watches.html" data-stock="watches"
+        ><b>Watches</b><span lang="ja" aria-hidden="true">監視</span
+        ><span class="count">3<span class="vh"> unread alerts</span></span></a
+      >
+      <a href="settings.html" data-stock="settings"
+        ><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a
+      >
+    </nav>
+    <section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
+      <header>
+        <h2>Jobs</h2>
+        <span lang="ja" aria-hidden="true">進行</span>
+      </header>
+      <h3>Active <span class="count">3</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Midnight Tram 86 v12</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i>
+          </div>
+          <p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">塩の台所 第4巻</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="now" style="--done: 62%"></i><i></i
+            ><i></i>
+          </div>
+          <p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Les Cartographes du Brouillard T03</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="run"></i><i></i><i></i><i></i>
+          </div>
+          <p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p>
+        </li>
+      </ul>
+      <h3>Finished <span class="count">2</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Orbital Laundry v06</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i
+            ><i class="was"></i>
+          </div>
+          <p class="stage"><span>Done</span><span class="num">14:02</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Gravel &amp; Honey v08</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i>
+          </div>
+          <p class="stage">
+            <span>Failed: no comic files in the download</span><span class="num">13:40</span>
+          </p>
+        </li>
+      </ul>
+      <details>
+        <summary>Clear finished</summary>
+        <p>Remove 2 finished jobs from this list?</p>
+        <form action="jobs.html"><button class="button small">Remove 2</button></form>
+      </details>
+    </section>
+    <main id="content" tabindex="-1">
+      <h1 class="vh">Overview</h1>
+      <div class="spread">
+        <section class="koma k-search" data-stock="search">
+          <h2>
+            <label for="oq" style="margin: 0; font-weight: 400">Find something to read</label
+            ><span lang="ja" aria-hidden="true">検索</span>
+          </h2>
+          <form action="search.html" role="search">
+            <input id="oq" name="q" type="search" placeholder="Title, author or 作品名" /><button
+              class="button big"
+            >
+              Search
+            </button>
+          </form>
+        </section>
+        <section class="koma k-convert" data-stock="convert">
+          <div class="ramp fill" style="inset: auto 0 0; height: 104px"></div>
+          <h2>Convert <span lang="ja" aria-hidden="true">変換</span></h2>
+          <p style="margin-top: 0.6rem; max-width: 30ch">Make a Kobo book from a CBZ.</p>
+          <p style="margin-top: 1rem"><a class="button" href="convert.html">Choose a file</a></p>
+        </section>
+        <section class="koma k-watch" data-stock="watches">
+          <div class="focus fill"></div>
+          <h2><a href="watches.html">Watches</a><span lang="ja" aria-hidden="true">監視</span></h2>
+          <div class="alarm">
+            <span class="huge num" aria-hidden="true">3</span>
+            <p>3 new matches</p>
+            <a class="button" href="watch.html">Read the alerts</a>
+          </div>
+        </section>
+        <section class="koma k-latest" data-stock="latest">
+          <h2><a href="latest.html">Latest</a><span lang="ja" aria-hidden="true">新着</span></h2>
+          <ul class="rows">
+            <li>
+              <a href="latest.html"
+                ><span>Orbital Laundry v06</span><span class="num">40 min</span></a
+              >
+            </li>
+            <li>
+              <a href="latest.html"><span>狸の休日 第05巻</span><span class="num">2 h</span></a>
+            </li>
+            <li>
+              <a href="latest.html"
+                ><span>The Lighthouse Keeper’s Apprentice v07</span><span class="num">2 h</span></a
+              >
+            </li>
+            <li>
+              <a href="latest.html"
+                ><span>Île Zéro (One-shot) (FR)</span><span class="num">6 h</span></a
+              >
+            </li>
+            <li>
+              <a href="latest.html"><span>Salt Kitchen v04</span><span class="num">1 d</span></a>
+            </li>
+            <li>
+              <a href="latest.html"
+                ><span
+                  >The Unreasonably Long Correspondence Between a Retired Dungeon Surveyor and the
+                  Village That Refuses to Be Mapped v14</span
+                ><span class="num">1 d</span></a
+              >
+            </li>
+          </ul>
+        </section>
+        <section class="koma k-library" data-stock="library">
+          <h2><a href="library.html">Library</a><span lang="ja" aria-hidden="true">本棚</span></h2>
+          <div class="shelf">
+            <a class="spine new" href="series.html" style="--pages: 188"
+              ><span>Orbital Laundry</span><b>5</b></a
+            ><a class="spine new" href="series.html" style="--pages: 212"
+              ><span>狸の休日</span><b>5</b></a
+            ><a class="spine" href="series.html" style="--pages: 176"
+              ><span>Midnight Tram 86</span><b>11</b></a
+            ><a class="spine" href="series.html" style="--pages: 204"
+              ><span>Salt Kitchen</span><b>3</b></a
+            ><a class="spine" href="series.html" style="--pages: 232"
+              ><span>Gravel &amp; Honey</span><b>7</b></a
+            ><a class="spine" href="series.html" style="--pages: 304"
+              ><span>Les Cartographes du Brouillard</span><b>2</b></a
+            ><a class="spine" href="series.html" style="--pages: 192"
+              ><span>Paper Moon Garage</span><b>9</b></a
+            ><a class="spine" href="series.html" style="--pages: 180"
+              ><span>九十九本の傘</span><b>11</b></a
+            ><a class="spine" href="series.html" style="--pages: 256"
+              ><span>Concrete Orchard</span><b>1</b></a
+            ><a class="spine" href="series.html" style="--pages: 412"
+              ><span>Dungeon Surveyor</span><b>13</b></a
+            ><a class="spine" href="series.html" style="--pages: 196"
+              ><span>灯台守の弟子</span><b>6</b></a
+            ><a class="spine" href="series.html" style="--pages: 190"
+              ><span>Paper Moon Garage</span><b>8</b></a
+            ><a class="spine" href="series.html" style="--pages: 176"
+              ><span>Midnight Tram 86</span><b>10</b></a
+            ><a class="spine" href="series.html" style="--pages: 188"
+              ><span>Orbital Laundry</span><b>4</b></a
+            ><a class="spine" href="series.html" style="--pages: 198"
+              ><span>Salt Kitchen</span><b>2</b></a
+            ><a class="spine" href="series.html" style="--pages: 224"
+              ><span>Gravel &amp; Honey</span><b>6</b></a
+            ><a class="spine" href="series.html" style="--pages: 184"
+              ><span>九十九本の傘</span><b>10</b></a
+            ><a class="spine" href="series.html" style="--pages: 396"
+              ><span>Dungeon Surveyor</span><b>12</b></a
+            >
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

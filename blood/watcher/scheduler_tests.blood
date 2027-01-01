@@ -1,0 +1,34 @@
+namespace inkpipe.watcher
+
+priv fn scheduled_watch(id: i64, interval: f64, enabled: bool = true) -> inkpipe.store.Watch {
+    inkpipe.store.Watch {
+        id: inkpipe.domain.WatchId { value: id },
+        fields: inkpipe.store.WatchFields {
+            name: "fixture", query: "fixture", enabled, interval_seconds: interval,
+            filter_groups: Vec<inkpipe.domain.FilterGroup>.new(),
+        },
+        created_at: "", updated_at: "",
+    }
+}
+
+test "scheduler follows the fake monotonic clock and refreshes the enabled watch roster" {
+    let scheduler = Schedule.new()
+    let first = scheduled_watch(1, 120.0)
+    let paused = scheduled_watch(2, 300.0, false)
+    assert scheduler.due(0.0, [first.clone(), paused.clone()]) == .Some(first.id)
+    scheduler.finished(first.id, 12.0)
+    assert scheduler.due(311.0, [first.clone(), paused.clone()]) == .None
+    assert scheduler.due(312.0, [first.clone(), paused.clone()]) == .Some(first.id)
+    scheduler.finished(first.id, 312.0)
+
+    let lengthened = scheduled_watch(1, 900.0)
+    assert scheduler.due(612.0, [lengthened.clone(), paused.clone()]) == .None
+    assert scheduler.due(612.0, [first.clone(), paused.clone()]) == .Some(first.id)
+    assert scheduler.due(612.0, [paused.clone()]) == .None
+    let newly_enabled = scheduled_watch(2, 300.0)
+    assert scheduler.due(613.0, [newly_enabled.clone()]) == .Some(newly_enabled.id)
+    scheduler.finished(newly_enabled.id, 613.0)
+
+    assert scheduler.due(614.0, [paused.clone()]) == .None
+    assert scheduler.due(615.0, [newly_enabled.clone()]) == .Some(newly_enabled.id)
+}

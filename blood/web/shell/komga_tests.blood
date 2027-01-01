@@ -1,0 +1,76 @@
+namespace inkpipe.web.shell
+
+priv const HOSTILE: str = "<!--inkpipe:jobs--><!--inkpipe:jobs-page--><b a=\"x\" src=\"/komga/cover?series=1\">'&"
+
+priv fn markup_of(response: http.Response) -> str {
+    if response.body is .Text(markup) { markup.clone() } else { "" }
+}
+
+priv fn one_page(total: u64) -> Pager { Pager { first: 1, last: total, total, previous: .None, next: .None } }
+
+priv fn shelf(move card: Option<str>) -> LibraryPage {
+    let tabs = Vec<LibraryTab>.new()
+    tabs.push(LibraryTab { name: HOSTILE.clone(), href: HOSTILE.clone(), current: true })
+    let cards = Vec<SeriesCard>.new()
+    cards.push(SeriesCard {
+        title: HOSTILE.clone(), books_count: 1, status: HOSTILE.clone(),
+        href: .Some(HOSTILE.clone()), cover: card,
+    })
+    .Shelf(LibraryShelf {
+        tabs: move tabs, library: HOSTILE.clone(), filter: HOSTILE.clone(), cards: move cards,
+        pager: one_page(1), series: 1, books: 1, here: HOSTILE.clone(),
+        tabs_error: HOSTILE.clone(), partial: HOSTILE.clone(),
+    })
+}
+
+priv fn details() -> LibraryPage {
+    let books = Vec<BookRow>.new()
+    books.push(BookRow { number: HOSTILE.clone(), title: HOSTILE.clone(), pages: 200, size: HOSTILE.clone(), added: HOSTILE.clone() })
+    .Series(SeriesDetail {
+        title: HOSTILE.clone(), books_count: 1, status: HOSTILE.clone(), books: move books,
+        pager: one_page(1), back: HOSTILE.clone(), partial: HOSTILE.clone(),
+    })
+}
+
+test "text from Komga cannot forge a marker, an element or an attribute" {
+    let retry = LibraryPage.Failed { message: HOSTILE.clone(), retry: HOSTILE.clone() }
+    for page in [shelf(.Some(HOSTILE.clone())), details(), move retry, .Missing { back: HOSTILE.clone() }, .Linked { href: HOSTILE.clone() }] {
+        let markup = markup_of(library_page(200, page.clone(), "http://localhost:3000"))
+        assert std.text.count(markup, "<!--inkpipe:jobs-->") == 1
+        assert !markup.contains("<!--inkpipe:jobs-page-->")
+        assert !markup.contains("<b a=") && !markup.contains("src=\"/komga/cover?series=1\">'")
+        assert !markup.contains(" style=")
+    }
+}
+
+test "only a page with covers names the cover path in its policy" {
+    let at = "http://localhost:3000"
+    let shown = library_page(200, shelf(.Some("/komga/cover?series=a")), at)
+    let policy = shown.header("Content-Security-Policy") ?? ""
+    assert policy.contains("img-src ${at}${RAMP_URL} ${at}/komga/cover; ")
+    assert !policy.contains("img-src 'self'") && !policy.contains("unsafe")
+    // The jobs panel writes the policy again and keeps the path.
+    let panel = JobsPanel { lines: Vec<JobLine>.new(), active: 0, finished: 0, failed: 0 }
+    let filled = with_jobs(shown.clone(), panel, true, at)
+    assert (filled.header("Content-Security-Policy") ?? "").contains("${at}/komga/cover; ")
+    for page in [shelf(.None), details()] {
+        assert !(library_page(200, page.clone(), at).header("Content-Security-Policy") ?? "").contains("/komga/cover")
+    }
+}
+
+test "long text is cut between characters and dates read as days" {
+    assert clipped("abc", 3) == "abc"
+    assert clipped("abcd", 3) == "abc…"
+    assert clipped("ééé", 3) == "é…"
+    assert clipped("塩の台所", 4) == "塩…"
+    assert added_date("2026-12-29T10:00:00Z") == "29 Dec 2026"
+    assert added_date("2026-09-02T10:00:00") == "2 Sep 2026"
+    assert added_date("soon") == "soon" && added_date("") == ""
+}
+
+test "the library has its own stock and navigation entry, and a long series title" {
+    let markup = markup_of(library_page(200, details(), ""))
+    assert markup.contains("<body data-stock=\"library\" class=\"long\">")
+    assert markup.contains("<a href=\"/komga\" data-stock=\"library\" aria-current=\"page\"><b>Library</b>")
+    assert markup.contains("class=\"spine new p3\"")
+}

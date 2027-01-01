@@ -1,0 +1,14 @@
+Package {
+    name: "inkpipe.convert"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "inkpipe.ops", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "inkpipe.kcc", caps: [.Clock, .Fs, .Process, .Random] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,6 @@
+[Unit]
+Description=Inkpipe Blood prerelease rehearsal
+Requires=inkpipe-blood-server.service inkpipe-blood.socket
+Wants=inkpipe-blood-watcher.service
+# The socket opts out of default dependencies, which drops the implicit ordering.
+After=inkpipe-blood.socket

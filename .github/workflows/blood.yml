@@ -1,0 +1,199 @@
+name: Blood workspace
+
+on:
+  # Only main. A branch is tested through its pull request, once per commit.
+  push:
+    branches:
+      - main
+    paths:
+      - blood/**
+      - .github/workflows/blood.yml
+  pull_request:
+    paths:
+      - blood/**
+      - .github/workflows/blood.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run it supersedes. Nothing else is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
+    env:
+      BLOOD_VERSION: "0.0.28"
+      BLOOD_TOOLCHAIN_AUTO: "0"
+      BLOOD_CC: /usr/bin/clang-18
+      WASI_SDK_VERSION: "30"
+      RUSTUP_TOOLCHAIN: "1.93.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Blood and native dependencies
+        id: blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --no-upgrade libsqlite3-dev sqlite3 openssl curl unzip rsync jq
+          "$BLOOD_CC" --version | grep -F 'version 18.1.3'
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+            -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION" --root "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood/bin" >> "$GITHUB_PATH"
+
+      - name: Set up WebAssembly compiler and linker
+        id: wasi
+        run: |
+          sdk_archive="wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/$sdk_archive" \
+            -o "$RUNNER_TEMP/$sdk_archive"
+          printf '%s  %s\n' 0507679dff16814b74516cd969a9b16d2ced1347388024bc7966264648c78bfb \
+            "$RUNNER_TEMP/$sdk_archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/wasi-sdk"
+          tar -xzf "$RUNNER_TEMP/$sdk_archive" -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
+
+      - name: Verify the pinned KCC source and identify the converter
+        id: identity
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: |
+          # Tree of ../kcc at 785c992d2ac32bd581e1d2e6c72bf36b0149c95c.
+          tree=$(git rev-parse HEAD:blood/vendor/kcc)
+          test "$tree" = 77b112511468d9ecb893412fa3ea38ac88a8f2f3
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -vV
+          rust=$(rustc -vV | sed -n 's/^release: //p')
+          # The Makefile holds the build recipe.
+          recipe=$(sha256sum Makefile | cut -c1-16)
+          echo "key=kcc-rust-$tree-recipe-$recipe-rust-$rust-$ImageOS-$ImageVersion-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+
+      # For these tests only. The release workflow always builds the converter from source.
+      - name: Restore the converter
+        id: cache
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: blood/dist/bin/kcc-rust
+          key: ${{ steps.identity.outputs.key }}
+
+      - name: Build and test the converter from source
+        id: build
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          make kcc
+          make clean-build
+
+      - name: Verify the converter
+        id: kcc
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.cache.outputs.cache-hit == 'true') }}
+        run: |
+          sha256sum dist/bin/kcc-rust
+          ldd dist/bin/kcc-rust
+          test "$(env -i PATH= "$PWD/dist/bin/kcc-rust" --version)" = 'kcc-cli 0.1.0'
+          env -i PATH= "$PWD/dist/bin/kcc-rust" --json --jobs 1 -f cbz \
+            -o "$RUNNER_TEMP" "$PWD/platform/kcc/fixtures/mislabeled.cbz"
+          unzip -t "$RUNNER_TEMP/mislabeled.kobo.cbz"
+          env -i PATH= "$PWD/dist/bin/kcc-rust" --json --jobs 1 --profile KoLC \
+            -o "$RUNNER_TEMP" "$PWD/fixtures/legacy/synthetic.cbz"
+          unzip -t "$RUNNER_TEMP/synthetic.kobo.kepub.epub"
+          unzip -Z1 "$RUNNER_TEMP/synthetic.kobo.kepub.epub" | diff -u fixtures/legacy/kepub-entries.txt -
+
+      - name: Save the verified converter
+        if: ${{ !cancelled() && steps.kcc.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: blood/dist/bin/kcc-rust
+          key: ${{ steps.identity.outputs.key }}
+
+      # From here on a failure does not hide the results of the steps that do not need it.
+      - name: Fetch the pinned dependencies
+        id: deps
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: |
+          blood --version
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+
+      - name: Check
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: blood --frozen check
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: blood --frozen lint
+
+      - name: Build the HTTP proof
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: blood --frozen build inkpipe.platform.http.main -o dist/inkpipe-http-proof
+
+      - name: Build the converter's test stand-in
+        id: child
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: blood --frozen build inkpipe.kcc_test_child.main -o dist/kcc-test-child
+
+      - name: Test
+        if: ${{ !cancelled() && steps.child.outcome == 'success' && steps.kcc.outcome == 'success' }}
+        run: |
+          INKPIPE_KCC_TEST_BINARY="$PWD/dist/bin/kcc-rust" BLOOD_NO_VERDICT_CACHE=1 \
+            blood --frozen test
+
+      - name: Verify SQLite recovery across processes
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: tools/sqlite-checks.sh recovery
+
+      - name: Check the migration ledger on a disposable database
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: tools/sqlite-checks.sh ledger
+
+      - name: Build and verify native entry points
+        id: native
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          mkdir -p dist
+          blood --frozen build inkpipe.server.main -o dist/inkpipe-server
+          blood --frozen build inkpipe.watcher.main -o dist/inkpipe-watcher
+
+      - name: Smoke-test the native server on a temporary port
+        if: ${{ !cancelled() && steps.native.outcome == 'success' && steps.kcc.outcome == 'success' }}
+        run: tools/smoke-native.sh
+
+      - name: Build browser WebAssembly module
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.wasi.outcome == 'success' }}
+        run: |
+          BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \
+          BLOOD_WASM_LD="$RUNNER_TEMP/wasi-sdk/bin/wasm-ld" \
+            blood --frozen build inkpipe.web --target wasm32-unknown-unknown --emit cdylib \
+            -o dist/inkpipe-web.wasm
+          file dist/inkpipe-web.wasm | grep -F 'WebAssembly'
+
+      - name: Build and check the Wasm reader
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.wasi.outcome == 'success' }}
+        run: |
+          BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \
+          BLOOD_WASM_LD="$RUNNER_TEMP/wasi-sdk/bin/wasm-ld" \
+            tools/reader-wasm.sh dist/reader.wasm
+
+      - name: Compile the browser fixture using the pinned Blood preview host
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.wasi.outcome == 'success' }}
+        run: |
+          source_dir="$RUNNER_TEMP/blood-source"
+          git clone --quiet --depth 1 --branch "v$BLOOD_VERSION" --filter=blob:none --sparse \
+            https://github.com/anomalyco/blood.git "$source_dir"
+          test "$(git -C "$source_dir" rev-parse HEAD)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
+          git -C "$source_dir" sparse-checkout set std pkg/{verify,abi,color,gpu,motion,ui} tools/ui-preview
+          cp web/host/conversion.blood.in "$RUNNER_TEMP/conversion.blood"
+          BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \
+          BLOOD_WASM_LD="$RUNNER_TEMP/wasi-sdk/bin/wasm-ld" \
+            bash "$source_dir/tools/ui-preview/build.sh" "$RUNNER_TEMP/conversion.blood" "$RUNNER_TEMP/preview"
+          file "$RUNNER_TEMP/preview/surface.wasm" | grep -F 'WebAssembly'

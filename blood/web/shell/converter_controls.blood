@@ -1,0 +1,166 @@
+namespace inkpipe.web.shell
+
+priv struct Choice {
+    value: str,
+    label: str,
+}
+
+priv fn profile_choice(profile: inkpipe.kcc.Profile, label: str) -> Choice {
+    Choice { value: profile.id(), label: label.clone() }
+}
+
+priv fn profile_choices() -> Vec<Choice> {
+    [
+        profile_choice(.Aura, "Kobo Aura"),
+        profile_choice(.AuraHd, "Kobo Aura HD"),
+        profile_choice(.AuraH2o, "Kobo Aura H2O"),
+        profile_choice(.AuraOne, "Kobo Aura ONE"),
+        profile_choice(.Clara, "Kobo Clara"),
+        profile_choice(.ClaraColour, "Kobo Clara Colour"),
+        profile_choice(.Elipsa, "Kobo Elipsa"),
+        profile_choice(.Glo, "Kobo Glo"),
+        profile_choice(.GloHd, "Kobo Glo HD"),
+        profile_choice(.Libra, "Kobo Libra"),
+        profile_choice(.LibraColour, "Kobo Libra Colour"),
+        profile_choice(.MiniTouch, "Kobo Mini / Touch"),
+        profile_choice(.Nia, "Kobo Nia"),
+        profile_choice(.Sage, "Kobo Sage"),
+    ]
+}
+
+priv fn saved_profile(value: str, choices: Vec<Choice>) -> str {
+    if inkpipe.kcc.parse_profile(value) is .Some(profile) {
+        let id = profile.id()
+        for choice in choices {
+            if choice.value == id { return choice.label.clone() }
+        }
+    }
+    if value == "" { "Empty profile · unsupported" } else { "${value} · unsupported" }
+}
+
+priv fn saved_format(format: inkpipe.domain.KccFormat) -> str {
+    match format {
+        .Auto => "Auto",
+        .Epub => "EPUB",
+        .Cbz => "CBZ",
+        .Mobi => "MOBI · unsupported",
+        .Kfx => "KFX · unsupported",
+        .Pdf => "PDF · unsupported",
+    }
+}
+
+priv fn converter_select(id: str, label: str, saved: str, move choices: Vec<Choice>, phase: SettingsPhase, hint: str = "", chosen: str = "") -> str {
+    let items = ""
+    for choice in choices {
+        let mark = if choice.value == chosen { " selected" } else { "" }
+        items.push("<option value=\"${choice.value}\"${mark}>${choice.label}</option>")
+    }
+    let note = if hint == "" { "" } else { "<p id=\"${id}-hint\" class=\"hint\">${hint}</p>" }
+    """
+    <div>
+      <label class="field" for="${id}">${label}</label>
+      <select id="${id}" name="${id}"${field_attributes(phase, id, hint != "")}>
+        <option value=""${if chosen == "" { " selected" } else { "" }}>Keep ${html_escape(saved)}</option>
+        ${items}
+      </select>
+      ${note}
+      ${field_error(phase, id)}
+    </div>
+    """
+}
+
+priv fn converter_toggle_field(id: str, label: str, enabled: bool, phase: SettingsPhase, hint: str = "", chosen: Option<bool> = .None) -> str {
+    converter_select(id, label, if enabled { "On" } else { "Off" }, [
+        Choice { value: "on", label: "On" },
+        Choice { value: "off", label: "Off" },
+    ], phase, hint, match chosen {
+        .Some(true) => "on",
+        .Some(false) => "off",
+        .None => "",
+    })
+}
+
+/// These controls render inside the caller's form. Empty selections keep saved
+/// values, including original aliases and unsupported profiles and formats.
+pub fn converter_controls(
+    config: inkpipe.domain.KccConfig,
+    phase: SettingsPhase,
+    chosen: inkpipe.settings.ConverterPatch = inkpipe.settings.ConverterPatch {},
+) -> str {
+    let chosen_profile = match chosen.profile { .Some(value) => value.id(), .None => "" }
+    let chosen_format = match chosen.format {
+        .Some(.Auto) => "Auto",
+        .Some(.Epub) => "EPUB",
+        .Some(.Cbz) => "CBZ",
+        .None => "",
+    }
+    let chosen_crop = match chosen.cropping {
+        .Some(.Off) => "0",
+        .Some(.Enabled) => "1",
+        .Some(.LegacyAggressive) => "2",
+        .None => "",
+    }
+    let profiles = profile_choices()
+    let current_profile = saved_profile(config.profile, profiles)
+    let profile = converter_select("profile", "Device profile", current_profile, move profiles, phase, "", chosen_profile)
+    let format = converter_select("format", "Output format", saved_format(config.format), [
+        Choice { value: "Auto", label: "Auto" },
+        Choice { value: "EPUB", label: "EPUB" },
+        Choice { value: "CBZ", label: "CBZ" },
+    ], phase, "Auto and EPUB use KEPUB by default. CBZ always produces CBZ.", chosen_format)
+    let current_crop = match config.cropping {
+        .Zero => "Off",
+        .One => "On (1)",
+        .Two => "On (2)",
+    }
+    let cropping = converter_select("cropping", "Crop margins", current_crop, [
+        Choice { value: "0", label: "Off" },
+        Choice { value: "1", label: "On (1)" },
+        Choice { value: "2", label: "On (2)" },
+    ], phase, "Both On modes enable cropping in Rust KCC.", chosen_crop)
+    let erase = converter_toggle_field("erase-rainbow", "Erase rainbow artifacts", config.erase_rainbow, phase, "", chosen.erase_rainbow)
+    let no_kepub = converter_toggle_field("no-kepub", "Use plain EPUB", config.no_kepub, phase, "Applies to Auto and EPUB.", chosen.no_kepub)
+    """
+    <div class="settings-options">
+      ${profile}
+      ${format}
+      ${cropping}
+      ${erase}
+      ${no_kepub}
+    </div>
+    """
+}
+
+pub fn converter_compatibility(config: inkpipe.domain.KccConfig) -> str {
+    let report = inkpipe.settings.compatibility(config)
+    let details = ""
+    if report.unsupported_profile is .Some(profile) {
+        let label = if profile == "" { "(empty)" } else { html_escape(profile) }
+        details.push("<li>Unsupported device profile <code>${label}</code>.</li>")
+    }
+    if report.unsupported_format is .Some(format) {
+        details.push("<li>Unsupported output format <code>${html_escape(format)}</code>.</li>")
+    }
+    let readiness = if details == "" {
+        "The saved profile and format are supported."
+    } else {
+        "Choose a supported profile and format before converting."
+    }
+    let problems = if details == "" { "" } else { "<ul>${details}</ul>" }
+    let ignored = ""
+    for option in report.ignored_options {
+        if ignored != "" { ignored.push(", ") }
+        ignored.push("<code>${html_escape(option)}</code>")
+    }
+    let note = if ignored == "" { "" } else {
+        "<p class=\"hint\">Rust KCC ignores these legacy fields. Backups preserve their values.</p><p class=\"hint\">${ignored}</p>"
+    }
+    """
+    <div class="note wide compatibility">
+      <h3>Rust KCC compatibility</h3>
+      <p>${readiness}</p>
+      ${problems}
+      ${note}
+    </div>
+    """
+}

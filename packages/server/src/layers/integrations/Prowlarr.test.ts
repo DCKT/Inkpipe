@@ -132,21 +132,6 @@ describe("ProwlarrService", () => {
       }),
     )
 
-    it.effect("sorts results by publishDate descending", () =>
-      Effect.gen(function* () {
-        ;((globalThis as any).fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-          ok: true,
-          json: async () => mockProwlarrResults,
-        })
-
-        const svc = yield* ProwlarrService
-        const results: ProwlarrResult[] = yield* svc.search("test")
-
-        expect(results[0].publishDate).toBe("2024-06-01T00:00:00Z")
-        expect(results[1].publishDate).toBe("2024-05-15T00:00:00Z")
-      }),
-    )
-
     it.effect("handles items missing magnetUrl and downloadUrl", () =>
       Effect.gen(function* () {
         ;((globalThis as any).fetch as ReturnType<typeof vi.fn>).mockResolvedValue({

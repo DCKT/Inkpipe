@@ -1,0 +1,266 @@
+namespace inkpipe.db
+
+const SQLITE_OK: i32 = 0
+const SQLITE_BUSY: i32 = 5
+const SQLITE_LOCKED: i32 = 6
+const SQLITE_NOMEM: i32 = 7
+const SQLITE_ROW: i32 = 100
+const SQLITE_DONE: i32 = 101
+const SQLITE_OPEN_READWRITE: i32 = 2
+const SQLITE_OPEN_CREATE: i32 = 4
+const SQLITE_OPEN_FULLMUTEX: i32 = 65536
+const SQLITE_UTF8: u8 = 1
+
+@derive(Copy, Show)
+pub struct SqliteFailure {
+    code: i32,
+}
+
+pub fn SqliteFailure.is_locked(error: SqliteFailure) -> bool {
+    let primary = error.code & 255
+    primary == SQLITE_BUSY || primary == SQLITE_LOCKED
+}
+
+@derive(Copy, Show)
+pub enum InvalidSqliteUse {
+    EmptySql
+    MultipleStatements
+    ParameterCount
+    ColumnIndex
+    NoCurrentRow
+    StatementFinished
+    WalUnavailable
+    TransactionEnded
+}
+
+@derive(Copy)
+pub enum TransactionMode { Deferred, Immediate }
+
+@derive(Copy, Eq)
+pub enum Step { Row, Done }
+
+@derive(Show)
+pub enum Value {
+    Null
+    Integer(i64)
+    Real(f64)
+    Text(str)
+    Blob(Vec<u8>)
+}
+
+pub linear struct Connection {
+    priv handle: DbHandle,
+}
+
+pub linear struct Statement {
+    priv handle: StatementHandle,
+    priv state: StatementState,
+}
+
+@derive(Copy)
+priv enum StatementState { Ready, Row, Finished }
+
+priv fn checked(code: i32) fails { SqliteFailure } {
+    if code != SQLITE_OK { fail SqliteFailure { code } }
+}
+
+priv fn terminated(text: str) -> Vec<u8> fails { std.Malformed } {
+    let bytes = Vec<u8>.with_capacity(text.len() + 1)
+    for i in 0u64..text.len() {
+        let byte = std.text.byte(text, i)
+        if byte == 0 { fail std.Malformed { at: i } }
+        bytes.push(byte)
+    }
+    bytes.push(0)
+    bytes
+}
+
+/// Opens a read/write connection, creating a missing database, and applies the supplied
+/// busy timeout in milliseconds. A running server uses `open_existing`: a file created here
+/// gets the umask's mode, which may let others read the credentials put in it.
+pub fn Connection.open(path: str, busy_ms: i32 = 1000) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
+    connect(path, busy_ms, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)?
+}
+
+/// Like `open`, but a missing database is a failure.
+pub fn Connection.open_existing(path: str, busy_ms: i32 = 1000) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
+    connect(path, busy_ms, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX)?
+}
+
+priv fn connect(path: str, busy_ms: i32, flags: i32) -> Connection needs { Native } fails { SqliteFailure, std.Malformed } {
+    let filename = terminated(path)?
+    let db = PointerSlot { address: 0 }
+    let code = Native.open(filename.view_of(), mut db, flags, .None)
+    if code != SQLITE_OK {
+        if db.address != 0 { let _ = Native.close(DbHandle { raw: db.address }) }
+        fail SqliteFailure { code }
+    }
+    let handle = DbHandle { raw: db.address }
+    let timeout_code = Native.busy_timeout(handle, busy_ms)
+    if timeout_code != SQLITE_OK {
+        let _ = Native.close(handle)
+        fail SqliteFailure { code: timeout_code }
+    }
+    Connection { handle }
+}
+
+pub fn Connection.close(move db: Connection) needs { Native } {
+    let Connection { handle } = move db
+    let _ = Native.close(handle)
+}
+
+/// Prepares one SQL statement. Parameters are 1-based and columns are 0-based.
+priv fn Connection.prepare(mut db: Connection, sql: str) -> Statement needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed } {
+    let text = terminated(sql)?
+    // SQLite's tail points into this buffer.
+    defer keep_sql(text)
+    let stmt = PointerSlot { address: 0 }
+    let tail = PointerSlot { address: 0 }
+    checked(Native.prepare(db.handle, text.view_of(), -1, mut stmt, mut tail))?
+    if stmt.address == 0 { fail InvalidSqliteUse.EmptySql }
+
+    let handle = StatementHandle { raw: stmt.address }
+    let tail_pointer = std.ffi.Ptr.from_raw<u8>(tail.address)
+    let offset: u64 = 0
+    while true {
+        match tail_pointer.read_at(offset) {
+            0 => break
+            9 | 10 | 11 | 12 | 13 | 32 => offset += 1
+            _ => {
+                let _ = Native.finalize(handle)
+                fail InvalidSqliteUse.MultipleStatements
+            }
+        }
+    }
+    Statement { handle, state: .Ready }
+}
+
+priv fn keep_sql(_text: Vec<u8>) {}
+
+/// SQLite finalizes even when its return code repeats a previously reported step error.
+priv fn Statement.finalize(move stmt: Statement) needs { Native } {
+    let Statement { handle, state: _ } = move stmt
+    let _ = Native.finalize(handle)
+}
+
+priv fn Statement.bind(mut stmt: Statement, index: i32, value: Value) needs { Native, std.Unsafe } fails { SqliteFailure } {
+    // SQLITE_TRANSIENT makes SQLite copy bytes before this call returns.
+    let transient = std.ffi.CFn.from_raw<fn(std.ffi.Ptr<u8>) -> ()>(0xffffffffffffffff)
+    let code = match value {
+        .Null => Native.bind_null(stmt.handle, index)
+        .Integer(n) => Native.bind_int(stmt.handle, index, n)
+        .Real(n) => Native.bind_real(stmt.handle, index, n)
+        .Text(text) => {
+            if text.len() == 0 {
+                Native.bind_text(stmt.handle, index, [0u8], 0, transient, SQLITE_UTF8)
+            } else {
+                Native.bind_text(stmt.handle, index, text, text.len(), transient, SQLITE_UTF8)
+            }
+        }
+        .Blob(bytes) => {
+            if bytes.len() == 0 {
+                Native.bind_blob(stmt.handle, index, [0u8], 0, transient)
+            } else {
+                Native.bind_blob(stmt.handle, index, bytes.view_of(), bytes.len(), transient)
+            }
+        }
+    }
+    checked(code)?
+}
+
+pub fn Statement.step(mut stmt: Statement) -> Step needs { Native } fails { SqliteFailure, InvalidSqliteUse } {
+    if stmt.state is .Finished { fail InvalidSqliteUse.StatementFinished }
+    match Native.step(stmt.handle) {
+        SQLITE_ROW => { stmt.state = .Row; .Row }
+        SQLITE_DONE => { stmt.state = .Finished; .Done }
+        code => { stmt.state = .Finished; fail SqliteFailure { code } }
+    }
+}
+
+priv fn copy_column(handle: StatementHandle, index: i32, pointer: Option<std.ffi.Ptr<u8>>) -> Vec<u8> needs { Native, std.Unsafe } fails { SqliteFailure } {
+    let length = Native.column_bytes(handle, index).to_u64()
+    let bytes = Vec<u8>.with_capacity(length)
+    if pointer is .Some(data) {
+        for i in 0u64..length {
+            bytes.push(data.read_at(i))
+        }
+    } else if length != 0 {
+        fail SqliteFailure { code: SQLITE_NOMEM }
+    }
+    bytes
+}
+
+/// Copies text and blobs before SQLite can invalidate their storage on the next step.
+pub fn Statement.column(stmt: Statement, index: i32) -> Value needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed } {
+    if stmt.state is .Row {} else { fail InvalidSqliteUse.NoCurrentRow }
+    if index < 0 || index >= Native.column_count(stmt.handle) { fail InvalidSqliteUse.ColumnIndex }
+    match Native.column_type(stmt.handle, index) {
+        1 => .Integer(Native.column_int(stmt.handle, index))
+        2 => .Real(Native.column_real(stmt.handle, index))
+        3 => {
+            let text = Native.column_text(stmt.handle, index)
+            if text is .None { fail SqliteFailure { code: SQLITE_NOMEM } }
+            .Text(std.text.from_utf8(copy_column(stmt.handle, index, text)?)?)
+        }
+        4 => .Blob(copy_column(stmt.handle, index, Native.column_blob(stmt.handle, index))?)
+        5 => .Null
+        code => fail SqliteFailure { code },
+    }
+}
+
+/// Binds every parameter, lends the statement to the callback, then finalizes it.
+pub fn Connection.with_statement<R>(
+    mut db: Connection, sql: str, values: [Value], run: (mut Statement) -> R fails E,
+) -> R needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed, E } {
+    let stmt = db.prepare(sql)?
+    defer Statement.finalize(move stmt)
+    if values.len() != Native.bind_parameter_count(stmt.handle).to_u64() {
+        fail InvalidSqliteUse.ParameterCount
+    }
+    let index: i32 = 1
+    for value in values {
+        stmt.bind(index, value)?
+        index += 1
+    }
+    run(mut stmt)?
+}
+
+/// Executes one statement to completion and discards any result rows.
+pub fn Connection.execute(mut db: Connection, sql: str, values: [Value] = []) needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed } {
+    db.with_statement(sql, values) { stmt =>
+        while stmt.step()? == .Row {}
+    }?
+}
+
+/// Requires WAL and full commit synchronization on this read/write connection.
+pub fn Connection.enable_wal(mut db: Connection) needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed } {
+    db.with_statement("PRAGMA journal_mode = WAL", []) { stmt =>
+        if stmt.step()? != .Row { fail InvalidSqliteUse.WalUnavailable }
+        let .Text(mode) = stmt.column(0)? else { fail InvalidSqliteUse.WalUnavailable }
+        if mode != "wal" || stmt.step()? != .Done { fail InvalidSqliteUse.WalUnavailable }
+    }?
+    db.execute("PRAGMA synchronous = FULL")?
+}
+
+/// Runs a transaction and rolls back if the callback or the commit fails.
+/// Use Immediate for writers and Deferred for read snapshots. Do not issue transaction
+/// control SQL in the callback. This does not nest.
+pub fn Connection.transaction<R>(
+    mut db: Connection, mode: TransactionMode, run: (mut Connection) -> R fails E,
+) -> R needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed, E } {
+    let begin = match mode {
+        .Deferred => "BEGIN DEFERRED"
+        .Immediate => "BEGIN IMMEDIATE"
+    }
+    db.execute(begin)?
+    defer db.rollback_if_active()?
+    let result = run(mut db)?
+    if Native.get_autocommit(db.handle) != 0 { fail InvalidSqliteUse.TransactionEnded }
+    db.execute("COMMIT")?
+    result
+}
+
+priv fn Connection.rollback_if_active(mut db: Connection) needs { Native, std.Unsafe } fails { SqliteFailure, InvalidSqliteUse, std.Malformed } {
+    // Certain SQLite errors already roll back the transaction.
+    if Native.get_autocommit(db.handle) == 0 { db.execute("ROLLBACK")? }
+}

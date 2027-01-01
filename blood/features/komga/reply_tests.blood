@@ -1,0 +1,172 @@
+namespace inkpipe.komga
+
+priv const SERIES_PAGE: str = r#"{"content":[{"id":"series-fixture","name":"Synthetic Sequence","booksCount":1,"metadata":{"status":"ONGOING","title":"Synthetic Sequence","extra":[1]},"url":"/books"}],"totalPages":2,"totalElements":2,"number":0}"#
+
+priv fn bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+priv fn ids(values: [str]) -> Vec<str> {
+    let out = Vec<str>.new()
+    for value in values { out.push(value.clone()) }
+    move out
+}
+
+test "a series page keeps the legacy fields and string ids" {
+    let .Some(page) = parse_series(bytes(SERIES_PAGE).view_of(), "key") else { assert false; return }
+    assert page.total_pages == 2 && page.total_items == 2 && page.items.len() == 1
+    assert std.json.encode(page.items) ==
+        r#"[{"id":"series-fixture","name":"Synthetic Sequence","booksCount":1,"metadata":{"status":"ONGOING","title":"Synthetic Sequence"}}]"#
+}
+
+test "books keep a numeric number and a string metadata number" {
+    let body = r#"{"content":[{"id":"book-fixture","name":"Synthetic Chapter","number":1,"created":"2020-01-02T03:04:05Z","size":"512 B","media":{"pagesCount":1,"mediaType":"application/zip"},"metadata":{"title":"Synthetic Chapter","number":"1"}}],"totalPages":1,"totalElements":1}"#
+    let .Some(page) = parse_books(bytes(body).view_of(), "key") else { assert false; return }
+    assert std.json.encode(page.items) ==
+        r#"[{"id":"book-fixture","name":"Synthetic Chapter","number":1,"created":"2020-01-02T03:04:05Z","size":"512 B","media":{"pagesCount":1,"mediaType":"application/zip"},"metadata":{"title":"Synthetic Chapter","number":"1"}}]"#
+}
+
+test "the API key is removed from every provider field" {
+    let key = "komga-secret"
+    let body = "{\"content\":[{\"id\":\"a${key}\",\"name\":\"${key}\",\"created\":\"${key}\",\"size\":\"${key}\",\"media\":{\"mediaType\":\"${key}\"},\"metadata\":{\"title\":\"${key}\",\"number\":\"${key}\",\"status\":\"${key}\"}}],\"totalPages\":1}"
+    let .Some(books) = parse_books(bytes(body).view_of(), key) else { assert false; return }
+    let .Some(series) = parse_series(bytes(body).view_of(), key) else { assert false; return }
+    let .Some(libraries) = parse_libraries(bytes("[{\"id\":\"${key}\",\"name\":\"x ${key}\"}]").view_of(), key, 10)
+        else { assert false; return }
+    for text in [std.json.encode(books.items), std.json.encode(series.items), std.json.encode(libraries)] {
+        assert !text.contains(key) && text.contains("…")
+    }
+}
+
+test "malformed replies are refused, never guessed" {
+    for body in ["", "nope", "[]", "{}", "{\"content\":{}}", "{\"content\":[]}", "{\"content\":[1],\"totalPages\":1}",
+                 "{\"content\":[{\"name\":\"no id\"}],\"totalPages\":1}", "{\"content\":[{\"id\":7}],\"totalPages\":1}",
+                 "{\"content\":[{\"id\":\"cut", "{\"content\":[{\"id\":\"\"}],\"totalPages\":1}"] {
+        assert parse_series(bytes(body).view_of(), "k") is .None
+        assert parse_books(bytes(body).view_of(), "k") is .None
+    }
+    for body in ["", "{}", "[1]", "[{\"name\":\"x\"}]", "[{\"id\":\"a\"},{\"id\":\"b\"}]"] {
+        assert parse_libraries(bytes(body).view_of(), "k", 1) is .None
+    }
+}
+
+test "odd counts and numbers become zero instead of trapping" {
+    let body = "{\"content\":[{\"id\":\"a\",\"booksCount\":-4,\"number\":\"9\",\"media\":{\"pagesCount\":1e308}}],\"totalPages\":1e400,\"totalElements\":-1}"
+    let .Some(series) = parse_series(bytes(body).view_of(), "") else { assert false; return }
+    assert series.items[0].books_count == 0 && series.total_items < 0
+    let .Some(books) = parse_books(bytes(body).view_of(), "") else { assert false; return }
+    assert books.items[0].media.pages_count == 0
+    assert std.json.encode(books.items[0].number) == "0"
+}
+
+test "a reply with too many values is refused before parsing" {
+    assert excess(bytes("[1,2,3]").view_of(), 2) is .Some(_)
+    assert excess(bytes("[1,2]").view_of(), 2) is .None
+    // Brackets inside strings are text.
+    assert excess(bytes("[\"[{,\\\"[,\"]").view_of(), 2) is .None
+}
+
+priv fn step(mut paging: Paging, names: [str], total_pages: i64, total_items: i64, limits: ProviderLimits) -> (bool, u64) {
+    let fresh = Vec<bool>.new()
+    let more = paging.accept(names, total_pages, total_items, 10, limits, mut fresh)
+    let kept = 0u64
+    for i in 0..fresh.len() { if fresh[i] { kept += 1 } }
+    (more, kept)
+}
+
+test "paging reads every page of an honest provider" {
+    let paging = Paging.start()
+    assert paging.next_page() == 0
+    assert step(mut paging, ids(["a", "b"]).view_of(), 2, 3, ProviderLimits {}) == (true, 2)
+    assert paging.next_page() == 1
+    assert step(mut paging, ids(["c"]).view_of(), 2, 3, ProviderLimits {}) == (false, 1)
+    assert paging.cut is .None
+    let empty = Paging.start()
+    assert step(mut empty, ids([]).view_of(), 0, 0, ProviderLimits {}) == (false, 0)
+    assert empty.cut is .None
+}
+
+test "paging stops on a page count that grows, repeats or lies, and says so" {
+    let repeating = Paging.start()
+    assert step(mut repeating, ids(["a"]).view_of(), 1000000, 1000000, ProviderLimits {}) == (true, 1)
+    assert step(mut repeating, ids(["a"]).view_of(), 1000000, 1000000, ProviderLimits {}) == (false, 0)
+    assert repeating.cut is .Some(.Inconsistent)
+
+    let empty = Paging.start()
+    assert step(mut empty, ids([]).view_of(), 50, 100, ProviderLimits {}) == (false, 0)
+    assert empty.cut is .Some(.Inconsistent)
+
+    let short = Paging.start()
+    assert step(mut short, ids(["a"]).view_of(), 1, 9, ProviderLimits {}) == (false, 1)
+    assert short.cut is .Some(.Inconsistent)
+}
+
+test "a listing that grows is read on within the bounds, and says so" {
+    let growing = Paging.start()
+    assert step(mut growing, ids(["a"]).view_of(), 2, 2, ProviderLimits {}) == (true, 1)
+    assert step(mut growing, ids(["b"]).view_of(), 3, 3, ProviderLimits {}) == (true, 1)
+    assert step(mut growing, ids(["c"]).view_of(), 3, 3, ProviderLimits {}) == (false, 1)
+    assert growing.cut is .Some(.Inconsistent)
+
+    let endless = Paging.start()
+    assert step(mut endless, ids(["a"]).view_of(), 2, 2, ProviderLimits { max_pages: 2 }) == (true, 1)
+    assert step(mut endless, ids(["b"]).view_of(), 3, 3, ProviderLimits { max_pages: 2 }) == (false, 1)
+    assert endless.cut is .Some(.Bound)
+}
+
+test "impossible counts are never taken for a complete listing" {
+    for (pages, total) in [("-5", "-1"), ("1", "-1"), ("-1", "1"), ("1e999", "1"), ("1", "1e999"),
+                           ("1.5", "1"), ("1", "0.5"), ("0", "1"), ("1", "0"), ("1", "\"1\"")] {
+        let body = "{\"content\":[{\"id\":\"a\"}],\"totalPages\":${pages},\"totalElements\":${total}}"
+        let paging = Paging.start()
+        match parse_series(bytes(body).view_of(), "") {
+            .Some(page) => {
+                let (more, kept) = step(mut paging, ids(["a"]).view_of(), page.total_pages, page.total_items, ProviderLimits {})
+                assert !more && kept == 1
+                assert paging.cut is .Some(.Inconsistent)
+            },
+            .None => assert false,
+        }
+    }
+    // A count Komga leaves out is not a wrong one.
+    let silent = Paging.start()
+    match parse_series(bytes("{\"content\":[{\"id\":\"a\"}],\"totalPages\":1}").view_of(), "") {
+        .Some(page) => {
+            let _ = step(mut silent, ids(["a"]).view_of(), page.total_pages, page.total_items, ProviderLimits {})
+            assert silent.cut is .None
+        },
+        .None => assert false,
+    }
+}
+
+test "paging holds its page, item and byte bounds" {
+    let pages = Paging.start()
+    assert step(mut pages, ids(["a"]).view_of(), 9, 9, ProviderLimits { max_pages: 2 }) == (true, 1)
+    assert step(mut pages, ids(["b"]).view_of(), 9, 9, ProviderLimits { max_pages: 2 }) == (false, 1)
+    assert pages.cut is .Some(.Bound)
+    let items = Paging.start()
+    assert step(mut items, ids(["a", "b", "c"]).view_of(), 1, 3, ProviderLimits { max_items: 2 }) == (false, 2)
+    assert items.cut is .Some(.Bound)
+    let heavy = Paging.start()
+    assert step(mut heavy, ids(["a"]).view_of(), 9, 9, ProviderLimits { max_total_body: 10 }) == (false, 1)
+    assert heavy.cut is .Some(.Bound)
+}
+
+test "an id stays one path segment" {
+    assert path_segment("0ABC-def_1.~") == .Some("0ABC-def_1.~")
+    assert path_segment("a?b#c d%2e") == .Some("a%3Fb%23c%20d%252e")
+    assert path_segment("é") == .Some("%C3%A9")
+    for id in ["", ".", "..", "a/b", "../x", "a\\b", "a\nb", std.text.repeat("x", 256)] {
+        assert path_segment(id) is .None
+    }
+}
+
+test "only JPEG, PNG and WebP count as covers" {
+    assert image_type(b"\xff\xd8\xff\xd9") == .Some("image/jpeg")
+    assert image_type(b"\x89PNG\r\n\x1a\nrest") == .Some("image/png")
+    assert image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == .Some("image/webp")
+    assert image_type(b"\xff") is .None
+    assert image_type(b"\xff\xd8") is .None
+    assert image_type(b"GIF89a") is .None
+    assert image_type(b"<svg xmlns=") is .None
+    assert image_type(b"<!doctype html>") is .None
+    assert image_type(b"RIFF\x00\x00\x00\x00WAVE") is .None
+}

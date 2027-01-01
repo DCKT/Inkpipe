@@ -1,0 +1,8 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: ["app/ops", "app/server", "domain", "features/annas", "features/convert", "features/delivery", "features/discovery", "features/download", "features/jobs", "features/komga", "features/results", "features/settings", "features/telegram", "features/watches", "platform/db", "platform/db/probe", "platform/http", "platform/http/client", "platform/kcc", "platform/kcc/test-child", "platform/store", "platform/store/probe", "tests", "watcher", "web", "web/shell", "web/embed", "web/reader", "web/reader-wasm"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

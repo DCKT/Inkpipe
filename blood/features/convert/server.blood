@@ -1,0 +1,362 @@
+namespace inkpipe.convert
+
+const TICK_NS: u64 = 100_000_000
+const WORKER_LIMIT: u64 = HANDLERS
+const PENDING_CONNECTIONS: u64 = 16
+/// Connections taken before the loop looks at `Stop` and expiry again.
+const ACCEPT_BATCH: u64 = 64
+/// Turned-away connections kept open briefly, so their answer is not lost to a reset.
+const SHED_HELD: u64 = 64
+
+/// Asked on the accept thread only, so a provider may hold state that cannot cross threads.
+pub service Stop {
+    fn requested() -> bool
+}
+
+/// Process configuration. `data_dir` is an existing, private, symlink-free directory.
+pub struct Config {
+    pub data_dir: str,
+    /// Absolute path of the Rust KCC binary. Empty when the operator set none.
+    pub converter: str,
+    pub asset_dir: Option<str> = .None,
+    pub limits: Limits = Limits {},
+}
+
+fn private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o700)? }
+    if !(std.sys.Fs.lstat(path)?.kind is .Dir) { fail std.sys.io(.Invalid, "${path}: conversion storage is not a directory") }
+}
+
+fn uuid_shaped(name: str) -> bool {
+    if name.len() != 36 { return false }
+    for at in 0..36 {
+        let byte = name.byte(at)
+        let dash = at == 8 || at == 13 || at == 18 || at == 23
+        if dash != (byte == 45) { return false }
+        if !dash && !((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)) { return false }
+    }
+    true
+}
+
+fn is_directory(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lstat(path)?.kind is .Dir
+}
+
+/// Remove what a killed process left: only directories named the way this feature names
+/// them, under its own root.
+fn sweep(input_root: str, output_root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(input_root)? {
+        let path = "${input_root}/${entry.name}"
+        if uuid_shaped(entry.name) && is_directory(path)? { let _ = remove_quiet(path) }
+    }
+    for entry in std.sys.Fs.list(output_root)? {
+        let path = "${output_root}/${entry.name}"
+        if entry.name.starts_with("kcc-") && uuid_shaped(entry.name[4..entry.name.len()].clone())
+            && is_directory(path)? {
+            let _ = remove_quiet(path)
+        }
+    }
+}
+
+/// Whether the operator's copy of a pinned browser asset is byte for byte the expected one.
+pub fn known_asset(dir: str, name: str, digest: str) -> bool needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read_regular_bounded_nofollow("${dir}/${name}", 1024 * 1024)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let hash = std.crypto.sha256(data.view_of())
+    let hex = std.bytes.Bytes.new()
+    for i in 0..32 {
+        let byte: u8 = hash[i]
+        hex.push_byte(std.enc.hex_digit_lower((byte / 16).to_u64()))
+        hex.push_byte(std.enc.hex_digit_lower((byte % 16).to_u64()))
+    }
+    std.bytes.eq(hex.view_of(), digest)
+}
+
+fn live_updates(asset_dir: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = asset_dir else { return false }
+    known_asset(dir, "htmx.min.js", inkpipe.web.shell.HTMX_SHA256)
+        && known_asset(dir, "sse.js", inkpipe.web.shell.HTMX_SSE_SHA256)
+}
+
+fn failure_message(error: inkpipe.kcc.RunError, input_root: str) -> str {
+    match error {
+        .Rejected { reason, .. } => {
+            let text = reason.replace("${input_root}/", "")
+            let short = text[0..text.floor_char_boundary(std.num.min<u64>(text.len(), 400))].clone()
+            "The converter rejected the archive: ${short}"
+        },
+        .PdfUnsupported => "PDF input is not supported.",
+        .TimedOut => "The conversion timed out.",
+        .Shutdown => "The server is shutting down.",
+        .Spawn { .. } | .InvalidConfiguration { .. } => "The converter could not be started. Check INKPIPE_KCC_BINARY.",
+        .InvalidInput { .. } => "The uploaded archive could not be read.",
+        .Filesystem { .. } => "The converter could not use its storage. Check free disk space.",
+        .Pipe { .. } | .ProcessExit { .. } | .InvalidReport { .. } | .InvalidOutput { .. } =>
+            "The converter did not produce a readable book.",
+    }
+}
+
+fn record(hub: Hub, move completion: inkpipe.kcc.Completion) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let inkpipe.kcc.Completion { id, result } = move completion
+    let now = std.sys.Clock.now()
+    let leftover = match result {
+        .Ok(book) => {
+            inkpipe.ops.conversion(hub.telemetry, id, .Done)
+            let summary = if book.skipped.len() == 0 {
+                "Converted ${book.pages_out} of ${book.pages_in} pages"
+            } else {
+                "Converted ${book.pages_out} of ${book.pages_in} pages, ${book.skipped.len()} skipped"
+            }
+            let filename = std.path.file_name(book.path) ?? "book"
+            let done: Phase = .Done { path: book.path.clone(), filename: move filename, mime: book.format.mime() }
+            hub.registry.with { mut registry => registry.finish(id, move done, summary, book.directory, now) }
+        },
+        .Err(error) => {
+            inkpipe.ops.conversion(hub.telemetry, id, .Failed)
+            let message = failure_message(error, hub.input_root)
+            hub.registry.with { mut registry => registry.finish(id, .Failed { message: message.clone() }, "", "", now) }
+        },
+    }
+    leftover.remove()
+}
+
+fn run_converter(hub: Hub, handoff: std.sync.Channel<inkpipe.kcc.Worker>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let active = try { handoff.recv()? } catch { std.sync.ChannelClosed {} => return }
+    while true {
+        let next = active.next({ number, progress =>
+            if progress is .Started {
+                hub.registry.with { mut registry => registry.started(number) }
+                inkpipe.ops.conversion(hub.telemetry, number, .Converting)
+            }
+        })
+        let .Some(completion) = move next else { break }
+        record(hub, move completion)
+    }
+    inkpipe.kcc.Worker.close(move active)
+}
+
+fn serve_pending(hub: Hub, door: Door, router: http.Router)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.App, inkpipe.settings.Settings, Unlocked, Live } {
+    while true {
+        let peer = try { door.pending.recv()? } catch { std.sync.ChannelClosed {} => break }
+        // A client that leaves or stalls only ends its own connection.
+        let failed: Option<std.sys.IoKind> = .None
+        try { serve_connection(hub, move peer, router)? } catch {
+            std.sys.IoError { kind, .. } => failed = .Some(kind),
+        }
+        // The socket is closed, so its place is free however long the log takes.
+        free_slot(door.open)
+        if failed is .Some(kind) { log_fault("connection", 0, kind) }
+    }
+}
+
+fn handler_count(limits: Limits) -> u64 {
+    std.num.min<u64>(limits.workers, WORKER_LIMIT)
+}
+
+/// Connections turned away, closed one to two ticks later.
+struct Shed {
+    older: Vec<std.os.Fd>,
+    newer: Vec<std.os.Fd>,
+    rotate_at: u64 = 0,
+}
+
+/// Drop whatever the client sent, then close. Unread bytes would reset the connection.
+fn close_shed(move peer: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } {
+    try {
+        let waiting = std.sys.Net.readable(peer)?
+        if waiting > 0 {
+            let ignored = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(peer, mut ignored, std.num.min<u64>(waiting, TRANSFER_BUFFER))?
+        }
+    } catch { std.sys.IoError { kind, .. } => log_fault("shed", 503, kind) }
+    std.sys.Net.close_quiet(move peer)
+}
+
+fn close_all(move peers: Vec<std.os.Fd>) needs { std.sys.Net, std.sys.Stdio } {
+    std.Vec.drain_with(move peers) { move peer => close_shed(move peer) }
+}
+
+fn Shed.rotate(mut shed: Shed, now: u64) needs { std.sys.Net, std.sys.Stdio } {
+    if now < shed.rotate_at { return }
+    shed.rotate_at = now + TICK_NS
+    let newer = std.mem.replace(mut shed.newer, Vec.new_linear<std.os.Fd>())
+    close_all(std.mem.replace(mut shed.older, move newer))
+}
+
+/// Every handler is busy and the backlog is full. Never waits for the client.
+fn Shed.turn_away(mut shed: Shed, move peer: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } {
+    try {
+        std.sys.Net.send(peer, b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+        std.sys.Net.shutdown_write(peer)?
+    } catch { std.sys.IoError { kind, .. } => log_fault("shed", 503, kind) }
+    if shed.newer.len() < SHED_HELD { shed.newer.push_linear(move peer) } else { close_shed(move peer) }
+}
+
+fn drop_pending(move peer: std.os.Fd) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move peer)
+}
+
+/// The way in: the queue the handlers take from and the count of connections not yet closed.
+struct Door {
+    pending: std.sync.Channel<std.os.Fd>,
+    open: std.sync.Atomic<u64>,
+    capacity: u64,
+}
+
+/// One number sets both, so the queue holds every admitted connection, also those that no
+/// handler has taken up yet.
+fn Door.new(handlers: u64) -> Door {
+    let capacity = handlers + PENDING_CONNECTIONS
+    Door { pending: std.sync.Channel.new<std.os.Fd>(capacity), open: std.sync.Atomic.new(0u64), capacity }
+}
+
+fn Door.close(move door: Door) needs { std.sys.Net } {
+    let Door { pending, .. } = move door
+    std.sync.Channel.close_drain(move pending) { move peer => drop_pending(move peer) }
+}
+
+/// Admission counts the open connections, served or waiting, not how fast handlers wake up.
+fn accept_ready(listener: std.os.Fd, door: Door, mut shed: Shed) needs { std.sys.Net, std.sys.Stdio } {
+    for _ in 0..ACCEPT_BATCH {
+        let peer = try { std.sys.Net.accept_nonblocking(listener)? } catch {
+            std.sys.IoError { .. } => return,
+        }
+        if !take_slot(door.open, door.capacity) {
+            shed.turn_away(move peer)
+            continue
+        }
+        match move door.pending.try_send(move peer) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => { free_slot(door.open); shed.turn_away(move item) },
+            .Err(.Closed { item }) => { free_slot(door.open); std.sys.Net.close_quiet(move item) },
+        }
+    }
+}
+
+fn accept_until(hub: Hub, listener: std.os.Fd, door: Door)
+    needs { Stop, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let shed = Shed { older: Vec.new_linear<std.os.Fd>(), newer: Vec.new_linear<std.os.Fd>() }
+    defer {
+        let Shed { older, newer, .. } = move shed
+        close_all(move older)
+        close_all(move newer)
+    }
+    while !Stop.requested() {
+        let _ = http.poll.wait_once(mut poll, mut events, .Some(TICK_NS))?
+        accept_ready(listener, door, mut shed)
+        let now = std.sys.Clock.now()
+        shed.rotate(now)
+        let expired = hub.registry.with { mut registry => registry.expire(now, hub.limits.job_ttl_ns) }
+        for leftover in expired { leftover.remove() }
+    }
+}
+
+/// Serve the application and the conversion routes on `listener` until `Stop` answers `true`.
+/// The converter child is killed and every staged or finished file removed before returning.
+pub fn serve(listener: std.os.Fd, config: Config)
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    serve_with_queue(listener, config, { move queue => inkpipe.kcc.Queue.close(move queue) })?
+}
+
+/// A long-running producer can share the server's serial queue. The callback takes
+/// one queue reference and is called only when this server owns a configured converter.
+pub fn serve_with_queue(listener: std.os.Fd, config: Config, ready: |move inkpipe.kcc.Queue| -> ())
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let telemetry = inkpipe.ops.Telemetry.new(.Server, false)
+    defer inkpipe.ops.Telemetry.close(move telemetry)
+    serve_observed(listener, config, ready, telemetry)?
+}
+
+pub fn serve_observed(listener: std.os.Fd, config: Config, ready: |move inkpipe.kcc.Queue| -> (), telemetry: inkpipe.ops.Telemetry)
+    needs { Stop, Unlocked, Live, http.App, inkpipe.settings.Settings, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let limits = config.limits
+    let router = http.compile_app()?
+    let root = "${config.data_dir}/convert"
+    let input_root = "${root}/input"
+    let output_root = "${root}/output"
+    private_dir(root)?
+    private_dir(input_root)?
+    private_dir(output_root)?
+    // Two servers on one data directory must not sweep each other's files.
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${root}/lock"), .ReadWriteCreateNoFollow, 0o600)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let owned = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => false,
+        error => fail error,
+    }
+    if owned { sweep(input_root, output_root)? }
+
+    let converter = if std.path.is_abs(config.converter) { config.converter.clone() } else { "" }
+    let executable = if converter == "" { "/dev/null/kcc-not-configured" } else { converter.clone() }
+    let (queue, worker) = try {
+        inkpipe.kcc.open_queue(executable, output_root, limits.job_timeout_ns, limits.queue_capacity + 1)?
+    } catch {
+        _ => fail std.sys.io(.Invalid, "Invalid conversion limits or storage"),
+    }
+    if owned && converter != "" { ready(queue.share()) }
+    let hub = Hub {
+        limits,
+        telemetry: telemetry.share(),
+        registry: std.sync.Mutex.new(Registry {}),
+        gate: std.sync.Mutex.new(0u64),
+        unlocked: std.sync.Atomic.new(0u64),
+        lanes: std.sync.Mutex.new(Map.new<str, LaneUse>()),
+        stopping: std.sync.Atomic.new(false),
+        open_live: std.sync.Atomic.new(0u64),
+        queue: move queue,
+        converter: move converter,
+        input_root: input_root.clone(),
+        unavailable: if owned { "" } else { "Another Inkpipe server is using this data directory for conversions." },
+        live: live_updates(config.asset_dir.clone()),
+        uploads: std.sync.Atomic.new(0u64),
+        streams: std.sync.Atomic.new(0u64),
+        downloads: std.sync.Atomic.new(0u64),
+    }
+    let handoff = std.sync.Channel.new<inkpipe.kcc.Worker>(1)
+    match move handoff.try_send(move worker) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => inkpipe.kcc.Worker.close(move item),
+        .Err(.Closed { item }) => inkpipe.kcc.Worker.close(move item),
+    }
+    let door = Door.new(handler_count(limits))
+    let failed: Option<std.sys.IoError> = .None
+    // Room to spare for the handlers and the converter: a fork past the cap would wait for ever.
+    scope(max_concurrency = 128) {
+        let cancel = std.tasks.scope_token()
+        let converting = fork { run_converter(hub, handoff) }
+        let handlers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..handler_count(limits) {
+            handlers.push_linear(fork { serve_pending(hub, door, router) })
+        }
+        try { accept_until(hub, listener, door)? } catch {
+            error => failed = .Some(move error),
+        }
+        hub.stopping.store(true, .SeqCst)
+        // Kill the converter first and let it report, then release every waiting handler.
+        hub.queue.shutdown()
+        std.tasks.Task.join_ok(move converting)
+        cancel.cancel()
+        std.Vec.drain_with(move handlers) { move handler => std.tasks.Task.join_ok(move handler) }
+    }
+    let remaining = hub.registry.with { mut registry => registry.clear() }
+    for leftover in remaining { leftover.remove() }
+    Door.close(move door)
+    std.sync.Channel.close_drain(move handoff) { move unused => inkpipe.kcc.Worker.close(move unused) }
+    let Hub { queue, registry, gate, lanes, telemetry: observed, .. } = move hub
+    inkpipe.ops.Telemetry.close(move observed)
+    inkpipe.kcc.Queue.close(move queue)
+    let _ = std.sync.Mutex.into_inner(move registry)
+    let _ = std.sync.Mutex.into_inner(move gate)
+    let _ = std.sync.Mutex.into_inner(move lanes)
+    if failed is .Some(error) { fail error }
+}

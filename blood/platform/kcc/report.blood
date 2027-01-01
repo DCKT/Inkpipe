@@ -1,0 +1,163 @@
+namespace inkpipe.kcc
+
+@derive(std.Json)
+pub struct SkippedPage {
+    page: str,
+    error: str,
+}
+
+pub struct Book {
+    path: str,
+    directory: str,
+    format: OutputFormat,
+    pages_in: u64,
+    pages_out: u64,
+    skipped: Vec<SkippedPage>,
+    diagnostics: str,
+}
+
+@derive(std.Json)
+struct WireReport {
+    input: str,
+    output: str,
+    ok: bool,
+    pages_in: Option<u64> = .None,
+    pages_out: Option<u64> = .None,
+    skipped: Option<Vec<SkippedPage>> = .None,
+    error: Option<str> = .None,
+}
+
+fn parse_report(process: ProcessReport, input: str) -> WireReport fails { RunError } {
+    let report = try {
+        if process.result_too_large { fail RunError.InvalidReport { reason: "stdout exceeded the result limit" } }
+        let decoded = try { process.stdout.to_str()? }
+            catch { std.Malformed { .. } => fail RunError.InvalidReport { reason: "stdout is not UTF-8" } }
+        let line = decoded.trim()
+        if line.contains("\n") { fail RunError.InvalidReport { reason: "expected one result on stdout" } }
+        let wire = try { std.json.decode<WireReport>(line)? }
+            catch { std.json.Bad { .. } => fail RunError.InvalidReport { reason: "invalid converter result JSON" } }
+        if wire.input != input { fail RunError.InvalidReport { reason: "result names a different input" } }
+        wire
+    } catch {
+        error => if process.status is .Code { code: 0 } { fail error }
+            else { fail RunError.ProcessExit { status: process.status, diagnostics: process.diagnostics.clone() } },
+    }
+    if !report.ok {
+        let reason = report.error ?? "converter reported failure without an error message"
+        fail RunError.Rejected { reason, status: process.status, diagnostics: process.diagnostics.clone() }
+    }
+    if !(process.status is .Code { code: 0 }) {
+        fail RunError.ProcessExit { status: process.status, diagnostics: process.diagnostics.clone() }
+    }
+    report
+}
+
+fn has_central_directory(fd: std.os.Fd, start: u64, size: u64, entries: u64, end: u64)
+    -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Every central directory entry has a 46-byte fixed header.
+    if start < 30 || start >= end || size != end - start || entries == 0 || entries > size / 46 {
+        return false
+    }
+    let bytes = std.bytes.Bytes.new()
+    let count = std.sys.Fs.read_at(fd, start, 4, mut bytes)?
+    count == 4 && std.bytes.eq(bytes.view_of(), b"PK\x01\x02")
+}
+
+// KCC uses a fixed-size ZIP64 end record and locator when ZIP32 fields overflow.
+fn has_zip64_directory(fd: std.os.Fd, zip32_end: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let zip64_footer_len: u64 = 56 + 20
+    if zip32_end <= zip64_footer_len { return false }
+    let zip64_end = zip32_end - zip64_footer_len
+    let bytes = std.bytes.Bytes.new()
+    let count = std.sys.Fs.read_at(fd, zip64_end, zip64_footer_len, mut bytes)?
+    if count != zip64_footer_len { return false }
+    let footer = bytes.view_of()
+    let entries = std.bytes.load_u64_le(footer, 32)
+    if !std.bytes.eq(footer[0..4], b"PK\x06\x06") || std.bytes.load_u64_le(footer, 4) != 44
+        || std.bytes.load_u64_le(footer, 16) != 0 || std.bytes.load_u64_le(footer, 24) != entries
+        || !std.bytes.eq(footer[56..60], b"PK\x06\x07") || std.bytes.load_u32_le(footer, 60) != 0
+        || std.bytes.load_u64_le(footer, 64) != zip64_end || std.bytes.load_u32_le(footer, 72) != 1 {
+        return false
+    }
+    has_central_directory(fd, std.bytes.load_u64_le(footer, 48), std.bytes.load_u64_le(footer, 40), entries, zip64_end)?
+}
+
+// KCC writes a single-disk archive with no comment and renames it after writing.
+fn has_archive_records(path: str, length: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end_record_len: u64 = 22
+    if length <= end_record_len + 4 { return false }
+    let end = length - end_record_len
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 4, mut bytes)?
+    if !std.bytes.eq(bytes.view_of(), b"PK\x03\x04") { return false }
+    bytes.clear()
+    let count = std.sys.Fs.read_at(fd, end, end_record_len, mut bytes)?
+    if count != end_record_len { return false }
+    let footer = bytes.view_of()
+    let entries = std.bytes.load_u16_le(footer, 10).to_u64()
+    if entries == 0 || !std.bytes.eq(footer[0..4], b"PK\x05\x06") || std.bytes.load_u32_le(footer, 4) != 0
+        || std.bytes.load_u16_le(footer, 8).to_u64() != entries || std.bytes.load_u16_le(footer, 20) != 0 {
+        return false
+    }
+    let size = std.bytes.load_u32_le(footer, 12).to_u64()
+    let start = std.bytes.load_u32_le(footer, 16).to_u64()
+    if has_central_directory(fd, start, size, entries, end)? { return true }
+    if entries != 0xffff && size != 0xffffffff && start != 0xffffffff { return false }
+    has_zip64_directory(fd, end)?
+}
+
+fn verify_output(path: str, directory: str, format: OutputFormat)
+    needs { std.sys.Fs } fails { RunError } {
+    let name = std.path.file_name(path) ?? ""
+    let extension = format.extension()
+    if name.is_empty() || path != std.path.join(directory, name) || !name.ends_with(extension) {
+        fail RunError.InvalidOutput { reason: "reported output is outside the job directory or has the wrong format" }
+    }
+    if format is .Epub && name.ends_with(".kepub.epub") {
+        fail RunError.InvalidOutput { reason: "expected plain EPUB" }
+    }
+    let entries = try { std.sys.Fs.list(directory)? } catch { error => fail RunError.Filesystem { error } }
+    for entry in entries {
+        if entry.name.ends_with(".part") {
+            fail RunError.InvalidOutput { reason: "converter left an unfinished output" }
+        }
+    }
+    let file = try { std.sys.Fs.lstat(path)? } catch {
+        error => match error.kind {
+            .NotFound => fail RunError.InvalidOutput { reason: "reported output is missing" },
+            _ => fail RunError.Filesystem { error },
+        },
+    }
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { error => fail RunError.Filesystem { error } }
+    if !(file.kind is .File) || file.len == 0 || resolved != path {
+        fail RunError.InvalidOutput { reason: "reported output is not a regular nonempty file inside the job directory" }
+    }
+    let complete = try { has_archive_records(path, file.len)? }
+        catch { error => fail RunError.Filesystem { error } }
+    if !complete {
+        fail RunError.InvalidOutput { reason: "reported output has no complete ZIP directory record" }
+    }
+}
+
+fn book_from(process: ProcessReport, input: str, directory: str, format: OutputFormat)
+    -> Book needs { std.sys.Fs } fails { RunError } {
+    let report = parse_report(process, input)?
+    let .Some(pages_in) = report.pages_in else { fail RunError.InvalidReport { reason: "missing input page count" } }
+    let .Some(pages_out) = report.pages_out else { fail RunError.InvalidReport { reason: "missing output page count" } }
+    let .Some(skipped) = report.skipped else { fail RunError.InvalidReport { reason: "missing skipped-page list" } }
+    if pages_in == 0 || pages_out == 0 || skipped.len() >= pages_in {
+        fail RunError.InvalidReport { reason: "invalid page counts" }
+    }
+    verify_output(report.output, directory, format)?
+    Book {
+        path: report.output,
+        directory: directory.clone(),
+        format,
+        pages_in,
+        pages_out,
+        skipped,
+        diagnostics: process.diagnostics.clone(),
+    }
+}

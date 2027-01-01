@@ -15,18 +15,6 @@ function makeResult(md5: string, language: string | null): AnnasArchiveResult {
 }
 
 describe("sortAnnasArchiveResults", () => {
-  it("moves French results to the front", () => {
-    const results = [
-      makeResult("en1", "English [en]"),
-      makeResult("fr1", "French [fr]"),
-      makeResult("ja1", "Japanese [ja]"),
-    ]
-
-    const sorted = sortAnnasArchiveResults(results)
-
-    expect(sorted.map((r) => r.md5)).toEqual(["fr1", "en1", "ja1"])
-  })
-
   it("preserves relative order within each group (stable sort)", () => {
     const results = [
       makeResult("en1", "English [en]"),

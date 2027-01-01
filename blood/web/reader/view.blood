@@ -1,0 +1,551 @@
+namespace inkpipe.web.reader
+
+// The same markup and class names as today's Search and Jobs pages, so one stylesheet serves
+// both. Every remote value is a text node or an attribute value: this page has no raw HTML.
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    let jobs_page = path_of(s.url) == "/jobs"
+    navigation(s, mut v)
+    if jobs_page {
+        v.el("div", web.Attrs { key: "tail", class: "edge-tail", decorative: true }) { _ => () }
+    } else {
+        v.el("div", web.Attrs { key: "side", class: "jobs-slot" }) { v => panel(s, mut v, false) }
+    }
+    v.el("main", web.Attrs { key: "main", id: "content", tab: .Skip }) { v =>
+        v.el("div", web.Attrs { class: "mast" }) { v =>
+            v.el("h1", web.Attrs { key: "heading", tab: .Skip }) { v => v.text(if jobs_page { "Jobs" } else { "Search" }) }
+            v.el("span", web.Attrs { class: "ja screen", lang: "ja", decorative: true }) { v => v.text(if jobs_page { "進行" } else { "検索" }) }
+        }
+        v.el("p", web.Attrs { key: "announce", class: "vh", role: "status" }) { v => v.text(s.announce) }
+        if jobs_page {
+            v.el("h2", web.Attrs { key: "list-title", class: "vh" }) { v => v.text("Job list") }
+            v.el("div", web.Attrs { key: "page", class: "jobs-page" }) { v =>
+                v.el("div", web.Attrs { class: "jobs-slot on-page" }) { v => panel(s, mut v, true) }
+            }
+        } else {
+            search(s, mut v)
+        }
+    }
+}
+
+priv fn text(mut v: web.View<Msg>, tag: str, class: str, body: str) {
+    v.el(tag, web.Attrs { class }) { v => v.text(body) }
+}
+
+/// A link the server answers with a new document.
+priv fn leave(mut v: web.View<Msg>, href: str, class: str, body: (mut web.View<Msg>) -> ()) {
+    v.link(href, web.Attrs { class }) { v =>
+        v.attr("data-native", "")
+        body(mut v)
+    }
+}
+
+/// A link this page follows itself. Should the page have stopped, it still works as a link.
+priv fn here(mut v: web.View<Msg>, href: str, class: str, body: (mut web.View<Msg>) -> ()) {
+    v.link(href, web.Attrs { class }) { v =>
+        v.attr("data-native", "")
+        v.on(web.CLICK) { pointer => .Some(.Go(href.clone(), pointer)) }
+        body(mut v)
+    }
+}
+
+priv fn section(mut v: web.View<Msg>, s: State, href: str, stock: str, label: str, kanji: str) {
+    if href == "/search" {
+        here(mut v, href, "") { v => section_body(mut v, s, href, stock, label, kanji) }
+    } else {
+        leave(mut v, href, "") { v => section_body(mut v, s, href, stock, label, kanji) }
+    }
+}
+
+priv fn section_body(mut v: web.View<Msg>, s: State, href: str, stock: str, label: str, kanji: str) {
+    v.attr("data-stock", stock)
+    if path_of(s.url) == href { v.attr("aria-current", "page") }
+    v.el("b", web.Attrs {}) { v => v.text(label) }
+    v.el("span", web.Attrs { lang: "ja", decorative: true }) { v => v.text(kanji) }
+    if href == "/watches" && s.unread > 0 {
+        v.el("span", web.Attrs { class: "count watch-count" }) { v =>
+            v.text("${s.unread}")
+            text(mut v, "span", "vh", " unread alerts")
+        }
+    }
+}
+
+priv fn navigation(s: State, mut v: web.View<Msg>) {
+    v.el("nav", web.Attrs { key: "nav", class: "edge", label: "Main navigation" }) { v =>
+        section(mut v, s, "/", "overview", "Overview", "目次")
+        section(mut v, s, "/search", "search", "Search", "検索")
+        section(mut v, s, "/latest", "latest", "Latest", "新着")
+        section(mut v, s, "/convert", "convert", "Convert", "変換")
+        section(mut v, s, "/komga", "library", "Library", "本棚")
+        section(mut v, s, "/watches", "watches", "Watches", "監視")
+        section(mut v, s, "/settings", "settings", "Settings", "設定")
+    }
+}
+
+priv fn search(s: State, mut v: web.View<Msg>) {
+    v.form("find", "/search", { move form => .Submit(form.to_urlencoded()) }) { v =>
+        // A search is a link: the address holds it.
+        v.attr("method", "get")
+        v.class("bar")
+        v.attr("role", "search")
+        v.el("div", web.Attrs { class: "grow" }) { v =>
+            v.el("label", web.Attrs {}) { v =>
+                v.attr("for", "q")
+                v.text("Book or comic")
+            }
+            // A new element for each query, so that the field shows the address's query.
+            let key = "q-${s.search.query}"
+            v.el("input", web.Attrs { key, id: "q", autofocus: !s.active }) { v =>
+                v.attr("type", "search")
+                v.attr("name", "q")
+                v.attr("value", s.search.query)
+                v.attr("placeholder", "Search for a book or comic...")
+                v.attr("required", "")
+            }
+        }
+        v.el("div", web.Attrs {}) { v =>
+            v.el("label", web.Attrs {}) { v =>
+                v.attr("for", "src")
+                v.text("Source")
+            }
+            v.el("select", web.Attrs { id: "src" }) { v =>
+                v.attr("name", "source")
+                v.option("prowlarr", "Prowlarr", true)
+                v.option("annas", "Anna’s Archive")
+            }
+        }
+        v.el("button", web.Attrs { class: "button" }) { v =>
+            v.attr("type", "submit")
+            v.text("Search")
+        }
+    }
+    text(mut v, "p", "hint", "Indexers can take up to 30 seconds.")
+    let found = s.search
+    if found.phase == IDLE {
+        v.el("div", web.Attrs { key: "idle", class: "void" }) { v =>
+            v.el("span", web.Attrs { class: "glyph screen", lang: "ja", decorative: true }) { v => v.text("検索") }
+            text(mut v, "p", "lede", "Search for a book or comic to get started.")
+        }
+    } else if found.phase == LOADING {
+        v.el("p", web.Attrs { key: "loading", class: "say" }) { v => v.text("Searching…") }
+    } else if found.phase == UNCONFIGURED {
+        v.el("section", web.Attrs { key: "setup", class: "shout rev", role: "alert" }) { v =>
+            text(mut v, "h2", "", "Prowlarr is not configured")
+            text(mut v, "p", "", "Add its address and API key to search your indexers.")
+            v.el("p", web.Attrs {}) { v => leave(mut v, "/settings#prowlarr", "button") { v => v.text("Open Settings") } }
+        }
+    } else if found.phase == FAILED {
+        v.el("div", web.Attrs { key: "failed", class: "shout rev", role: "alert" }) { v => text(mut v, "p", "", found.message) }
+        v.el("p", web.Attrs { key: "again", class: "actions" }) { v =>
+            here(mut v, s.url, "button") { v => v.text("Try again") }
+        }
+    } else if found.results.rows.len() == 0 {
+        v.el("div", web.Attrs { key: "empty", class: "void" }) { v =>
+            v.el("span", web.Attrs { class: "glyph screen", lang: "ja", decorative: true }) { v => v.text("休載") }
+            text(mut v, "h2", "", "No results for \"${found.query}\".")
+        }
+    } else {
+        results(found.query, found.results, mut v)
+    }
+}
+
+priv fn retained(query: str, token: str) -> str {
+    let form = web.Form.new()
+    form.add("q", query)
+    form.add("list", token)
+    "/search?${form.to_urlencoded()}"
+}
+
+priv fn results(query: str, found: Results, mut v: web.View<Msg>) {
+    let count = 0u64
+    for row in found.rows { if row.available { count += 1 } }
+    let kept = retained(query, found.token)
+    if found.notice != "" {
+        v.el("p", web.Attrs { key: "notice", class: "say", role: "status" }) { v => v.text(found.notice) }
+    }
+    // Today's form, sent by the browser: downloading does not depend on this page running.
+    // A new list is a new form, so no tick carries over.
+    let key = "picks-${found.token}"
+    v.el("form", web.Attrs { key, class: "picks" }) { v =>
+        v.attr("method", "post")
+        v.attr("action", "/download")
+        v.el("input", web.Attrs {}) { v =>
+            v.attr("type", "hidden")
+            v.attr("name", "list")
+            v.attr("value", found.token)
+        }
+        v.el("div", web.Attrs { class: "bar" }) { v =>
+            v.el("p", web.Attrs {}) { v =>
+                text(mut v, "strong", "", count_label(found.rows.len()))
+                v.text(", newest first")
+            }
+            if count > 0 { leave(mut v, "${kept}&select=all", "end") { v => v.text("Select all ${count}") } }
+        }
+        // Enter in the folder field must submit the batch before any row's Save button.
+        if count > 0 { sheet(found, mut v) }
+        table(found, mut v)
+        if count > 0 {
+            v.el("div", web.Attrs { key: "tray", class: "tray rev" }) { v =>
+                text(mut v, "p", "picked", "selected")
+                v.el("div", web.Attrs { class: "actions" }) { v =>
+                    leave(mut v, kept, "button plain") { v => v.text("Clear") }
+                    v.el("button", web.Attrs { class: "button batch-open" }) { v =>
+                        v.attr("type", "button")
+                        v.attr("popovertarget", "send")
+                        v.text("Download…")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn heading_cell(mut v: web.View<Msg>, class: str, label: str, hidden: bool = false, sorted: bool = false) {
+    v.el("th", web.Attrs { class }) { v =>
+        v.attr("scope", "col")
+        v.attr("role", "columnheader")
+        if sorted { v.attr("aria-sort", "ascending") }
+        if hidden { text(mut v, "span", "vh", label) } else { v.text(label) }
+    }
+}
+
+priv fn table(found: Results, mut v: web.View<Msg>) {
+    v.el("table", web.Attrs { class: "releases", role: "table" }) { v =>
+        v.el("caption", web.Attrs { class: "vh" }) { v => v.text("${count_label(found.rows.len())}, newest first") }
+        v.el("thead", web.Attrs { role: "rowgroup" }) { v =>
+            v.el("tr", web.Attrs { role: "row" }) { v =>
+                heading_cell(mut v, "", "Select", true, false)
+                heading_cell(mut v, "", "Title")
+                heading_cell(mut v, "right", "Size")
+                heading_cell(mut v, "right", "Seeders")
+                heading_cell(mut v, "", "Indexer")
+                heading_cell(mut v, "right", "Age", false, true)
+                heading_cell(mut v, "", "Save to AllDebrid", true, false)
+            }
+        }
+        v.el("tbody", web.Attrs { role: "rowgroup" }) { v =>
+            for i in 0..found.rows.len() { row(found.rows[i], i, found.all, mut v) }
+        }
+    }
+}
+
+priv fn cell(mut v: web.View<Msg>, class: str, label: str, body: (mut web.View<Msg>) -> ()) {
+    v.el("td", web.Attrs { class }) { v =>
+        v.attr("role", "cell")
+        if label != "" { v.attr("data-label", label) }
+        body(mut v)
+    }
+}
+
+priv fn row(item: Row, index: u64, all: bool, mut v: web.View<Msg>) {
+    // The framework builds repeated shapes from HTML templates, attributes included, unless a
+    // keyed element sits inside. Every attribute that holds remote text is on a keyed one.
+    let key = "row-${index}"
+    v.el("tr", web.Attrs { key, role: "row" }) { v =>
+        cell(mut v, "pickcell", "") { v =>
+            if item.available {
+                v.el("label", web.Attrs {}) { v =>
+                    let id = "pick-${index}"
+                    v.el("input", web.Attrs { key: "pick", class: "pick", id }) { v =>
+                        v.attr("type", "checkbox")
+                        v.attr("name", "select")
+                        v.attr("value", "${index}")
+                        v.attr("aria-label", "Select ${item.title}")
+                        if all { v.attr("checked", "") }
+                    }
+                }
+            }
+        }
+        v.el("td", web.Attrs { key: "title", class: "release-title", role: "cell" }) { v =>
+            v.text(item.title)
+            v.el("div", web.Attrs {}) { v =>
+                if item.owned != "" { text(mut v, "span", "owned", item.owned) }
+                if item.categories != "" { text(mut v, "span", "hint", item.categories) }
+            }
+        }
+        cell(mut v, "right num", "Size") { v => v.text(item.size) }
+        cell(mut v, "right num", "Seeders") { v =>
+            v.text(item.seeders)
+            let tone = "level tone ${item.tone}"
+            v.el("span", web.Attrs { class: tone, decorative: true }) { _ => () }
+        }
+        cell(mut v, "", "Indexer") { v => text(mut v, "span", "indexer", item.indexer) }
+        cell(mut v, "right num", "Age") { v =>
+            if item.date == "" {
+                v.text("—")
+            } else {
+                v.el("time", web.Attrs {}) { v =>
+                    v.attr("datetime", item.date)
+                    v.text(item.age)
+                }
+                v.text(" ")
+                text(mut v, "span", "hint", item.date)
+            }
+        }
+        cell(mut v, "act", "") { v =>
+            if item.available {
+                let label = "Save to AllDebrid: ${item.title}"
+                v.el("button", web.Attrs { key: "save", class: "row-save", label }) { v =>
+                    v.attr("type", "submit")
+                    v.attr("formaction", "/download/save")
+                    v.attr("name", "save")
+                    v.attr("value", "${index}")
+                    v.text("Save")
+                }
+            }
+        }
+    }
+}
+
+priv fn sheet(found: Results, mut v: web.View<Msg>) {
+    v.el("div", web.Attrs { key: "send", class: "sheet", id: "send", role: "dialog" }) { v =>
+        v.attr("popover", "")
+        v.attr("aria-labelledby", "send-t")
+        v.el("h2", web.Attrs { id: "send-t" }) { v => v.text("Download the selection") }
+        text(mut v, "p", "hint", "Each book is downloaded, converted for ${found.profile} and filed on Copyparty.")
+        v.el("div", web.Attrs { class: "fields" }) { v => folder_picker(found.picker, mut v) }
+        v.el("div", web.Attrs { class: "actions" }) { v =>
+            v.el("button", web.Attrs { class: "button" }) { v =>
+                v.attr("type", "submit")
+                v.attr("formaction", "/download")
+                v.text("Start download")
+            }
+            v.el("button", web.Attrs { class: "button line batch-open" }) { v =>
+                v.attr("type", "button")
+                v.attr("popovertarget", "send")
+                v.attr("popovertargetaction", "hide")
+                v.text("Cancel")
+            }
+        }
+    }
+}
+
+priv fn folder_picker(picker: Picker, mut v: web.View<Msg>) {
+    v.el("div", web.Attrs { class: "wide" }) { v =>
+        v.el("label", web.Attrs {}) { v =>
+            v.attr("for", "send-folder")
+            v.text("Folder on Copyparty")
+        }
+        v.el("select", web.Attrs { id: "send-folder" }) { v =>
+            v.attr("name", "folder")
+            v.option("", "Top level of the upload folder")
+            for folder in picker.folders { v.option(folder.value, folder.label) }
+        }
+    }
+    v.el("div", web.Attrs { class: "wide" }) { v =>
+        v.el("label", web.Attrs {}) { v =>
+            v.attr("for", "send-new")
+            v.text("Or create a folder")
+        }
+        v.el("input", web.Attrs { id: "send-new" }) { v =>
+            v.attr("name", "new-folder")
+            v.attr("type", "text")
+            v.attr("value", "")
+            v.attr("maxlength", "512")
+            v.attr("autocapitalize", "none")
+            v.attr("autocomplete", "off")
+            v.attr("spellcheck", "false")
+            v.attr("aria-describedby", "send-note")
+        }
+        v.el("p", web.Attrs { class: "hint", id: "send-note" }) { v =>
+            if picker.failure != "" { v.attr("role", "alert") }
+            if picker.unconfigured {
+                v.text("Copyparty is not configured. ")
+                leave(mut v, "/settings#copyparty", "") { v => v.text("Open Settings") }
+                v.text(".")
+            } else if picker.failure != "" {
+                v.text("Existing folders could not be listed: ${picker.failure}. You can still type a name.")
+            } else if picker.listed && picker.folders.len() == 0 {
+                v.text("There are no folders yet. Type a name to create one.")
+            } else {
+                v.text("A name typed here is used instead of the list. It is created if it does not exist.")
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Counts { active: u64 = 0, finished: u64 = 0, failed: u64 = 0 }
+
+priv fn counted(jobs: Jobs) -> Counts {
+    let counts = Counts { active: jobs.older_active, finished: jobs.older_finished, failed: jobs.older_failed }
+    for i in 0..jobs.jobs.len() {
+        if finished(jobs.jobs[i].stage) { counts.finished += 1 } else { counts.active += 1 }
+        if jobs.jobs[i].stage == "FAILED" { counts.failed += 1 }
+    }
+    counts
+}
+
+pub fn counts_label(jobs: Jobs) -> str {
+    let counts = counted(jobs)
+    if jobs.unavailable { "unavailable" }
+    else if counts.active == 0 && counts.finished == 0 { "none" }
+    else if counts.failed == 0 { "${counts.active} active, ${counts.finished} finished" }
+    else { "${counts.active} active, ${counts.finished} finished, ${counts.failed} failed" }
+}
+
+priv fn badge(jobs: Jobs) -> str { if jobs.unavailable { "!" } else { "${counted(jobs).active}" } }
+
+priv fn panel(s: State, mut v: web.View<Msg>, on_page: bool) {
+    let jobs = s.jobs
+    if !on_page {
+        v.el("button", web.Attrs { key: "opener", class: "jobs-button rev" }) { v =>
+            v.attr("data-stock", "overview")
+            v.attr("type", "button")
+            v.attr("popovertarget", "jobs")
+            v.text("Jobs ")
+            v.el("span", web.Attrs { class: "count", id: "jobs-badge" }) { v => v.text(badge(jobs)) }
+            if s.active {
+                let key = "lost-${s.beat}"
+                v.el("span", web.Attrs { key, id: "jobs-lost", class: "jobs-lost" }) { v =>
+                    text(mut v, "span", "mark", "offline")
+                    text(mut v, "span", "vh", ", updates disconnected")
+                }
+            }
+        }
+    }
+    v.el("section", web.Attrs { key: "panel", class: "jobs", id: "jobs", label: "Jobs" }) { v =>
+        if !on_page { v.attr("popover", "") }
+        v.attr("data-stock", "overview")
+        v.el("header", web.Attrs {}) { v =>
+            v.el("h2", web.Attrs {}) { v => here(mut v, "/jobs", "") { v => v.text("Jobs") } }
+            v.el("span", web.Attrs { lang: "ja", decorative: true }) { v => v.text("進行") }
+            if !on_page {
+                v.el("button", web.Attrs { class: "button small line jobs-close" }) { v =>
+                    v.attr("type", "button")
+                    v.attr("popovertarget", "jobs")
+                    v.attr("popovertargetaction", "hide")
+                    v.text("Close")
+                }
+            }
+        }
+        if s.active {
+            // Each copy restarts the timers that reveal "disconnected".
+            let key = "live-${s.beat}"
+            v.el("p", web.Attrs { key, id: "jobs-live", class: "jobs-live" }) { v =>
+                text(mut v, "span", "ok", if s.connection == CONNECTING { "Connecting for live updates." } else { "Live updates on." })
+                text(mut v, "span", "lost", "Updates disconnected. Retrying.")
+            }
+        } else {
+            v.el("p", web.Attrs { key: "refresh" }) { v => leave(mut v, "/jobs?plain=1", "link") { v => v.text("Refresh jobs") } }
+        }
+        v.el("p", web.Attrs { key: "count", class: "jobs-count" }) { v =>
+            v.text("Jobs: ")
+            v.el("span", web.Attrs { id: "jobs-counts", role: "status" }) { v => v.text(counts_label(jobs)) }
+        }
+        v.el("div", web.Attrs { key: "list", id: "jobs-list", class: "jobs-list", role: "region", label: "Job list", tab: .Yes }) { v =>
+            listing(jobs, mut v)
+        }
+        v.el("div", web.Attrs { key: "actions", class: "jobs-actions" }) { v =>
+            if s.clear_error != "" {
+                v.el("p", web.Attrs { key: "clear-error", class: "job-error", role: "alert" }) { v => v.text(s.clear_error) }
+            }
+            confirm(s, "Clear completed", "Remove every finished and failed job from this list?", "/jobs/clear", false, mut v)
+            confirm(s, "Force clear active",
+                "Remove the records of every active job? Work already running is not stopped. Use this for stuck jobs.",
+                "/jobs/clear-active", true, mut v)
+        }
+    }
+}
+
+priv fn confirm(s: State, label: str, question: str, target: str, active: bool, mut v: web.View<Msg>) {
+    // A new element after each clear, so that the confirmation closes.
+    let key = "clear-${active}-${s.cleared}"
+    v.el("details", web.Attrs { key }) { v =>
+        v.el("summary", web.Attrs {}) { v => v.text(label) }
+        v.form("confirm", target, { move _ => .Clear(active) }) { v =>
+            text(mut v, "p", "", question)
+            v.el("button", web.Attrs { class: "button small", disabled: s.clear_request != 0 }) { v =>
+                v.attr("type", "submit")
+                v.text("Yes, ${std.text.ascii_lower_str(label)}")
+            }
+        }
+    }
+}
+
+priv fn job(item: Job, now_ms: i64, mut v: web.View<Msg>) {
+    let done = finished(item.stage)
+    let failed = item.stage == "FAILED"
+    let key = "job-${item.id}"
+    v.el("li", web.Attrs { key, class: "job" }) { v =>
+        v.el("p", web.Attrs { key: "name", class: "name" }) { v => v.text(item.title) }
+        cells(item, mut v)
+        v.el("p", web.Attrs { class: "stage" }) { v =>
+            text(mut v, "span", if failed { "job-error" } else { "" },
+                if done { inkpipe.domain.job_stage_label(item.stage) } else { "${inkpipe.domain.job_stage_label(item.stage)}, ${item.percent}%" })
+            text(mut v, "span", "num", "#${item.id}, started ${age(now_ms, item.started_ms)}")
+        }
+        // The cells are decoration; this carries the figure to assistive technology.
+        if !done {
+            let label = "${item.title} progress"
+            v.el("progress", web.Attrs { key: "progress", class: "vh", label }) { v =>
+                v.attr("max", "100")
+                v.attr("value", "${item.percent}")
+                v.text("${item.percent}%")
+            }
+        }
+        if failed && item.error != "" { text(mut v, "p", "job-error", item.error) }
+    }
+}
+
+/// One cell per stage. A failed job does not say which stage it failed in, so its cells are
+/// one crossed bar.
+priv fn cells(item: Job, mut v: web.View<Msg>) {
+    v.el("div", web.Attrs { class: "line5", decorative: true }) { v =>
+        if item.stage == "FAILED" {
+            v.el("i", web.Attrs { class: "bad" }) { _ => () }
+        } else {
+            let behind = inkpipe.domain.job_stages_behind(item.stage)
+            for stage in 0u64..5 {
+                let running = stage == behind && !finished(item.stage)
+                let class = if stage < behind { "was" } else if running && item.percent == 0 { "run" }
+                    else if running { "now" } else { "" }
+                v.el("i", web.Attrs { class }) { v =>
+                    if class == "now" {
+                        v.el("svg", web.Attrs {}) { v =>
+                            v.el("rect", web.Attrs {}) { v =>
+                                v.attr("width", "${item.percent}%")
+                                v.attr("height", "100%")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn group(title: str, total: u64, items: [Job], now_ms: i64, mut v: web.View<Msg>) {
+    if items.len == 0 { return }
+    let key = "${title}-title"
+    v.el("h3", web.Attrs { key }) { v =>
+        v.text("${title} ")
+        text(mut v, "span", "count", "${total}")
+    }
+    v.el("ul", web.Attrs { key: title }) { v =>
+        for i in 0..items.len { job(items[i], now_ms, mut v) }
+    }
+}
+
+priv fn listing(jobs: Jobs, mut v: web.View<Msg>) {
+    if jobs.notice != "" { v.el("p", web.Attrs { key: "off", class: "jobs-off" }) { v => v.text(jobs.notice) } }
+    if jobs.unavailable {
+        v.el("p", web.Attrs { key: "unavailable", class: "jobs-off", role: "alert" }) { v => v.text("Jobs could not be loaded.") }
+    } else if jobs.jobs.len() == 0 {
+        v.el("p", web.Attrs { key: "empty", class: "jobs-empty" }) { v => v.text("No jobs yet. Downloads will show up here.") }
+    } else {
+        let counts = counted(jobs)
+        let active = Vec<Job>.new()
+        let done = Vec<Job>.new()
+        let shown = if jobs.jobs.len() < SHOWN { jobs.jobs.len() } else { SHOWN }
+        for i in 0..shown {
+            if finished(jobs.jobs[i].stage) { done.push(jobs.jobs[i].clone()) } else { active.push(jobs.jobs[i].clone()) }
+        }
+        group("Active", counts.active, active.view_of(), jobs.now_ms, mut v)
+        group("Finished", counts.finished, done.view_of(), jobs.now_ms, mut v)
+        let older = jobs.jobs.len() - shown + jobs.older_active + jobs.older_finished
+        if older > 0 {
+            v.el("p", web.Attrs { key: "older", class: "hint" }) { v => v.text("${older} older jobs are not shown.") }
+        }
+    }
+}

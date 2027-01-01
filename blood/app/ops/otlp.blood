@@ -1,0 +1,113 @@
+namespace inkpipe.ops
+
+const HTTP_TIMEOUT_MS: u64 = 350
+const HTTP_REPLY_BYTES: u64 = 4096
+
+fn resource(process: Process) -> str {
+    let name = match process { .Server => "inkpipe-server", .Watcher => "inkpipe-watcher" }
+    "{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"${name}\"}}]}"
+}
+
+fn string_attribute(key: str, value: str) -> str {
+    "{\"key\":\"${key}\",\"value\":{\"stringValue\":${std.json.encode(value)}}}"
+}
+
+fn integer_attribute(key: str, value: u64) -> str {
+    "{\"key\":\"${key}\",\"value\":{\"intValue\":\"${std.num.min<u64>(value, std.i64.MAX.to_u64())}\"}}"
+}
+
+fn attributes(event: Event) -> str {
+    let fields = Vec<str>.new()
+    if event.route is .Some(route) { fields.push(string_attribute("http.route", route)) }
+    if event.status is .Some(status) { fields.push(integer_attribute("http.response.status_code", status.to_u64())) }
+    if event.job_id is .Some(id) { fields.push(string_attribute("inkpipe.job.id", id)) }
+    if event.phase is .Some(phase) { fields.push(string_attribute("inkpipe.job.phase", phase)) }
+    if event.outcome is .Some(outcome) { fields.push(string_attribute("inkpipe.watch.outcome", outcome)) }
+    if event.alerts is .Some(alerts) { fields.push(integer_attribute("inkpipe.watch.alerts", alerts)) }
+    if event.elapsed_ms is .Some(elapsed) { fields.push(integer_attribute("inkpipe.elapsed_ms", elapsed)) }
+    let items = std.text.join(fields, ",")
+    "[${items}]"
+}
+
+fn envelope(process: Process, resource_key: str, scope_key: str, data_key: str, values: [str]) -> str {
+    let items = std.text.join(values.to_vec(), ",")
+    "{\"${resource_key}\":[{\"resource\":${resource(process)},\"${scope_key}\":[{\"scope\":{\"name\":\"inkpipe.ops\"},\"${data_key}\":[${items}]}]}]}"
+}
+
+fn log_json(process: Process, batch: Batch) -> str {
+    let records = Vec<str>.new()
+    for sample in batch.samples {
+        let severity: u8 = if sample.failed { 17 } else { 9 }
+        let name = sample.event.name
+        let now = sample.at
+        let attrs = attributes(sample.event)
+        records.push("{\"timeUnixNano\":\"${now}\",\"severityNumber\":${severity},\"body\":{\"stringValue\":\"${name}\"},\"attributes\":${attrs}}")
+    }
+    envelope(process, "resourceLogs", "scopeLogs", "logRecords", records.view_of())
+}
+
+fn metric(name: str, value: u64, start: i64, now: i64) -> str {
+    let count = std.num.min<u64>(value, std.i64.MAX.to_u64())
+    "{\"name\":\"inkpipe.${name}\",\"unit\":\"1\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"startTimeUnixNano\":\"${start}\",\"timeUnixNano\":\"${now}\",\"asInt\":\"${count}\"}]}}"
+}
+
+fn metrics_json(telemetry: Telemetry, counters: Counters, now: i64) -> str {
+    let start = telemetry.started
+    let metrics = Vec<str>.new()
+    if telemetry.process is .Server {
+        metrics.push(metric("http.requests", counters.requests, start, now))
+        metrics.push(metric("http.request_errors", counters.request_errors, start, now))
+        metrics.push(metric("jobs.stage_events", counters.job_events, start, now))
+        metrics.push(metric("jobs.failures", counters.job_failures, start, now))
+    } else {
+        metrics.push(metric("watch.runs", counters.watch_runs, start, now))
+        metrics.push(metric("watch.failures", counters.watch_failures, start, now))
+        metrics.push(metric("watch.alerts", counters.watch_alerts, start, now))
+    }
+    metrics.push(metric("telemetry.dropped", counters.dropped, start, now))
+    envelope(telemetry.process, "resourceMetrics", "scopeMetrics", "metrics", metrics.view_of())
+}
+
+fn trace_json(process: Process, batch: Batch) -> Option<str> needs { std.sys.Random } {
+    let spans = Vec<str>.new()
+    for sample in batch.samples {
+        let .Some(_) = sample.event.elapsed_ms else { continue }
+        let trace_id = try { std.text.show(std.Uuid.v4()?).replace("-", "") } catch { std.os.Errno { .. } => continue }
+        let random = try { std.text.show(std.Uuid.v4()?).replace("-", "") } catch { std.os.Errno { .. } => continue }
+        let span_id = random[0..16]
+        let end = sample.at
+        let start = end.saturating_sub(std.num.min<u64>(sample.duration, std.i64.MAX.to_u64()).to_i64())
+        let attrs = attributes(sample.event)
+        let code: u8 = if sample.failed { 2 } else { 1 }
+        let kind: u8 = if sample.event.name == "http.request" { 2 } else { 1 }
+        let name = sample.event.name
+        spans.push("{\"traceId\":\"${trace_id}\",\"spanId\":\"${span_id}\",\"name\":\"${name}\",\"kind\":${kind},\"startTimeUnixNano\":\"${start}\",\"endTimeUnixNano\":\"${end}\",\"attributes\":${attrs},\"status\":{\"code\":${code}}}")
+    }
+    if spans.len() == 0 { return .None }
+    .Some(envelope(process, "resourceSpans", "scopeSpans", "spans", spans.view_of()))
+}
+
+fn post_signal(base: str, signal: str, body: str) -> bool needs { std.sys.Clock, std.sys.Process } {
+    if std.tasks.scope_cancelled() { return false }
+    // Replies, including receiver error details, never become application logs.
+    try {
+        let reply = inkpipe.fetch.http_send(inkpipe.fetch.HttpRequest {
+            method: .Post, url: "${base}/v1/${signal}", headers: [],
+            body: .Some(inkpipe.fetch.HttpBody { content_type: "application/json", data: std.bytes.Bytes.from_vec(std.bytes.of_str(body)) }),
+        }, inkpipe.fetch.HttpOptions { timeout_ms: HTTP_TIMEOUT_MS, max_body: HTTP_REPLY_BYTES })?
+        reply.status >= 200 && reply.status < 300
+    } catch {
+        inkpipe.fetch.HttpError.InvalidRequest | inkpipe.fetch.HttpError.Unresolved |
+        inkpipe.fetch.HttpError.Refused | inkpipe.fetch.HttpError.Timeout | inkpipe.fetch.HttpError.Cancelled |
+        inkpipe.fetch.HttpError.UntrustedCertificate | inkpipe.fetch.HttpError.BodyTooLarge |
+        inkpipe.fetch.HttpError.Transport { .. } | inkpipe.fetch.HttpError.InvalidResponse |
+        inkpipe.fetch.HttpError.Unavailable | inkpipe.fetch.HttpError.Unreadable | inkpipe.fetch.HttpError.Unwritable => false,
+    }
+}
+
+fn send_batch(telemetry: Telemetry, base: str, batch: Batch)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let _ = post_signal(base, "logs", log_json(telemetry.process, batch))
+    let _ = post_signal(base, "metrics", metrics_json(telemetry, batch.counters, std.sys.Clock.wall().ns))
+    if trace_json(telemetry.process, batch) is .Some(body) { let _ = post_signal(base, "traces", body) }
+}

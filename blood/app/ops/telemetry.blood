@@ -1,0 +1,205 @@
+namespace inkpipe.ops
+
+const MAX_BATCH: u64 = 32
+const MAX_ROUTE: u64 = 96
+const MAX_INTERVAL_NS: u64 = 1_000_000_000
+
+@derive(Copy)
+pub enum Process { Server, Watcher }
+
+@derive(Copy)
+pub enum Phase { Uploading, Queued, DebridProcessing, Downloading, Converting, UploadingCopyparty, Done, Failed }
+
+@derive(Copy)
+pub enum WatchOutcome { Matched, NoMatch, ProviderFailed, StorageBusy, StorageFailed, Skipped }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Event {
+    name: str,
+    @std.Json(omit_empty: true)
+    route: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    status: Option<u16> = .None,
+    @std.Json(omit_empty: true)
+    job_id: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    phase: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    outcome: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    alerts: Option<u64> = .None,
+    @std.Json(omit_empty: true)
+    elapsed_ms: Option<u64> = .None,
+}
+
+struct Sample {
+    event: Event,
+    failed: bool,
+    at: i64,
+    duration: u64,
+}
+
+@derive(Copy)
+struct Counters {
+    requests: u64 = 0,
+    request_errors: u64 = 0,
+    job_events: u64 = 0,
+    job_failures: u64 = 0,
+    watch_runs: u64 = 0,
+    watch_failures: u64 = 0,
+    watch_alerts: u64 = 0,
+    dropped: u64 = 0,
+}
+
+struct Batch {
+    samples: Vec<Sample> = [],
+    counters: Counters = Counters {},
+    dirty: bool = false,
+}
+
+/// A bounded buffer shared by producers and one exporter, released after they join.
+pub struct Telemetry {
+    enabled: bool,
+    process: Process,
+    started: i64,
+    batch: std.sync.Shared<std.sync.Mutex<Batch>>,
+}
+
+pub fn Telemetry.new(process: Process, enabled: bool) -> Telemetry needs { std.sys.Clock } {
+    Telemetry { enabled, process, started: std.sys.Clock.wall().ns, batch: std.sync.Shared.new_mutex(Batch {}) }
+}
+
+pub fn Telemetry.share(telemetry: Telemetry) -> Telemetry {
+    Telemetry { enabled: telemetry.enabled, process: telemetry.process, started: telemetry.started, batch: telemetry.batch.share() }
+}
+
+pub fn Telemetry.close(move telemetry: Telemetry) {
+    let Telemetry { batch, .. } = move telemetry
+    std.sync.Shared.release_mutex(move batch)
+}
+
+/// Collector credentials are intentionally unsupported. The address never enters an event.
+pub fn endpoint(raw: Option<str>) -> Option<str> needs { std.sys.Stdio } {
+    let value = raw ?? return .None
+    if value.trim() == "" { return .None }
+    let base = collector_base(value)
+    if base is .None { std.sys.Stdio.eprintln("Invalid OTLP endpoint. Telemetry export is disabled.") }
+    base
+}
+
+fn collector_base(value: str) -> Option<str> {
+    if value.len() > 2048 || value.contains("?") || value.contains("#") || value.contains("\\") {
+        return .None
+    }
+    let start: u64 = if value.starts_with("https://") { 8 } else if value.starts_with("http://") { 7 } else { return .None }
+    let slash = std.text.find_byte_in(value, start, value.len(), '/')
+    if slash == start || value[start..slash].contains("@") { return .None }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c <= 32 || c >= 127 { return .None }
+    }
+    let end = value.len()
+    while end > slash && value.byte(end - 1) == 47 { end -= 1 }
+    .Some(value[0..end].clone())
+}
+
+fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Uploading => "UPLOADING",
+        .Queued => "QUEUED",
+        .DebridProcessing => "DEBRID_PROCESSING",
+        .Downloading => "DOWNLOADING",
+        .Converting => "CONVERTING",
+        .UploadingCopyparty => "UPLOADING_COPYPARTY",
+        .Done => "DONE",
+        .Failed => "FAILED",
+    }
+}
+
+fn watched(outcome: WatchOutcome) -> (str, bool) {
+    match outcome {
+        .Matched => ("matched", false),
+        .NoMatch => ("no_match", false),
+        .ProviderFailed => ("provider_failed", true),
+        .StorageBusy => ("storage_busy", true),
+        .StorageFailed => ("storage_failed", true),
+        .Skipped => ("skipped", false),
+    }
+}
+
+/// `route` comes only from the compiled router's pattern or one of the server's fixed labels.
+pub fn request(telemetry: Telemetry, route: str, status: u16, duration: u64)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let label = if route == "" || route.len() > MAX_ROUTE { "unmatched" } else { route.clone() }
+    emit(telemetry, Event { name: "http.request", route: .Some(label), status: .Some(status),
+        elapsed_ms: .Some(duration / 1_000_000) }, status >= 400, duration)
+}
+
+pub fn job(telemetry: Telemetry, id: inkpipe.domain.JobId, phase: Phase)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    emit(telemetry, Event { name: "job.stage", job_id: .Some("${id.value}"),
+        phase: .Some(phase_name(phase)) }, phase is .Failed)
+}
+
+pub fn conversion(telemetry: Telemetry, number: u64, phase: Phase)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    emit(telemetry, Event { name: "conversion.stage", job_id: .Some("${number}"),
+        phase: .Some(phase_name(phase)) }, phase is .Failed)
+}
+
+pub fn watch(telemetry: Telemetry, outcome: WatchOutcome, alerts: u64, duration: u64)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let (label, failed) = watched(outcome)
+    emit(telemetry, Event { name: "watch.run", outcome: .Some(label),
+        alerts: .Some(alerts), elapsed_ms: .Some(duration / 1_000_000) }, failed, duration)
+}
+
+fn emit(telemetry: Telemetry, move event: Event, failed: bool, duration: u64 = 0)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(event))
+    if !telemetry.enabled { return }
+    let at = std.sys.Clock.wall().ns
+    telemetry.batch.with_mutex { mut batch =>
+        let counters = batch.counters
+        match event.name {
+            "http.request" => {
+                counters.requests = counters.requests.saturating_add(1)
+                if failed { counters.request_errors = counters.request_errors.saturating_add(1) }
+            },
+            "watch.run" => {
+                counters.watch_runs = counters.watch_runs.saturating_add(1)
+                if failed { counters.watch_failures = counters.watch_failures.saturating_add(1) }
+                counters.watch_alerts = counters.watch_alerts.saturating_add(event.alerts ?? 0)
+            },
+            _ => {
+                counters.job_events = counters.job_events.saturating_add(1)
+                if failed { counters.job_failures = counters.job_failures.saturating_add(1) }
+            },
+        }
+        if batch.samples.len() < MAX_BATCH {
+            batch.samples.push(Sample { event, failed, at, duration })
+        } else {
+            counters.dropped = counters.dropped.saturating_add(1)
+        }
+        batch.counters = counters
+        batch.dirty = true
+    }
+}
+
+fn take(telemetry: Telemetry) -> Option<Batch> {
+    telemetry.batch.with_mutex { mut pending =>
+        if !pending.dirty { return .None }
+        let counters = pending.counters
+        .Some(std.mem.replace(mut pending, Batch { counters }))
+    }
+}
+
+/// One isolated worker. The process cancels it on shutdown and discards pending telemetry.
+pub fn export(telemetry: Telemetry, base: str)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() {
+        try { std.tasks.sleep(std.time.nanos(MAX_INTERVAL_NS))? } catch { std.tasks.Cancelled {} => return }
+        if take(telemetry) is .Some(batch) { send_batch(telemetry, base, batch) }
+    }
+}

@@ -1,0 +1,5 @@
+namespace inkpipe.tests
+
+test "the application name is stable across targets" {
+    assert inkpipe.domain.name() == "Inkpipe"
+}

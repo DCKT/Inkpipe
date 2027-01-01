@@ -1,0 +1,142 @@
+namespace inkpipe.web.shell
+
+@derive(Copy)
+priv enum Page { Overview, Search, Latest, Convert, Library, Watches, Settings, Jobs, Missing, Operations }
+
+/// The paper and ink of a section. See docs/design/.
+priv fn stock(page: Page) -> str {
+    match page {
+        .Search => "search",
+        .Latest => "latest",
+        .Convert => "convert",
+        .Library => "library",
+        .Watches => "watches",
+        .Settings => "settings",
+        .Overview => "overview",
+        .Jobs => "overview",
+        .Missing | .Operations => "overview",
+    }
+}
+
+priv fn section_link(href: str, stock: str, label: str, kanji: str, active: bool) -> str {
+    let current = if active { " aria-current=\"page\"" } else { "" }
+    "<a href=\"${href}\" data-stock=\"${stock}\"${current}><b>${label}</b><span lang=\"ja\" aria-hidden=\"true\">${kanji}</span></a>"
+}
+
+priv fn masthead(heading: str, kanji: str) -> str {
+    "<div class=\"mast\"><h1>${heading}</h1><span class=\"ja screen\" lang=\"ja\" aria-hidden=\"true\">${kanji}</span></div>"
+}
+
+/// `long` is for a heading that is a title rather than a section name.
+priv fn document(page: Page, heading: str, move content: str, move status: str = "", move head: str = "", long: bool = false) -> str {
+    let name = inkpipe.domain.name()
+    let overview = section_link("/", "overview", "Overview", "目次", page is .Overview)
+    let search = section_link("/search", "search", "Search", "検索", page is .Search)
+    let latest = section_link("/latest", "latest", "Latest", "新着", page is .Latest)
+    let conversion = section_link("/convert", "convert", "Convert", "変換", page is .Convert)
+    let library = section_link("/komga", "library", "Library", "本棚", page is .Library)
+    let current_watch = if page is .Watches { " aria-current=\"page\"" } else { "" }
+    let badge = if page is .Operations { "" } else { WATCH_COUNT_MARK.clone() }
+    let watches = "<a href=\"/watches\" data-stock=\"watches\"${current_watch}><b>Watches</b><span lang=\"ja\" aria-hidden=\"true\">監視</span>${badge}</a>"
+    let settings = section_link("/settings", "settings", "Settings", "設定", page is .Settings)
+    // Overview and the missing page draw their own heading.
+    let mast = match page {
+        .Search => masthead(heading, "検索"),
+        .Latest => masthead(heading, "新着"),
+        .Convert => masthead(heading, "変換"),
+        .Library => masthead(heading, "本棚"),
+        .Watches => masthead(heading, "監視"),
+        .Settings => masthead(heading, "設定"),
+        .Jobs => masthead(heading, "進行"),
+        .Overview => "<h1 class=\"vh\">${heading}</h1>",
+        .Missing => "",
+        .Operations => "<div class=\"mast\"><h1>${heading}</h1></div>",
+    }
+    // Overview and the jobs page carry the panel in their main column instead.
+    let slot = if page is .Overview || page is .Jobs || page is .Operations { "<div class=\"edge-tail\" aria-hidden=\"true\"></div>" } else { SIDEBAR_MARK.clone() }
+    let paper = stock(page)
+    let shape = if long { " class=\"long\"" } else { "" }
+    """
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+      <title>${heading} · ${name}</title>
+      <link rel="stylesheet" href="${STYLE_URL}">
+      ${head}
+    </head>
+    <body data-stock="${paper}"${shape}>
+      <a class="skip rev" data-stock="overview" href="#content">Skip to content</a>
+      <header class="top" data-stock="overview">
+        <a class="brand" href="/">${name}</a>
+      </header>
+      <nav class="edge" aria-label="Main navigation">
+        ${overview}
+        ${search}
+        ${latest}
+        ${conversion}
+        ${library}
+        ${watches}
+        ${settings}
+      </nav>
+      ${slot}
+      <main id="content" tabindex="-1">
+        ${mast}
+        ${status}
+        ${content}
+      </main>
+    </body>
+    </html>
+    """
+}
+
+/// What `/` shows. It asks no provider anything: Latest is a link.
+priv fn overview() -> str {
+    // The jobs panel is empty for a request that may not see jobs, so nothing may sit beside it.
+    document(.Overview, "Overview", """
+    <div class="spread">
+      <section class="koma k-search" data-stock="search" aria-labelledby="find-title">
+        <h2 id="find-title"><label for="q">Find something to read</label><span lang="ja" aria-hidden="true">検索</span></h2>
+        <form action="/search" method="get" role="search">
+          <input id="q" name="q" type="search" required placeholder="Title or author">
+          <button class="button" type="submit">Search</button>
+        </form>
+      </section>
+      <section class="koma k-convert" data-stock="convert" aria-labelledby="convert-title">
+        <div class="ramp" aria-hidden="true"></div>
+        <h2 id="convert-title">Convert<span lang="ja" aria-hidden="true">変換</span></h2>
+        <p>Make a Kobo book from a CBZ.</p>
+        <p><a class="button" href="/convert">Choose a file</a></p>
+      </section>
+      <div class="koma k-jobs" data-stock="overview">${PAGE_MARK}</div>
+      <section class="koma k-latest" data-stock="latest" aria-labelledby="latest-title">
+        <h2 id="latest-title"><a href="/latest">Latest</a></h2>
+        <p>Recent comic releases from your indexers. They are asked when you open Latest, and can take up to 30 seconds.</p>
+        <p><a class="button" href="/latest">Show the latest releases</a></p>
+        <span class="huge" lang="ja" aria-hidden="true">新着</span>
+      </section>
+      <section class="koma k-library" data-stock="library" aria-labelledby="library-title">
+        <h2 id="library-title"><a href="/komga">Library</a><span lang="ja" aria-hidden="true">本棚</span></h2>
+        <p>Your Komga series. Komga is asked when you open the library.</p>
+        <p><a class="button" href="/komga">Open the library</a></p>
+      </section>
+    </div>
+    """)
+}
+
+priv fn missing() -> str {
+    document(.Missing, "Page not found", """
+    <div class="void">
+      <span class="glyph screen" lang="ja" aria-hidden="true">落丁</span>
+      <h1>This page is missing</h1>
+      <p class="lede">Rakuchō is what a printer calls a book bound with a page left out. Check the address, or start again from the overview.</p>
+      <a class="button" href="/">Go to the overview</a>
+    </div>
+    """)
+}
+
+/// Operational pages use the shell without reading or displaying private sidebar state.
+pub fn operations_page(status: u16, title: str, move content: str) -> http.Response {
+    page_response(status, document(.Operations, html_escape(title), move content, "", "", true))
+}

@@ -1,0 +1,209 @@
+namespace inkpipe.web.shell
+
+// Byte-for-byte htmx-ext-ws 2.0.4. See web/host/README.md.
+pub const HTMX_WS_SHA256: str = "896afc2936ded7a56373edf16ce75b0fe9bf49c03d1f55aee9baa94cb87c8d3e"
+
+priv const WS_TAG: str = "<script defer src=\"/ws.js\" integrity=\"sha384-1RwI/nvUSrMRuNj7hX1+27J8XDdCoSLf0EjEyF69nacuWyiJYoQ/j39RT1mSnd2G\"></script>\n"
+
+/// Where `document` leaves room for the panel. Page content is escaped, so it cannot forge one.
+priv const SIDEBAR_MARK: str = "<!--inkpipe:jobs-->"
+priv const PAGE_MARK: str = "<!--inkpipe:jobs-page-->"
+
+pub struct JobLine {
+    pub id: i64,
+    pub title: str,
+    pub stage: str,
+    /// Absent once the job has finished.
+    pub percent: Option<u64>,
+    pub failed: bool,
+    pub error: str,
+    pub age: str,
+    /// How many of the five pipeline stages are behind it.
+    pub step: u64 = 0,
+}
+
+pub struct JobsPanel {
+    pub lines: Vec<JobLine> = [],
+    pub active: u64 = 0,
+    pub finished: u64 = 0,
+    pub failed: u64 = 0,
+    /// Jobs left out of `lines`.
+    pub hidden: u64 = 0,
+    pub unavailable: bool = false,
+    /// Why this server's jobs cannot change, if they cannot.
+    pub notice: str = "",
+}
+
+priv fn counts(panel: JobsPanel) -> str {
+    if panel.unavailable { "unavailable" }
+    else if panel.active == 0 && panel.finished == 0 { "none" }
+    else if panel.failed == 0 { "${panel.active} active, ${panel.finished} finished" }
+    else { "${panel.active} active, ${panel.finished} finished, ${panel.failed} failed" }
+}
+
+/// One cell per stage. A failed job does not say which stage it failed in, so its
+/// cells are one crossed bar.
+priv fn cells(line: JobLine) -> str {
+    let out = ""
+    if line.failed {
+        out.push("<i class=\"bad\"></i>")
+    } else {
+        let done = line.percent ?? 0
+        for stage in 0u64..5 {
+            if stage < line.step {
+                out.push("<i class=\"was\"></i>")
+            } else if stage > line.step || line.percent is .None {
+                out.push("<i></i>")
+            } else if done == 0 {
+                out.push("<i class=\"run\"></i>")
+            } else {
+                out.push("<i class=\"now\"><svg><rect width=\"${done}%\" height=\"100%\"/></svg></i>")
+            }
+        }
+    }
+    "<div class=\"line5\" aria-hidden=\"true\">${out}</div>"
+}
+
+priv fn job_line(line: JobLine) -> str {
+    let title = html_escape(line.title)
+    // The cells are decoration; this carries the figure to assistive technology.
+    let bar = match line.percent {
+        .Some(value) => "<progress max=\"100\" value=\"${value}\" class=\"vh\" aria-label=\"${title} progress\">${value}%</progress>",
+        .None => "",
+    }
+    let stage = match line.percent {
+        .Some(value) => "${line.stage}, ${value}%",
+        .None => line.stage.clone(),
+    }
+    let tone = if line.failed { " class=\"job-error\"" } else { "" }
+    let error = if line.error == "" { "" } else { "<p class=\"job-error\">${html_escape(line.error)}</p>" }
+    "<li class=\"job\"><p class=\"name\">${title}</p>${cells(line)}<p class=\"stage\"><span${tone}>${stage}</span><span class=\"num\">#${line.id}, started ${line.age}</span></p>${bar}${error}</li>"
+}
+
+priv fn group(title: str, total: u64, items: str) -> str {
+    if items == "" { return "" }
+    "<h3>${title} <span class=\"count\">${total}</span></h3><ul>${items}</ul>"
+}
+
+priv fn listing(panel: JobsPanel) -> str {
+    let notice = if panel.notice == "" { "" } else { "<p class=\"jobs-off\">${html_escape(panel.notice)}</p>" }
+    let body = if panel.unavailable {
+        "<p class=\"jobs-off\" role=\"alert\">Jobs could not be loaded.</p>"
+    } else if panel.lines.len() == 0 {
+        "<p class=\"jobs-empty\">No jobs yet. Downloads will show up here.</p>"
+    } else {
+        let active = ""
+        let finished = ""
+        for line in panel.lines {
+            if line.percent is .Some(_) { active.push(job_line(line)) } else { finished.push(job_line(line)) }
+        }
+        let more = if panel.hidden == 0 { "" } else { "<p class=\"hint\">${panel.hidden} older jobs are not shown.</p>" }
+        "${group("Active", panel.active, active)}${group("Finished", panel.finished, finished)}${more}"
+    }
+    "${notice}${body}"
+}
+
+priv fn badge(panel: JobsPanel) -> str {
+    if panel.unavailable { "!" } else { "${panel.active}" }
+}
+
+/// What the page socket sends when the jobs change. htmx replaces only the contents of the
+/// elements with these IDs, so the list keeps its focus and scroll position.
+pub fn jobs_fragment(panel: JobsPanel) -> str {
+    "<span id=\"jobs-counts\" hx-swap-oob=\"innerHTML\">${counts(panel)}</span><div id=\"jobs-list\" hx-swap-oob=\"innerHTML\">${listing(panel)}</div><span id=\"jobs-badge\" hx-swap-oob=\"innerHTML\">${badge(panel)}</span>"
+}
+
+/// The same timer for the button that opens the panel, which has no room for a sentence.
+priv const LOST: str = "<span id=\"jobs-lost\" class=\"jobs-lost\"><span class=\"mark\">offline</span><span class=\"vh\">, updates disconnected</span></span>"
+
+priv fn liveness(connected: bool) -> str {
+    let first = if connected { "Live updates on." } else { "Connecting for live updates." }
+    "<p id=\"jobs-live\" class=\"jobs-live\"><span class=\"ok\">${first}</span><span class=\"lost\">Updates disconnected. Retrying.</span></p>"
+}
+
+/// Sent every few seconds. Each copy restarts the timers that reveal "disconnected".
+pub fn jobs_beat() -> str { "${liveness(true)}${LOST}" }
+
+priv fn action(label: str, question: str, target: str) -> str {
+    "<details><summary>${label}</summary><form method=\"post\" action=\"${target}\"><p>${question}</p><button class=\"button small\" type=\"submit\">Yes, ${std.text.ascii_lower_str(label)}</button></form></details>"
+}
+
+/// In the sidebar the panel is a popover behind a button on narrow screens. `on_page`
+/// puts it in the main column instead, where it is always shown.
+priv fn panel_markup(panel: JobsPanel, live: bool, on_page: bool) -> str {
+    let socket = if live { " hx-ext=\"ws\" ws-connect=\"/jobs/ws\"" } else { "" }
+    let refresh = "<p><a class=\"link\" href=\"/jobs\">Refresh jobs</a></p>"
+    let status = if live {
+        "${liveness(false)}<noscript><link rel=\"stylesheet\" href=\"${NOSCRIPT_URL}\">${refresh}</noscript>"
+    } else { refresh.clone() }
+    let clear = action("Clear completed", "Remove every finished and failed job from this list?", "/jobs/clear")
+    let force = action(
+        "Force clear active",
+        "Remove the records of every active job? Work already running is not stopped. Use this for stuck jobs.",
+        "/jobs/clear-active",
+    )
+    let lost = if live { LOST.clone() } else { "" }
+    // The beat looks both up by ID, so a panel on the page holds them hidden.
+    let opener = if on_page {
+        let spare = if live { "<span hidden><span id=\"jobs-lost\"></span></span>" } else { "" }
+        "<span id=\"jobs-badge\" hidden>${badge(panel)}</span>${spare}"
+    } else {
+        "<button class=\"jobs-button rev\" data-stock=\"overview\" type=\"button\" popovertarget=\"jobs\">Jobs <span class=\"count\" id=\"jobs-badge\">${badge(panel)}</span>${lost}</button>"
+    }
+    let popover = if on_page { "" } else { " popover" }
+    let close = if on_page { "" } else {
+        "<button class=\"button small line jobs-close\" type=\"button\" popovertarget=\"jobs\" popovertargetaction=\"hide\">Close</button>"
+    }
+    let place = if on_page { "jobs-slot on-page" } else { "jobs-slot" }
+    "<div class=\"${place}\"${socket}>${opener}<section class=\"jobs\" id=\"jobs\"${popover} data-stock=\"overview\" aria-label=\"Jobs\"><header><h2><a href=\"/jobs\">Jobs</a></h2><span lang=\"ja\" aria-hidden=\"true\">進行</span>${close}</header>${status}<p class=\"jobs-count\">Jobs: <span id=\"jobs-counts\" role=\"status\">${counts(panel)}</span></p><div id=\"jobs-list\" class=\"jobs-list\" tabindex=\"0\" role=\"region\" aria-label=\"Job list\">${listing(panel)}</div><div class=\"jobs-actions\">${clear}${force}</div></section></div>"
+}
+
+/// The `/jobs` page: the panel in the main column, usable without scripts.
+pub fn jobs_page(status: u16, message: str) -> http.Response {
+    let error = if message == "" { "" } else { "<div class=\"shout rev\" role=\"alert\"><p>${html_escape(message)}</p></div>" }
+    page_response(status, document(.Jobs, "Jobs", "<h2 class=\"vh\">Job list</h2><div class=\"jobs-page\">${PAGE_MARK}</div>", error))
+}
+
+/// Whether the response is a page with room for the panel.
+pub fn wants_jobs(response: http.Response) -> bool {
+    // Only the shell's pages escape their content. Anything else may hold a marker's text.
+    if !response.content_type.starts_with("text/html") { return false }
+    if response.body is .Text(markup) { return markup.contains(SIDEBAR_MARK) || markup.contains(PAGE_MARK) }
+    false
+}
+
+priv fn filled(move response: http.Response, sidebar: str, page: str, head: str) -> http.Response {
+    if response.body is .Text(markup) {
+        let body = std.text.replace(markup, SIDEBAR_MARK, sidebar)
+        let body = std.text.replace(body, PAGE_MARK, page)
+        let body = std.text.replace(body, "</head>", "${head}</head>")
+        response.body = .Text(move body)
+    }
+    move response
+}
+
+/// Drop the panel's place, for a request that may not see jobs.
+pub fn without_jobs(move response: http.Response) -> http.Response {
+    filled(move response, "", "", "")
+}
+
+/// Put the panel in its place. `live` needs both pinned htmx files to be served.
+/// `origin` is the validated origin the page was asked from, for its content policy.
+pub fn with_jobs(move response: http.Response, panel: JobsPanel, live: bool, origin: str) -> http.Response {
+    let scripted = if response.body is .Text(markup) { markup.contains("src=\"/htmx.min.js\"") } else { false }
+    let covers = if response.body is .Text(markup) { markup.contains("src=\"/komga/cover?") } else { false }
+    let streams = if response.body is .Text(markup) { markup.contains("src=\"/sse.js\"") } else { false }
+    let head = if !live { "" }
+        else if scripted { WS_TAG.clone() }
+        else { "${HTMX_CORE_TAGS}${WS_TAG}" }
+    let page = panel_markup(panel, live, true)
+    let filled_page = filled(move response, panel_markup(panel, live, false), page, head)
+    if !live && !streams {
+        return filled_page.with_header("Content-Security-Policy", content_policy(origin, if scripted { "'self'" } else { "" }, covers))
+    }
+    let socket = if live { " ${origin}/ws.js" } else { "" }
+    let sse = if streams { " ${origin}/sse.js" } else { "" }
+    // Exact files, so that no other same-origin response can be loaded as a script.
+    let scripts = "${origin}/htmx.min.js${socket}${sse}"
+    filled_page.with_header("Content-Security-Policy", content_policy(origin, scripts, covers))
+}

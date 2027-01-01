@@ -1,0 +1,35 @@
+namespace inkpipe.convert
+
+/// One feature's share of the handlers that may work outside the application lock.
+pub struct Lane {
+    /// Requests with the same name share the lane. Each feature uses its own.
+    pub name: str,
+    /// Requests working at once.
+    pub running: u64,
+    /// Further requests that may wait for one of those to finish. The lane never holds more
+    /// than `running + waiting`.
+    pub waiting: u64 = 0,
+    /// Longest such wait, at most ten seconds. Then the request is refused.
+    pub wait_ms: u64 = 0,
+}
+
+/// Lets other features answer chosen routes outside the application lock, because they wait
+/// on the network. Such requests run on several handler threads at once: at most
+/// `Lane.running` per lane, and `Limits.unlocked` running or waiting in all lanes together.
+///
+/// Features stack, as `http.App` layers do: each claims its own routes and passes the rest
+/// to the layer beneath, down to `NoUnlocked`.
+pub service Unlocked {
+    /// Asked for every ordinary request, `HEAD` and refused methods included. `path` has no
+    /// query. Keep it cheap: no I/O.
+    fn lane(method: http.Method, path: str) -> Option<Lane>
+    /// The answer when a claimed request gets no slot: a `503` in the form the route's
+    /// client reads.
+    fn busy(req: http.Request) -> http.Response
+}
+
+/// The bottom of the stack. Everything stays under the application lock.
+pub layer NoUnlocked: Unlocked {
+    fn lane(_method: http.Method, _path: str) -> Option<Lane> { .None }
+    fn busy(_req: http.Request) -> http.Response { http.Response.status(503) }
+}

@@ -1,0 +1,19 @@
+Package {
+    name: "inkpipe.download"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "inkpipe.telegram", allow_ffi: true, caps: [.Clock, .Fs, .Process, .Net, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.convert", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.delivery", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.discovery", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.domain", caps: [] }
+        Dep { name: "inkpipe.fetch", caps: [.Clock, .Fs, .Process] }
+        Dep { name: "inkpipe.jobs", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "inkpipe.kcc", caps: [.Clock, .Fs, .Process, .Random] }
+        Dep { name: "inkpipe.settings", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

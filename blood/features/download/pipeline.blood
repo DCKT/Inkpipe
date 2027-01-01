@@ -1,0 +1,333 @@
+namespace inkpipe.download
+
+pub const MAX_BATCH: u64 = 16
+priv const BATCH_PLACES: u64 = 4
+priv const MAX_JOB_BYTES: u64 = 4_294_967_296
+
+pub struct Item { pub title: str, pub link: str }
+
+pub struct Completion {
+    pub client: inkpipe.telegram.Client,
+    pub recipient: inkpipe.domain.TelegramConfig,
+    pub title: str,
+}
+
+pub struct Batch {
+    pub items: Vec<(inkpipe.domain.JobId, str)>,
+    pub key: str,
+    pub copyparty: inkpipe.domain.CopypartyConfig,
+    pub destination: inkpipe.delivery.Destination,
+    pub converter: Option<inkpipe.kcc.Options>,
+    pub secrets: Vec<str> = [],
+    pub completion: Option<Completion> = .None,
+}
+
+priv struct Work {
+    batches: Vec<Batch> = [],
+    outstanding: u64 = 0,
+    stopped: bool = false,
+}
+
+priv struct Magnet { id: u64, key: str }
+
+/// Four batches including the one running. A separate worker owns provider I/O and
+/// completes or cancels every job it started before this intake is closed.
+pub linear struct Intake {
+    priv work: std.sync.Shared<std.sync.Mutex<Work>>,
+    priv queue: std.sync.Shared<std.sync.Mutex<Option<inkpipe.kcc.Queue>>>,
+    priv magnet: std.sync.Shared<std.sync.Mutex<Option<Magnet>>>,
+}
+
+pub fn Intake.new() -> Intake {
+    Intake { work: std.sync.Shared.new_mutex(Work {}), queue: std.sync.Shared.new_mutex(Option<inkpipe.kcc.Queue>.None), magnet: std.sync.Shared.new_mutex(Option<Magnet>.None) }
+}
+
+pub fn Intake.share(intake: Intake) -> Intake {
+    Intake { work: intake.work.share(), queue: intake.queue.share(), magnet: intake.magnet.share() }
+}
+
+pub fn Intake.release(move intake: Intake) {
+    let Intake { work, queue, magnet } = move intake
+    std.sync.Shared.release_mutex(move work)
+    std.sync.Shared.release_mutex_with(move queue) { move held =>
+        if (move held) is .Some(value) { inkpipe.kcc.Queue.close(move value) }
+    }
+    std.sync.Shared.release_mutex(move magnet)
+}
+
+pub fn Intake.set_queue(intake: Intake, move queue: inkpipe.kcc.Queue) {
+    let prior = intake.queue.with_mutex { mut held => std.mem.replace(mut held, .Some(move queue)) }
+    if (move prior) is .Some(old) { inkpipe.kcc.Queue.close(move old) }
+}
+
+pub fn Intake.reserve(intake: Intake) -> bool {
+    intake.work.with_mutex { mut work =>
+        if work.stopped || work.outstanding >= BATCH_PLACES { return false }
+        work.outstanding += 1
+        true
+    }
+}
+
+pub fn Intake.release_place(intake: Intake) {
+    intake.work.with_mutex { mut work => work.outstanding -= 1 }
+}
+
+/// The request handler owns a reservation until registering either commits or fails.
+pub fn Intake.commit(intake: Intake, move batch: Batch) {
+    intake.work.with_mutex { mut work => work.batches.push(move batch) }
+}
+
+pub fn Intake.stop(intake: Intake) {
+    intake.work.with_mutex { mut work => work.stopped = true }
+}
+
+/// Call after joining the worker. A cancelled operation can leave one known magnet;
+/// give the provider a short opportunity to remove it outside the cancelled scope.
+pub fn Intake.cleanup(intake: Intake, provider: Provider) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let magnet = intake.magnet.with_mutex { mut held => std.mem.replace(mut held, .None) }
+    if magnet is .Some(remote) {
+        let short = provider.clone()
+        short.timeout_ms = std.num.min<u64>(short.timeout_ms, 2000)
+        if !delete(short, remote.key, remote.id) { std.sys.Stdio.eprintln("AllDebrid magnet cleanup failed during shutdown") }
+    }
+}
+
+pub fn work(intake: Intake, data: str, provider: Provider)
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() {
+        let batch = intake.work.with_mutex { mut work =>
+            if work.stopped { return Option<Batch>.None }
+            try { .Some(work.batches.remove(0)?) } catch { NotFound => .None }
+        }
+        if batch is .Some(ready) {
+            run_batch(intake, data, provider, ready)
+            intake.release_place()
+        } else {
+            try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => return }
+        }
+    }
+}
+
+priv fn mark_failed(id: inkpipe.domain.JobId, reason: str) needs { inkpipe.jobs.Jobs, std.sys.Stdio } {
+    if std.tasks.scope_cancelled() { return }
+    try {
+        let _ = inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(.Failed), error: .Some(.Some(reason.clone())) })?
+    } catch { _ => std.sys.Stdio.eprintln("Could not mark download job ${id.value} failed") }
+}
+
+priv fn advance(id: inkpipe.domain.JobId, stage: inkpipe.store.JobStage, percent: u64, warning: Option<str> = .None)
+    needs { inkpipe.jobs.Jobs } fails { Failure } {
+    if std.tasks.scope_cancelled() { fail Failure.Failed { message: "Download cancelled by server shutdown" } }
+    let active = try { inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { stage: .Some(stage), progress: .Some(percent.to_f64()),
+        error: warning.clone().map({ move text => Option<str>.Some(move text) }) })? }
+        catch { _ => fail Failure.Failed { message: "Could not update the download job" } }
+    if !active { fail Failure.Failed { message: "Download job was cleared" } }
+}
+
+priv fn progress(id: inkpipe.domain.JobId, percent: u64) -> bool needs { inkpipe.jobs.Jobs } {
+    if std.tasks.scope_cancelled() { return false }
+    try { inkpipe.jobs.Jobs.update(id, inkpipe.store.JobUpdate { progress: .Some(percent.to_f64()) })? } catch {
+        inkpipe.jobs.JobFailure.Busy | inkpipe.jobs.JobFailure.Unavailable | inkpipe.jobs.JobFailure.NotOwner => false,
+    }
+}
+
+priv fn skip_message(count: u64) -> str {
+    if count == 1 { "Rust KCC skipped 1 page" } else { "Rust KCC skipped ${count} pages" }
+}
+
+priv fn run_batch(intake: Intake, data: str, provider: Provider, batch: Batch)
+    needs { inkpipe.settings.Settings, inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if std.tasks.scope_cancelled() { return }
+    let problem = try {
+        inkpipe.delivery.prepare_destination(batch.copyparty, batch.destination, provider.delivery)?
+        Option<str>.None
+    } catch { error => .Some(inkpipe.delivery.delivery_message(error)) }
+    for (id, link) in batch.items.view_of() {
+        if std.tasks.scope_cancelled() { return }
+        let success = if problem is .Some(reason) {
+            mark_failed(id, reason)
+            false
+        } else {
+            try {
+                let skipped = run_release(intake, data, provider, batch, id, link)?
+                let warning: Option<str> = if skipped > 0 { .Some(skip_message(skipped)) } else { .None }
+                advance(id, .Done, 100, warning)?
+                true
+            } catch { error => { mark_failed(id, message(error)); false } }
+        }
+        if !std.tasks.scope_cancelled() && batch.completion is .Some(outcome) {
+            inkpipe.telegram.send_download_outcome(outcome.client, outcome.recipient, outcome.title, success) ?? ()
+        }
+    }
+}
+
+priv fn clean_magnet(intake: Intake, provider: Provider)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    if std.tasks.scope_cancelled() { return }
+    let .Some(remote) = intake.magnet.with_mutex { magnet => magnet.clone() } else { return }
+    let removed = delete(provider, remote.key, remote.id)
+    if std.tasks.scope_cancelled() && !removed { return }
+    intake.magnet.with_mutex { mut magnet => magnet = .None }
+    if !removed { std.sys.Stdio.eprintln("AllDebrid magnet cleanup failed") }
+}
+
+priv fn run_release(intake: Intake, data: str, provider: Provider, batch: Batch, id: inkpipe.domain.JobId, link: str)
+    -> u64 needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    advance(id, .Uploading, 50)?
+    defer clean_magnet(intake, provider)
+    let saved = save(provider, batch.key, link, { remote =>
+        intake.magnet.with_mutex { mut magnet => magnet = .Some(Magnet { id: remote, key: batch.key.clone() }) }
+    })?
+    if !saved.ready { wait_ready(provider, batch.key, id, saved.id)? }
+    let files = magnet_files(provider, batch.key, saved.id)?
+    let dir = try { inkpipe.delivery.open_job_dir(data, id)? } catch { _ => fail Failure.Failed { message: "Could not open private job storage" } }
+    defer {
+        if !inkpipe.delivery.JobDir.remove(move dir) { std.sys.Stdio.eprintln("Could not remove scratch files for download job ${id.value}") }
+    }
+    let downloaded = get_files(provider, batch, id, dir.path(), files.view_of())?
+    let output_root = "${dir.path()}/outputs"
+    let (outputs, skipped) = convert_files(intake, batch.converter, id, output_root, downloaded.view_of())?
+    if batch.copyparty.url.trim() != "" { deliver(provider, batch, id, outputs.view_of())? }
+    skipped
+}
+
+priv fn wait_ready(provider: Provider, key: str, id: inkpipe.domain.JobId, magnet: u64)
+    needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+    let until = std.sys.Clock.now() + std.num.min<u64>(provider.readiness_ms, 3_600_000) * 1_000_000
+    while std.sys.Clock.now() < until {
+        advance(id, .DebridProcessing, 50)?
+        let status = magnet_status(provider, key, magnet)?
+        if status == 4 { return }
+        if status >= 5 { fail Failure.Status { message: "AllDebrid magnet failed (status ${status})" } }
+        let wait = std.num.min<u64>(std.num.max<u64>(provider.poll_ms, 1), 3000)
+        try { std.tasks.sleep(std.time.millis(wait.to_i64()))? } catch { _ => fail Failure.Failed { message: "Download cancelled" } }
+    }
+    fail Failure.Status { message: "AllDebrid magnet did not become ready in time" }
+}
+
+priv struct LocalFile { path: str, name: str }
+
+priv fn safe_name(raw: str, fallback: str, secrets: [str]) -> str {
+    let name = raw.replace("\\", "/")
+    let name = std.path.file_name(name) ?? ""
+    let name = redact(name, secrets)
+    let shortened = name[0..name.floor_char_boundary(std.num.min<u64>(name.len(), 200))].clone()
+    if shortened == "" || inkpipe.delivery.file_name_fault(shortened).is_some() {
+        return fallback.clone()
+    }
+    shortened
+}
+
+pub fn redact(raw: str, secrets: [str]) -> str {
+    let clean = raw.clone()
+    for secret in secrets {
+        if secret != "" { clean = clean.replace(secret, "…") }
+    }
+    clean
+}
+
+priv fn get_files(provider: Provider, batch: Batch, id: inkpipe.domain.JobId, root: str, files: [FileLink])
+    -> Vec<LocalFile> needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+    let local = Vec<LocalFile>.new()
+    let used = 0u64
+    for i in 0..files.len {
+        advance(id, .Downloading, i * 100 / files.len)?
+        let opened = unlock(provider, batch.key, files[i].link)?
+        let fallback = safe_name(files[i].name, "download-${i + 1}", batch.secrets.view_of())
+        let name = safe_name(opened.name, fallback, batch.secrets.view_of())
+        let subdir = "${root}/file-${i + 1}"
+        try { std.sys.Fs.create_dir_mode(subdir, 0o700)? } catch { _ => fail Failure.Failed { message: "Could not allocate private download storage" } }
+        let path = "${subdir}/${name}"
+        let options = provider.transfer.clone()
+        options.max_bytes = std.num.min<u64>(options.max_bytes, MAX_JOB_BYTES - used)
+        if options.max_bytes == 0 || opened.size > options.max_bytes { fail Failure.Failed { message: "The download is too large" } }
+        let result = try { inkpipe.fetch.http_download(
+            inkpipe.fetch.HttpDownload { url: opened.url.clone(), headers: [], path: path.clone() }, options,
+            { percent => let _ = progress(id, (i * 100 + percent) / files.len) },
+        )? } catch {
+            inkpipe.fetch.HttpError.BodyTooLarge => fail Failure.Failed { message: "The download is too large" },
+            _ => fail Failure.Failed { message: "Could not download an AllDebrid file" },
+        }
+        if result.status < 200 || result.status >= 300 || result.size == 0 || (opened.size > 0 && result.size != opened.size) {
+            fail Failure.Failed { message: "AllDebrid sent an incomplete file or refused the download" }
+        }
+        used += result.size
+        local.push(LocalFile { path: move path, name: move name })
+    }
+    advance(id, .Downloading, 100)?
+    local
+}
+
+priv fn extension(name: str) -> str { std.text.ascii_lower_str(std.path.extension(name) ?? "") }
+
+priv fn by_type(files: [LocalFile], allowed: [str]) -> Vec<LocalFile> {
+    let out = Vec<LocalFile>.new()
+    for file in files {
+        let kind = extension(file.name)
+        for supported in allowed {
+            if kind == supported { out.push(file.clone()); break }
+        }
+    }
+    out
+}
+
+priv fn convert_files(intake: Intake, options: Option<inkpipe.kcc.Options>, id: inkpipe.domain.JobId, output: str, files: [LocalFile])
+    -> (Vec<LocalFile>, u64) needs { inkpipe.jobs.Jobs, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let ebooks = by_type(files, ["epub"])
+    if ebooks.len() > 0 { return (ebooks, 0) }
+    let archives = by_type(files, ["cbz", "cbr", "zip", "rar"])
+    if archives.len() == 0 { return (by_type(files, ["pdf"]), 0) }
+    advance(id, .Converting, 0)?
+    let .Some(chosen) = options else { fail Failure.Failed { message: "Select supported converter options in Settings" } }
+    let held = intake.queue.with_mutex { queue =>
+        match queue { .Some(found) => Option<inkpipe.kcc.Queue>.Some(found.share()), .None => Option<inkpipe.kcc.Queue>.None }
+    }
+    let .Some(queue) = move held else { fail Failure.Failed { message: "The Rust converter is not configured" } }
+    defer inkpipe.kcc.Queue.close(move queue)
+    try { std.sys.Fs.create_dir_mode(output, 0o700)? } catch { _ => fail Failure.Failed { message: "Could not allocate conversion storage" } }
+    let converted = Vec<LocalFile>.new()
+    let skipped = 0u64
+    for i in 0..archives.len() {
+        advance(id, .Converting, i * 100 / archives.len())?
+        let .Ok(book) = queue.convert_book(archives[i].path, chosen) else { fail Failure.Failed { message: "The Rust converter could not convert an archive" } }
+        let count = book.skipped.len()
+        if count > 0 {
+            skipped += count
+            std.sys.Stdio.eprintln("${skip_message(count)} in download job ${id.value}")
+        }
+        defer { std.sys.Fs.remove_tree(book.directory) ?? () }
+        let name = std.path.file_name(book.path) ?? fail Failure.Failed { message: "The converter returned an invalid output name" }
+        let path = "${output}/${i + 1}-${name}"
+        try { std.sys.Fs.rename(book.path, path)? } catch { _ => fail Failure.Failed { message: "Could not retain the converted book" } }
+        converted.push(LocalFile { path: move path, name: move name })
+    }
+    advance(id, .Converting, 100)?
+    (converted, skipped)
+}
+
+priv fn deliver(provider: Provider, batch: Batch, id: inkpipe.domain.JobId, files: [LocalFile])
+    needs { inkpipe.jobs.Jobs, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Failure } {
+    for i in 0..files.len {
+        advance(id, .UploadingCopyparty, i * 100 / files.len)?
+        let file = files[i]
+        let uploaded = try { inkpipe.delivery.upload_file(batch.copyparty, batch.destination.folder, file.path, file.name, provider.delivery,
+            { percent => let _ = progress(id, (i * 100 + percent) / files.len) })? } catch {
+            error => fail Failure.Failed { message: inkpipe.delivery.delivery_message(error) },
+        }
+        if uploaded is .Elsewhere { file: _ } {
+            fail Failure.Failed { message: "Copyparty stored the book outside the requested folder. Check Copyparty before trying again" }
+        }
+    }
+}
+
+test "download intake bounds pending batches and closes admission on stop" {
+    let intake = Intake.new()
+    defer Intake.release(move intake)
+    for _ in 0..BATCH_PLACES { assert intake.reserve() }
+    assert !intake.reserve()
+    intake.release_place()
+    assert intake.reserve()
+    intake.stop()
+    intake.release_place()
+    assert !intake.reserve()
+}

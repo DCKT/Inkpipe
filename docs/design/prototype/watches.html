@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Watches · Inkpipe</title>
+    <link rel="stylesheet" href="inkpipe.css" />
+  </head>
+  <body data-stock="watches">
+    <a class="skip rev" href="#content">Skip to content</a>
+    <header class="top" data-stock="overview">
+      <a class="brand" href="index.html">Inkpipe</a>
+      <button class="jobs-button" type="button" popovertarget="jobs">
+        Jobs <span class="count">3</span>
+      </button>
+    </header>
+    <nav class="edge" aria-label="Main">
+      <a href="overview.html" data-stock="overview"
+        ><b>Overview</b><span lang="ja" aria-hidden="true">目次</span></a
+      >
+      <a href="search.html" data-stock="search"
+        ><b>Search</b><span lang="ja" aria-hidden="true">検索</span></a
+      >
+      <a href="latest.html" data-stock="latest"
+        ><b>Latest</b><span lang="ja" aria-hidden="true">新着</span></a
+      >
+      <a href="convert.html" data-stock="convert"
+        ><b>Convert</b><span lang="ja" aria-hidden="true">変換</span></a
+      >
+      <a href="library.html" data-stock="library"
+        ><b>Library</b><span lang="ja" aria-hidden="true">本棚</span></a
+      >
+      <a href="watches.html" data-stock="watches" aria-current="page"
+        ><b>Watches</b><span lang="ja" aria-hidden="true">監視</span
+        ><span class="count">3<span class="vh"> unread alerts</span></span></a
+      >
+      <a href="settings.html" data-stock="settings"
+        ><b>Settings</b><span lang="ja" aria-hidden="true">設定</span></a
+      >
+    </nav>
+    <section class="jobs" id="jobs" popover data-stock="overview" aria-label="Jobs">
+      <header>
+        <h2>Jobs</h2>
+        <span lang="ja" aria-hidden="true">進行</span>
+      </header>
+      <h3>Active <span class="count">3</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Midnight Tram 86 v12</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="run"></i><i></i>
+          </div>
+          <p class="stage"><span>Converting to EPUB</span><span class="num">2 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">塩の台所 第4巻</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="now" style="--done: 62%"></i><i></i
+            ><i></i>
+          </div>
+          <p class="stage"><span>Downloading, 62%</span><span class="num">4 min</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Les Cartographes du Brouillard T03</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="run"></i><i></i><i></i><i></i>
+          </div>
+          <p class="stage"><span>Debrid processing</span><span class="num">11 min</span></p>
+        </li>
+      </ul>
+      <h3>Finished <span class="count">2</span></h3>
+      <ul>
+        <li class="job">
+          <p class="name">Orbital Laundry v06</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="was"></i><i class="was"></i
+            ><i class="was"></i>
+          </div>
+          <p class="stage"><span>Done</span><span class="num">14:02</span></p>
+        </li>
+        <li class="job">
+          <p class="name">Gravel &amp; Honey v08</p>
+          <div class="line5" aria-hidden="true">
+            <i class="was"></i><i class="was"></i><i class="bad"></i><i></i><i></i>
+          </div>
+          <p class="stage">
+            <span>Failed: no comic files in the download</span><span class="num">13:40</span>
+          </p>
+        </li>
+      </ul>
+      <details>
+        <summary>Clear finished</summary>
+        <p>Remove 2 finished jobs from this list?</p>
+        <form action="jobs.html"><button class="button small">Remove 2</button></form>
+      </details>
+    </section>
+    <main id="content" tabindex="-1">
+      <div class="mast">
+        <h1>Watches</h1>
+        <span class="ja screen" lang="ja" aria-hidden="true">監視</span>
+      </div>
+      <div class="bar">
+        <p><strong>4 watches</strong>, 3 unread alerts</p>
+        <a class="button end" href="watch.html#edit">Create a watch</a>
+      </div>
+      <div style="border-top: var(--rule) solid var(--ink)">
+        <article class="watch">
+          <div>
+            <h2><a href="watch.html">Lighthouse Keeper, new volumes</a></h2>
+            <p style="margin-top: 0.5rem"><span class="unread rev">2 unread</span></p>
+            <p class="facts" style="margin-top: 0.6rem">
+              <span>Searches “lighthouse keeper apprentice”</span><span>Every hour</span
+              ><span>Downloads to manga/lighthouse-keepers-apprentice</span>
+            </p>
+          </div>
+          <div>
+            <p class="vh">Title filter: any of v07, v08, 第07巻, 第08巻 and all of Digital</p>
+            <div class="pipe" aria-hidden="true">
+              <span class="word">Title</span
+              ><span class="gate"
+                ><span>v07</span><span>v08</span><span>第07巻</span><span>第08巻</span></span
+              ><span class="gate all"><span>Digital</span></span
+              ><span class="word">Alert</span>
+            </div>
+          </div>
+          <div class="actions">
+            <a class="button small" href="watch.html">Read alerts</a
+            ><button class="button line small">Run now</button
+            ><button class="button line small">Pause</button
+            ><a class="button line small" href="watch.html#edit">Edit</a>
+          </div>
+        </article>
+        <article class="watch">
+          <div>
+            <h2><a href="watch.html">Tsubame releases</a></h2>
+            <p style="margin-top: 0.5rem"><span class="unread rev">1 unread</span></p>
+            <p class="facts" style="margin-top: 0.6rem">
+              <span>Searches “tsubame digital”</span><span>Every 6 hours</span
+              ><span>Saves matches to AllDebrid</span>
+            </p>
+          </div>
+          <div>
+            <p class="vh">
+              Title filter: all of Tsubame, 2026 and any of Laundry, Tram, Kitchen, Garage
+            </p>
+            <div class="pipe" aria-hidden="true">
+              <span class="word">Title</span
+              ><span class="gate all"><span>Tsubame</span><span>2026</span></span
+              ><span class="gate"
+                ><span>Laundry</span><span>Tram</span><span>Kitchen</span><span>Garage</span></span
+              ><span class="word">Alert</span>
+            </div>
+          </div>
+          <div class="actions">
+            <a class="button small" href="watch.html">Read alerts</a
+            ><button class="button line small">Run now</button
+            ><button class="button line small">Pause</button
+            ><a class="button line small" href="watch.html#edit">Edit</a>
+          </div>
+        </article>
+        <article class="watch">
+          <div>
+            <h2><a href="watch.html">狸の休日</a></h2>
+
+            <p class="facts" style="margin-top: 0.6rem">
+              <span>Searches “狸の休日”</span><span>Every day</span
+              ><span>Downloads to manga/tanuki</span>
+            </p>
+          </div>
+          <div><p class="soft">No filter. Every result for this search matches.</p></div>
+          <div class="actions">
+            <button class="button line small">Run now</button
+            ><button class="button line small">Pause</button
+            ><a class="button line small" href="watch.html#edit">Edit</a>
+          </div>
+        </article>
+        <article class="watch paused">
+          <div>
+            <h2><a href="watch.html">Cartographes, version française</a></h2>
+
+            <p class="facts" style="margin-top: 0.6rem">
+              <span>Searches “cartographes du brouillard”</span><span>Paused</span
+              ><span>Saves matches to AllDebrid</span>
+            </p>
+          </div>
+          <div>
+            <p class="vh">Title filter: any of FR, Numérique</p>
+            <div class="pipe" aria-hidden="true">
+              <span class="word">Title</span
+              ><span class="gate"><span>FR</span><span>Numérique</span></span
+              ><span class="word">Alert</span>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="button line small">Run now</button
+            ><button class="button line small">Resume</button
+            ><a class="button line small" href="watch.html#edit">Edit</a>
+          </div>
+        </article>
+      </div>
+    </main>
+  </body>
+</html>

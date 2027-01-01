@@ -1,0 +1,245 @@
+namespace inkpipe.convert
+
+enum Phase {
+    /// A reserved slot. Invisible to readers until the upload is accepted.
+    Uploading,
+    Queued,
+    Running,
+    Done { path: str, filename: str, mime: str },
+    Failed { message: str },
+}
+
+fn Phase.active(phase: Phase) -> bool {
+    phase is .Uploading || phase is .Queued || phase is .Running
+}
+
+struct Job {
+    id: str,
+    number: u64,
+    phase: Phase = .Uploading,
+    /// Progress lines, in order. Readers replay them before the terminal event.
+    messages: Vec<str> = [],
+    input_dir: str,
+    output_dir: str = "",
+    /// Query string that reopens the form with this job's choices.
+    retry: str = "",
+    finished_ns: u64 = 0,
+    /// Open event streams following this job.
+    watchers: u64 = 0,
+}
+
+struct Registry {
+    jobs: Vec<Job> = [],
+    /// Jobs that left the table while streams still follow them. Holds no files, and no
+    /// request can find them by ID.
+    retired: Vec<Job> = [],
+    sequence: u64 = 0,
+}
+
+struct Snapshot {
+    phase: Phase,
+    messages: Vec<str>,
+    retry: str,
+}
+
+/// Directories belonging to a job that left the registry. The caller removes them.
+struct Leftover {
+    input_dir: str,
+    output_dir: str,
+}
+
+fn Leftover.remove(leftover: Leftover) needs { std.sys.Fs } {
+    let _ = remove_quiet(leftover.input_dir)
+    let _ = remove_quiet(leftover.output_dir)
+}
+
+/// Best effort: what survives here is swept at the next start.
+fn remove_quiet(dir: str) -> bool needs { std.sys.Fs } {
+    if dir == "" { return true }
+    try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { kind, .. } => kind is .NotFound }
+}
+
+fn leftover(job: Job) -> Leftover {
+    Leftover { input_dir: job.input_dir.clone(), output_dir: job.output_dir.clone() }
+}
+
+fn Registry.index(registry: Registry, id: str) -> Option<u64> {
+    for at in 0..registry.jobs.len() {
+        if registry.jobs[at].id == id { return .Some(at) }
+    }
+    .None
+}
+
+fn Registry.numbered(registry: Registry, number: u64) -> Option<u64> {
+    for at in 0..registry.jobs.len() {
+        if registry.jobs[at].number == number { return .Some(at) }
+    }
+    .None
+}
+
+fn Registry.take(mut registry: Registry, at: u64) -> Leftover {
+    let gone = leftover(registry.jobs[at])
+    let kept: Vec<Job> = []
+    let index = 0u64
+    for job in move std.mem.take(mut registry.jobs) {
+        if index != at { kept.push(move job) }
+        else if job.watchers > 0 { registry.retired.push(move job) }
+        index += 1
+    }
+    registry.jobs = move kept
+    gone
+}
+
+/// Claim capacity before reading an upload. A full table drops its oldest failure,
+/// which holds no files.
+fn Registry.reserve(mut registry: Registry, id: str, input_dir: str, limits: Limits) -> Result<u64, Refusal> {
+    let pending = refusal(503, "Too many conversions are pending. Try again shortly.")
+    let active = 0u64
+    let finished = false
+    let failed: Option<u64> = .None
+    for at in 0..registry.jobs.len() {
+        if registry.jobs[at].phase.active() { active += 1 }
+        else if registry.jobs[at].phase is .Done { .. } { finished = true }
+        else if failed is .None { failed = .Some(at) }
+    }
+    if active > limits.queue_capacity { return .Err(pending) }
+    if registry.jobs.len() >= limits.max_jobs {
+        let .Some(at) = failed else {
+            return .Err(if finished {
+                refusal(503, "Too many finished books are waiting for download. Download one, or wait for one to expire.")
+            } else { pending })
+        }
+        let _ = registry.take(at)
+    }
+    registry.sequence += 1
+    let number = registry.sequence
+    registry.jobs.push(Job { id: id.clone(), number, input_dir: input_dir.clone() })
+    .Ok(number)
+}
+
+fn Registry.abandon(mut registry: Registry, number: u64) {
+    if registry.numbered(number) is .Some(at) { let _ = registry.take(at) }
+}
+
+fn Registry.queued(mut registry: Registry, number: u64, retry: str) {
+    let .Some(at) = registry.numbered(number) else { return }
+    registry.jobs[at].phase = .Queued
+    registry.jobs[at].retry = retry.clone()
+    registry.jobs[at].messages.push("Queued")
+}
+
+fn Registry.started(mut registry: Registry, number: u64) {
+    let .Some(at) = registry.numbered(number) else { return }
+    if !(registry.jobs[at].phase is .Queued) { return }
+    registry.jobs[at].phase = .Running
+    registry.jobs[at].messages.push("Conversion started")
+}
+
+/// Record the one terminal state. Returns the directories that are no longer needed.
+fn Registry.finish(
+    mut registry: Registry,
+    number: u64,
+    move phase: Phase,
+    message: str,
+    output_dir: str,
+    now: u64,
+) -> Leftover {
+    let .Some(at) = registry.numbered(number) else {
+        return Leftover { input_dir: "", output_dir: output_dir.clone() }
+    }
+    registry.jobs[at].phase = move phase
+    registry.jobs[at].finished_ns = now
+    registry.jobs[at].output_dir = output_dir.clone()
+    if message != "" { registry.jobs[at].messages.push(message.clone()) }
+    let input_dir = registry.jobs[at].input_dir.clone()
+    registry.jobs[at].input_dir = ""
+    Leftover { input_dir, output_dir: "" }
+}
+
+fn Job.view(job: Job) -> Snapshot {
+    Snapshot { phase: job.phase.clone(), messages: job.messages.clone(), retry: job.retry.clone() }
+}
+
+fn Registry.snapshot(registry: Registry, id: str) -> Option<Snapshot> {
+    let .Some(at) = registry.index(id) else { return .None }
+    if registry.jobs[at].phase is .Uploading { return .None }
+    .Some(registry.jobs[at].view())
+}
+
+/// Follow a job by ID. The number keeps reading it after another client takes the book.
+fn Registry.watch(mut registry: Registry, id: str) -> Option<u64> {
+    let .Some(at) = registry.index(id) else { return .None }
+    if registry.jobs[at].phase is .Uploading { return .None }
+    registry.jobs[at].watchers += 1
+    .Some(registry.jobs[at].number)
+}
+
+fn Registry.watched(registry: Registry, number: u64) -> Option<Snapshot> {
+    if registry.numbered(number) is .Some(at) { return .Some(registry.jobs[at].view()) }
+    for job in registry.retired {
+        if job.number == number { return .Some(job.view()) }
+    }
+    .None
+}
+
+fn Registry.unwatch(mut registry: Registry, number: u64) {
+    if registry.numbered(number) is .Some(at) {
+        registry.jobs[at].watchers -= 1
+        return
+    }
+    let kept: Vec<Job> = []
+    for job in move std.mem.take(mut registry.retired) {
+        if job.number == number {
+            if job.watchers == 1 { continue }
+            job.watchers -= 1
+        }
+        kept.push(move job)
+    }
+    registry.retired = move kept
+}
+
+struct Book {
+    path: str,
+    filename: str,
+    mime: str,
+    directory: str,
+}
+
+enum Claim {
+    Missing,
+    NotReady,
+    Taken(Book),
+}
+
+/// Remove a finished job and hand its files to one caller. Later claims find nothing.
+fn Registry.claim(mut registry: Registry, id: str) -> Claim {
+    let .Some(at) = registry.index(id) else { return .Missing }
+    match registry.jobs[at].phase.clone() {
+        .Uploading => .Missing,
+        .Done { path, filename, mime } => {
+            let gone = registry.take(at)
+            .Taken(Book { path, filename, mime, directory: gone.output_dir })
+        },
+        _ => .NotReady,
+    }
+}
+
+fn Registry.expire(mut registry: Registry, now: u64, ttl_ns: u64) -> Vec<Leftover> {
+    let gone: Vec<Leftover> = []
+    let at = 0u64
+    while at < registry.jobs.len() {
+        let finished = registry.jobs[at].finished_ns
+        if !registry.jobs[at].phase.active() && now >= finished && now - finished >= ttl_ns {
+            gone.push(registry.take(at))
+        } else {
+            at += 1
+        }
+    }
+    gone
+}
+
+fn Registry.clear(mut registry: Registry) -> Vec<Leftover> {
+    let gone: Vec<Leftover> = []
+    while registry.jobs.len() > 0 { gone.push(registry.take(0)) }
+    gone
+}

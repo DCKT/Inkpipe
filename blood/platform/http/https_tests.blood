@@ -1,0 +1,99 @@
+namespace inkpipe.platform.http
+
+test "HTTPS rejects cleartext URLs and reports a stalled handshake timeout" {
+    provide { std.sys.Net.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let invalid = try { let _ = https_get("http://127.0.0.1/")?; false } catch {
+            HttpsError.InvalidOptions => true,
+            err => fail err,
+        }
+        assert invalid
+        // The listener completes TCP handshakes but never sends TLS bytes.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let start = std.sys.Clock.now()
+        let timed_out = try {
+            let _ = https_get("https://127.0.0.1:${port}/", HttpsOptions { timeout_ms: 100 })?
+            false
+        } catch {
+            HttpsError.Timeout => true,
+            err => fail err,
+        }
+        assert timed_out && std.sys.Clock.now() - start < 2_000_000_000
+    }
+}
+
+test "HTTPS validates a TLS certificate and bounds response bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-https")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let cert = temp.join("cert.pem")?
+        let key = temp.join("key.pem")?
+        let generate = std.sys.command("openssl")
+        generate.args = [
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+            "-out", cert.clone(), "-keyout", key.clone(),
+        ]
+        generate.timeout_ns = 10_000_000_000
+        let _ = std.sys.Process.run(generate)?
+        let serve = std.sys.command("openssl")
+        serve.args = ["s_server", "-accept", "127.0.0.1:0", "-4", "-cert", cert.clone(), "-key", key.clone(), "-www", "-ign_eof"]
+        serve.timeout_ns = 20_000_000_000
+        let server = std.sys.spawn_io(serve, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        defer server.abort()
+        let output = std.bytes.Bytes.new()
+        let ready = b"ACCEPT 127.0.0.1:"
+        let port: str = loop {
+            let at = std.bytes.find(output.view_of(), 0, output.len(), ready)
+            if at < output.len() {
+                let from = at + ready.len
+                let end = std.bytes.find(output.view_of(), from, output.len(), b"\n")
+                if end < output.len() { break output.to_str_range(from, end) ?? fail std.sys.io(.Invalid, "OpenSSL port") }
+            }
+            if server.read_stdout_within(mut output, 2_000_000_000)? == 0 || output.len() > 4096 {
+                fail std.sys.io(.Invalid, "OpenSSL failed to announce its loopback port")
+            }
+        }
+        let url = "https://localhost:${port}/"
+        let untrusted = try { let _ = https_get(url)?; false } catch {
+            HttpsError.UntrustedCertificate => true,
+            err => fail err,
+        }
+        assert untrusted
+        let response = https_get(url, HttpsOptions { ca_file: .Some(cert.clone()) })?
+        assert response.status == 200 && response.body.len() > 32
+        let wrong_host = try {
+            let _ = https_get("https://127.0.0.1:${port}/", HttpsOptions { ca_file: .Some(cert.clone()) })?
+            false
+        } catch {
+            HttpsError.UntrustedCertificate => true,
+            err => fail err,
+        }
+        assert wrong_host
+        let too_large = try {
+            let _ = https_get(url, HttpsOptions { ca_file: .Some(cert.clone()), max_body: 32 })?
+            false
+        } catch {
+            HttpsError.BodyTooLarge => true,
+            err => fail err,
+        }
+        assert too_large
+    }
+}
+
+test "a request that could not run is an I/O failure, not a bad reply" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            std.tasks.scope_token().cancel()
+            let outcome = try { let _ = https_get("https://127.0.0.1:1/")?; "answered" } catch {
+                std.sys.IoError { .. } => "io",
+                HttpsError.InvalidResponse => "bad reply",
+                _ => { let _ = dbg("unexpected HTTPS failure"); "other" },
+            }
+            assert outcome == "io"
+        }
+    }
+}

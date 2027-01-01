@@ -1,0 +1,130 @@
+namespace inkpipe.watcher
+
+priv const PROVIDER_LIMITS: inkpipe.discovery.ProviderLimits = inkpipe.discovery.ProviderLimits { timeout_ms: 5000 }
+
+priv layer Recording(path: str, marker: str): Notifications needs { inkpipe.db.Native, std.Unsafe, std.sys.Fs } {
+    fn committed(matches: inkpipe.watches.Matches) {
+        try {
+            let db = inkpipe.db.Connection.open_existing(path)?
+            defer inkpipe.db.Connection.close(move db)
+            let stored = inkpipe.store.list_alerts(mut db, matches.watch.id)?
+            assert matches.alerts.len() == 1 && stored.len() == 1
+            assert matches.alerts[0].id == stored[0].id
+            assert !std.sys.Fs.exists(marker)?
+            std.sys.write_text(marker, "")?
+        } catch { _ => assert false }
+    }
+}
+
+priv fn wait_for_file(path: str) needs { std.sys.Clock, std.sys.Fs } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    while !(std.sys.Fs.exists(path) ?? false) {
+        if std.sys.Clock.now() >= deadline { assert false; return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn expect_search(mut socket: http.Socket, target: str, key: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let head = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    try {
+        while std.bytes.find(head.view_of(), 0, head.len(), b"\r\n\r\n") == head.len() {
+            if socket.read(mut head, 4096, deadline)? == 0 { break }
+            assert head.len() <= 4096
+        }
+        let request = std.bytes.to_str(head.view_of()) ?? ""
+        assert request.starts_with("GET ${target}&type=search ")
+        assert std.text.ascii_lower_str(request).contains("\r\nx-api-key: ${key}\r\n")
+    } catch { _ => assert false }
+}
+
+priv fn reply(mut socket: http.Socket) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let body = r#"[{"title":"Fixture v07","guid":"fixture-v07"}]"#
+    let response = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    try { socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch { _ => assert false }
+}
+
+priv fn race_provider(listener: std.os.Fd, first_seen: str, committed: str)
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let scheduled = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer scheduled.close()
+        expect_search(mut scheduled, "/api/v1/search?query=fixture", "fixture-old")
+        std.sys.write_text(first_seen, "")?
+        let manual = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer manual.close()
+        expect_search(mut manual, "/api/v1/search?query=fixture", "fixture-old")
+        reply(mut scheduled)
+        wait_for_file(committed)
+        reply(mut manual)
+        let next = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer next.close()
+        expect_search(mut next, "/next/api/v1/search?query=changed", "fixture-new")
+        reply(mut next)
+    } catch { _ => assert false }
+}
+
+test "scheduled and manual matches race, and only the committed alert reaches the watcher sink" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-watcher-race")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = std.test.TempDir.path(temp)
+        let database = "${root}/inkpipe.db"
+        let first_seen = "${root}/scheduled-seen"
+        let committed = "${root}/committed"
+        let db = inkpipe.db.Connection.open(database)?
+        defer inkpipe.db.Connection.close(move db)
+        inkpipe.store.migrate(mut db)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let address = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let config = inkpipe.domain.AppConfig {}
+        config.prowlarr = inkpipe.domain.ProwlarrConfig { url: address.clone(), api_key: "fixture-old" }
+        inkpipe.store.save_config(mut db, config)?
+        let fields = inkpipe.store.WatchFields {
+            name: "Fixture", query: "fixture", interval_seconds: 900.0, enabled: true,
+            filter_groups: Vec<inkpipe.domain.FilterGroup>.new(),
+        }
+        let watch = inkpipe.store.create_watch(mut db, fields)?
+        let id = watch.id
+        provide { Recording(database.clone(), committed.clone()) } {
+            scope {
+                let cancel = std.tasks.scope_token()
+                let fake = fork { race_provider(listener, first_seen, committed) }
+                defer std.tasks.Task.join_ok(move fake)
+                defer cancel.cancel()
+                let schedule = Schedule.new()
+                let roster = inkpipe.store.list_enabled_watches(mut db)?
+                assert schedule.due(0.0, roster.view_of()) == .Some(id)
+                let telemetry = inkpipe.ops.Telemetry.new(.Watcher, false)
+                defer inkpipe.ops.Telemetry.close(move telemetry)
+                let manually_inserted = 0u64
+                scope {
+                    let attempt = fork { run_scheduled(database, id, PROVIDER_LIMITS, telemetry) }
+                    defer std.tasks.Task.join_ok(move attempt)
+                    wait_for_file(first_seen)
+                    let manual = inkpipe.watches.run_matches(database, id, .Manual, PROVIDER_LIMITS)?
+                    manually_inserted = manual.alerts.len()
+                }
+                assert manually_inserted == 0 && std.sys.Fs.exists(committed)?
+                schedule.finished(id, 1.0)
+
+                config.prowlarr = inkpipe.domain.ProwlarrConfig { url: "${address}/next", api_key: "fixture-new" }
+                inkpipe.store.save_config(mut db, config)?
+                let _ = inkpipe.store.update_watch(mut db, id, inkpipe.store.WatchUpdate {
+                    interval_seconds: .Some(300.0), query: .Some("changed"),
+                })?
+                let refreshed = inkpipe.store.list_enabled_watches(mut db)?
+                assert schedule.due(300.0, refreshed.view_of()) == .None
+                assert schedule.due(301.0, refreshed.view_of()) == .Some(id)
+                run_scheduled(database, id, PROVIDER_LIMITS, telemetry)
+                assert inkpipe.store.list_alerts(mut db, id)?.len() == 1
+                assert inkpipe.store.delete_watch(mut db, id)?
+                let after_delete = inkpipe.store.list_enabled_watches(mut db)?
+                assert schedule.due(601.0, after_delete.view_of()) == .None
+                assert inkpipe.store.list_alerts(mut db, id)?.is_empty()
+            }
+        }
+    }
+}

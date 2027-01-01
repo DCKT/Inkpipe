@@ -1,0 +1,286 @@
+namespace inkpipe.jobs
+
+const PANEL_REFRESH_NS: u64 = 15_000_000_000
+
+/// Tests inject shorter ones.
+@derive(Copy)
+pub struct SocketLimits {
+    /// How often a socket looks for changes. Updates closer together arrive as one.
+    pub poll_ns: u64 = 100_000_000,
+    pub ping_ns: u64 = 15_000_000_000,
+    /// A peer silent for this long, pongs included, is dropped.
+    pub idle_ns: u64 = 40_000_000_000,
+    /// A peer that does not take a message within this is dropped.
+    pub write_ns: u64 = 5_000_000_000,
+    /// How often the page socket says it is still there.
+    pub beat_ns: u64 = 5_000_000_000,
+    /// How long after a failed read the next one is tried.
+    pub retry_ns: u64 = 1_000_000_000,
+    /// Largest message accepted from a client, which has nothing to say.
+    pub message_bytes: u64 = 4096,
+}
+
+@derive(std.Json)
+struct Init {
+    @std.Json(rename: "type")
+    kind: str,
+    jobs: Vec<SocketJob>,
+}
+
+@derive(std.Json)
+struct Update {
+    @std.Json(rename: "type")
+    kind: str,
+    job: SocketJob,
+}
+
+fn text_frame(mut tx: std.bytes.Bytes, text: str) {
+    http.ws_encode_frame_into(mut tx, true, 1, std.bytes.of_str(text).view_of(), .None)
+}
+
+fn close_frame(mut tx: std.bytes.Bytes, code: u16) {
+    let status: [u8; 2] = [(code / 256).to_u8(), (code % 256).to_u8()]
+    http.ws_encode_frame_into(mut tx, true, 8, status, .None)
+}
+
+/// What one socket has been told. Its size follows the number of stored jobs.
+struct Told {
+    version: Option<Version> = .None,
+    jobs: std.Map<i64, str> = std.Map.new(),
+    fragment: str = "",
+}
+
+/// `init` first and after a removal, otherwise one `update` per job that changed. Each is
+/// read from the database after the version, so a later change is never missed.
+fn job_messages(mut told: Told, mut tx: std.bytes.Bytes) needs { Jobs } fails { JobFailure } {
+    let version = Jobs.version()
+    if told.version == .Some(version) { return }
+    let jobs = Jobs.list()?
+    let fresh = match told.version {
+        .None => true,
+        .Some(seen) => seen.cleared != version.cleared,
+    }
+    let known = 0u64
+    for job in jobs {
+        if told.jobs.contains(job.id.value) { known += 1 }
+    }
+    if fresh || known < told.jobs.len() {
+        told.jobs.clear()
+        let all: Vec<SocketJob> = []
+        for job in jobs {
+            let view = socket_job(job)
+            told.jobs.insert(job.id.value, std.json.encode(view))
+            all.push(move view)
+        }
+        text_frame(mut tx, std.json.encode(Init { kind: "init", jobs: move all }))
+    } else {
+        // Oldest first: a client that prepends new jobs ends up newest first.
+        for offset in 0..jobs.len() {
+            let job = jobs[jobs.len() - 1 - offset].clone()
+            let view = socket_job(job)
+            let encoded = std.json.encode(view)
+            if (told.jobs.get(job.id.value) ?? "") != encoded {
+                told.jobs.insert(job.id.value, move encoded)
+                text_frame(mut tx, std.json.encode(Update { kind: "update", job: move view }))
+            }
+        }
+    }
+    told.version = .Some(version)
+}
+
+/// `false` when the jobs could not be read. The version then stays unseen, so it is retried.
+fn panel_message(mut told: Told, mut tx: std.bytes.Bytes) -> bool needs { Jobs, std.sys.Clock } {
+    let version = Jobs.version()
+    let panel = current_panel()
+    let fragment = inkpipe.web.shell.jobs_fragment(panel)
+    if fragment != told.fragment {
+        text_frame(mut tx, fragment)
+        told.fragment = move fragment
+    }
+    told.version = if panel.unavailable { .None } else { .Some(version) }
+    !panel.unavailable
+}
+
+/// One client frame already decoded. `false` ends the session after `tx` is sent.
+fn answer(frame: http.WsFrame, mut message: Option<u64>, mut tx: std.bytes.Bytes, limit: u64) -> bool {
+    if !frame.masked {
+        close_frame(mut tx, 1002)
+        return false
+    }
+    match frame.opcode {
+        8 => {
+            let code = if frame.payload.len() >= 2 {
+                frame.payload[0].to_u16() * 256 + frame.payload[1].to_u16()
+            } else { 1000u16 }
+            close_frame(mut tx, code)
+            return false
+        },
+        9 => http.ws_encode_frame_into(mut tx, true, 10, frame.payload.view_of(), .None),
+        10 => (),
+        _ => {
+            // Data is discarded, but its fragments must still be in order and bounded.
+            let continued = frame.opcode == 0
+            if continued != (message is .Some) {
+                close_frame(mut tx, 1002)
+                return false
+            }
+            let total = (message ?? 0) + frame.payload.len()
+            if total > limit {
+                close_frame(mut tx, 1009)
+                return false
+            }
+            message = if frame.fin { .None } else { .Some(total) }
+        },
+    }
+    true
+}
+
+/// The decoder refuses text that is not UTF-8 along with broken headers. It is the text if
+/// the same frame decodes as binary.
+fn bad_text(frame: [u8], limit: u64) -> bool {
+    if frame.len == 0 || frame[0] != 0x81u8 { return false }
+    let binary = std.bytes.Bytes.new()
+    binary.push_byte(0x82u8)
+    binary.push_bytes(frame[1..frame.len])
+    http.ws_decode_frame(binary.view_of(), limit) is .Frame { .. }
+}
+
+/// Handle every whole frame in `rx` and keep the rest.
+fn receive(mut rx: std.bytes.Bytes, mut message: Option<u64>, mut tx: std.bytes.Bytes, limit: u64) -> bool {
+    let at = 0u64
+    let open = loop {
+        match http.ws_decode_frame(rx.view_range(at, rx.len()), limit) {
+            .Incomplete => break true,
+            .Malformed => {
+                close_frame(mut tx, if bad_text(rx.view_range(at, rx.len()), limit) { 1007 } else { 1002 })
+                break false
+            },
+            .TooLarge { .. } => {
+                close_frame(mut tx, 1009)
+                break false
+            },
+            .Frame { frame, consumed } => {
+                at += consumed
+                if !answer(frame, mut message, mut tx, limit) { break false }
+            },
+        }
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(rx.view_range(at, rx.len()))
+    rx = move rest
+    open
+}
+
+fn write_socket(mut socket: http.Socket, bytes: [u8], until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    provide { tls.Disabled } {
+        try { socket.write_all(bytes, until)? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
+    }
+}
+
+/// `false` once the peer has closed. Waiting `wait_ns` without a byte is not an error.
+fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, wait_ns: u64) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    provide { tls.Disabled } {
+        try { socket.read(mut into, 4096, std.sys.Clock.now() + wait_ns)? != 0 } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
+    }
+}
+
+fn refuse(mut socket: http.Socket, move response: http.Response, head_only: bool, until: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    let mode: http.BodyMode = if head_only { .HeadOnly } else { .Full }
+    http.write_response(mut tx, inkpipe.settings.no_store(move response), b"", true, mode)
+    write_socket(mut socket, tx.view_of(), until)?
+}
+
+fn upgrade_key(request: http.Request) -> Option<str> {
+    let upgrade = request.header("Upgrade") ?? ""
+    let connection = std.text.ascii_lower_str(request.header("Connection") ?? "")
+    if !upgrade.eq_ignore_ascii_case("websocket") || !connection.contains("upgrade")
+        || request.header("Sec-WebSocket-Version") != .Some("13") { return .None }
+    let key = request.header("Sec-WebSocket-Key") ?? ""
+    if http.websocket_accept_key(key) == "" { return .None }
+    .Some(key.clone())
+}
+
+/// One WebSocket from upgrade to close. `panel` sends page fragments instead of job JSON.
+/// Returns the status the upgrade was answered with.
+fn session(mut socket: http.Socket, request: http.Request, pending: [u8], panel: bool, limits: SocketLimits)
+    -> u16 needs { Jobs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + limits.write_ns
+    if !(request.method() is .Get) {
+        refuse(mut socket, http.Response.wrong_method("GET"), request.method() is .Head, until)?
+        return 405
+    }
+    if !inkpipe.settings.local_request(request) {
+        refuse(mut socket, http.Response.status(403), false, until)?
+        return 403
+    }
+    let tx = std.bytes.Bytes.new()
+    let upgraded = match upgrade_key(request) {
+        .Some(key) => http.write_websocket_upgrade(mut tx, key, "", b""),
+        .None => false,
+    }
+    if !upgraded {
+        let response = http.Response.status(426).with_header("Upgrade", "websocket")
+            .with_header("Sec-WebSocket-Version", "13")
+        refuse(mut socket, response, false, until)?
+        return 426
+    }
+    write_socket(mut socket, tx.view_of(), until)?
+    tx.clear()
+
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(pending)
+    let told = Told {}
+    let message: Option<u64> = .None
+    let heard = std.sys.Clock.now()
+    let pinged = heard
+    let beaten = 0u64
+    let looked = 0u64
+    // A deadline, not a time in the past, so that no subtraction can go below zero.
+    let retry_at = 0u64
+    loop {
+        let now = std.sys.Clock.now()
+        if panel {
+            // Ages change without the jobs, so the panel is also rendered now and then.
+            if now >= retry_at && (told.version != .Some(Jobs.version()) || now - looked >= PANEL_REFRESH_NS) {
+                looked = now
+                if !panel_message(mut told, mut tx) { retry_at = now + limits.retry_ns }
+            }
+            if now - beaten >= limits.beat_ns {
+                text_frame(mut tx, inkpipe.web.shell.jobs_beat())
+                beaten = now
+            }
+        } else if now >= retry_at {
+            try { job_messages(mut told, mut tx)? } catch {
+                JobFailure.Unavailable => retry_at = now + limits.retry_ns,
+                JobFailure.Busy => retry_at = now + limits.retry_ns,
+                JobFailure.NotOwner => retry_at = now + limits.retry_ns,
+            }
+        }
+        let open = receive(mut rx, mut message, mut tx, limits.message_bytes)
+        if open && now - heard >= limits.idle_ns { break }
+        if open && now - pinged >= limits.ping_ns {
+            http.ws_encode_frame_into(mut tx, true, 9, b"", .None)
+            pinged = now
+        }
+        if !tx.is_empty() {
+            write_socket(mut socket, tx.view_of(), std.sys.Clock.now() + limits.write_ns)?
+            tx.clear()
+        }
+        if !open { break }
+        let before = rx.len()
+        if !read_socket(mut socket, mut rx, limits.poll_ns)? { break }
+        if rx.len() > before { heard = std.sys.Clock.now() }
+    }
+    101
+}

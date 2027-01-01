@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Study C: Mimic panel</title>
+    <style>
+      @font-face {
+        font-family: A;
+        src: url(../prototype/fonts/archivo.woff2);
+        font-weight: 400 900;
+        font-stretch: 62% 125%;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      h1,
+      h2,
+      p,
+      ul,
+      ol {
+        margin: 0;
+        padding: 0;
+      }
+      ul,
+      ol {
+        list-style: none;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font:
+          500 16px/1.4 A,
+          system-ui,
+          sans-serif;
+      }
+      /* The app is a control-room mimic of one pipe. Grey is normal. Colour appears only when something needs you. */
+      body {
+        background: #b9bfc1;
+        color: #15191b;
+        padding: clamp(16px, 3vw, 40px);
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 800;
+      }
+      .board {
+        margin-top: 20px;
+        overflow-x: auto;
+      }
+      svg {
+        display: block;
+        min-width: 1000px;
+        width: 100%;
+        height: auto;
+      }
+      text {
+        font-family: A, system-ui;
+        font-size: 15px;
+        font-weight: 650;
+        fill: #15191b;
+      }
+      .v {
+        fill: #d3d8d9;
+        stroke: #5d676b;
+        stroke-width: 3;
+      }
+      .p {
+        fill: none;
+        stroke: #7d888c;
+        stroke-width: 16;
+      }
+      .f {
+        fill: none;
+        stroke: #eef1f1;
+        stroke-width: 6;
+        stroke-dasharray: 14 18;
+      }
+      .big {
+        font-size: 34px;
+        font-weight: 800;
+      }
+      .al {
+        margin-top: 18px;
+        background: #ffb000;
+        padding: 14px 18px;
+        font-weight: 750;
+        border-left: 14px solid #15191b;
+        max-width: 620px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Inkpipe, one pipe from search to shelf</h1>
+    <div class="board">
+      <svg
+        viewBox="0 0 1200 460"
+        role="img"
+        aria-label="Pipeline from Prowlarr to Komga with four jobs in flight"
+      >
+        <path class="p" d="M130 120H1080M320 120v210h170M680 120v210h400V120" />
+        <path class="f" d="M130 120H1080M680 120v210h400V120" />
+        <rect class="v" x="30" y="70" width="140" height="100" rx="50" />
+        <rect class="v" x="250" y="60" width="140" height="120" />
+        <rect class="v" x="440" y="60" width="140" height="120" />
+        <circle class="v" cx="700" cy="120" r="66" />
+        <rect class="v" x="850" y="60" width="140" height="120" />
+        <path class="v" d="M1040 60h130v120h-130z" />
+        <path d="M490 290h150v84H490z" fill="#ffb000" stroke="#15191b" stroke-width="4" />
+        <text x="60" y="50">Search</text>
+        <text x="250" y="45">AllDebrid</text>
+        <text x="440" y="45">Download</text>
+        <text x="655" y="40">Convert</text>
+        <text x="850" y="45">Copyparty</text>
+        <text x="1040" y="45">Komga</text>
+        <text class="big" x="84" y="132">9</text>
+        <text class="big" x="308" y="132">1</text>
+        <text class="big" x="480" y="132">62%</text>
+        <text x="664" y="125">no reading</text>
+        <text class="big" x="908" y="132">0</text>
+        <text class="big" x="1080" y="132">82</text>
+        <text x="505" y="325">No comic files</text>
+        <text x="505" y="350">Gravel &amp; Honey</text>
+      </svg>
+    </div>
+    <p class="al">
+      1 job needs attention: Gravel &amp; Honey v08 had no comic files in the download.
+    </p>
+  </body>
+</html>

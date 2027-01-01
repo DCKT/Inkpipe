@@ -1,0 +1,256 @@
+namespace inkpipe.web.shell
+
+pub struct SettingsFormError {
+    pub field: str,
+    pub message: str,
+    pub status: u16 = 422,
+}
+
+pub enum SettingsAction {
+    Save { edit: inkpipe.settings.SectionEdit, keep_secret: bool },
+    Import(str),
+}
+
+pub enum SettingsPhase {
+    TelegramTest { status: u16, message: str },
+    Idle,
+    Saved,
+    Imported,
+    /// The library sent the user here.
+    KomgaNeeded,
+    Invalid(SettingsFormError),
+}
+
+priv const SETTINGS_FILE_FIELD: str = "settings-file"
+priv const FORM_LIMIT: u64 = 24 * 1024
+priv const FORM_FIELDS: u64 = 12
+
+priv fn form_error() -> SettingsFormError {
+    SettingsFormError { field: "", message: "The settings form could not be read. Reload the page and try again.", status: 400 }
+}
+
+priv fn file_error(message: str, status: u16 = 422) -> SettingsFormError {
+    SettingsFormError { field: SETTINGS_FILE_FIELD, message: message.clone(), status }
+}
+
+priv fn read_settings_fields(body: [u8]) -> std.Map<str, str> fails { SettingsFormError } {
+    if body.len > FORM_LIMIT {
+        fail SettingsFormError { field: "", message: "The settings form is too large.", status: 413 }
+    }
+    let wire = try { std.text.from_utf8_slice(body)? } catch { std.Malformed { .. } => fail form_error() }
+    let fields = std.Map.new<str, str>()
+    let cursor = 0u64
+    while cursor < wire.len() {
+        let param = try { std.url.next_param(wire, mut cursor)? } catch {
+            std.NotFound {} => break,
+            std.Malformed { .. } => fail form_error(),
+        }
+        let std.url.Param { key, value } = move param
+        if key == "" || fields.len() >= FORM_FIELDS || fields.contains_str(key) { fail form_error() }
+        fields.insert(move key, move value)
+    }
+    fields
+}
+
+priv fn required_field(fields: std.Map<str, str>, name: str) -> str fails { SettingsFormError } {
+    try { fields.get_str(name)? } catch {
+        std.NotFound {} => fail SettingsFormError { field: name.clone(), message: "This field is missing. Reload the form and try again." },
+    }
+}
+
+priv fn url_has_credentials(value: str) -> bool {
+    try { inkpipe.settings.validate_url(value)?; false } catch {
+        inkpipe.settings.InvalidDocument.UrlCredentials => true,
+        inkpipe.settings.InvalidDocument.BadShape => false,
+        inkpipe.settings.InvalidDocument.TooLarge => false,
+    }
+}
+
+priv fn parse_url(fields: std.Map<str, str>, name: str, current: str) -> str fails { SettingsFormError } {
+    let entered = required_field(fields, name)?
+    if url_has_credentials(current) {
+        let remove = fields.get_cloned_str("${name}-clear") ?? ""
+        if remove == "yes" && entered == "" { return "" }
+        if remove != "" || entered.trim() == "" {
+            fail SettingsFormError { field: name.clone(), message: "Enter a replacement address or select Remove saved address." }
+        }
+    }
+    if entered == current { return entered }
+    let value = entered.trim()
+    if value == "" { return value }
+    let invalid = SettingsFormError {
+        field: name.clone(),
+        message: "Enter an HTTP or HTTPS address, such as https://example.com.",
+    }
+    let address = try { std.url.parse_view(value)? } catch { std.Malformed { .. } => fail invalid }
+    if address.host == "" ||
+        !(address.scheme.eq_ignore_ascii_case("https") || address.scheme.eq_ignore_ascii_case("http")) {
+        fail invalid
+    }
+    if address.userinfo != "" {
+        fail SettingsFormError { field: name.clone(), message: "Enter the address without a username or password." }
+    }
+    value
+}
+
+priv fn parse_secret(fields: std.Map<str, str>, name: str) -> (str, bool) fails { SettingsFormError } {
+    let replacement = fields.get_cloned_str(name) ?? ""
+    let clear = fields.get_cloned_str("${name}-clear") ?? ""
+    if clear == "yes" {
+        if replacement != "" {
+            fail SettingsFormError { field: name.clone(), message: "Enter a replacement or select Remove saved value." }
+        }
+        return ("", false)
+    }
+    if clear != "" { fail form_error() }
+    let keep = replacement == ""
+    (move replacement, keep)
+}
+
+priv fn converter_value<T>(
+    fields: std.Map<str, str>, name: str, parse: (str) -> Option<T>, message: str,
+) -> Option<T> fails { SettingsFormError } {
+    let value = fields.get_cloned_str(name) ?? ""
+    if value == "" { return .None }
+    let answer = parse(value)
+    if answer is .None { fail SettingsFormError { field: name.clone(), message: message.clone() } }
+    answer
+}
+
+priv fn converter_toggle(value: str) -> Option<bool> {
+    match value {
+        "on" => .Some(true),
+        "off" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn converter_edit(fields: std.Map<str, str>) -> inkpipe.settings.ConverterPatch fails { SettingsFormError } {
+    inkpipe.settings.ConverterPatch {
+        profile: converter_value(fields, "profile", inkpipe.kcc.parse_profile, "Choose a supported Kobo profile.")?,
+        format: converter_value(fields, "format", inkpipe.kcc.parse_format, "Choose Auto, EPUB or CBZ.")?,
+        cropping: converter_value(fields, "cropping", inkpipe.kcc.parse_cropping, "Choose a crop setting.")?,
+        erase_rainbow: converter_value(fields, "erase-rainbow", converter_toggle, "Choose On or Off.")?,
+        no_kepub: converter_value(fields, "no-kepub", converter_toggle, "Choose On or Off.")?,
+    }
+}
+
+/// Decode the native converter controls independently of the settings section.
+pub fn decode_converter_controls(body: [u8]) -> Result<inkpipe.settings.ConverterPatch, SettingsFormError> {
+    try { .Ok(converter_edit(read_settings_fields(body)?)?) } catch { err => .Err(err) }
+}
+
+priv fn section_edit(fields: std.Map<str, str>, current: inkpipe.domain.AppConfig) -> SettingsAction
+    fails { SettingsFormError } {
+    let section = fields.get_str("section") catch { std.NotFound {} => fail form_error() }
+    let keep_secret = false
+    let edit: inkpipe.settings.SectionEdit = match section {
+        "general" => .General(inkpipe.domain.GeneralConfig {
+            public_url: parse_url(fields, "public-url", current.general.public_url)?,
+        }),
+        "kcc" => .Kcc(converter_edit(fields)?),
+        "prowlarr" => {
+            let (api_key, keep) = parse_secret(fields, "prowlarr-key")?
+            keep_secret = keep
+            .Prowlarr(inkpipe.domain.ProwlarrConfig {
+                url: parse_url(fields, "prowlarr-url", current.prowlarr.url)?,
+                api_key: move api_key,
+            })
+        },
+        "alldebrid" => {
+            let (api_key, keep) = parse_secret(fields, "alldebrid-key")?
+            keep_secret = keep
+            .Alldebrid(inkpipe.domain.AlldebridConfig { api_key: move api_key })
+        },
+        "copyparty" => {
+            let (password, keep) = parse_secret(fields, "copyparty-password")?
+            keep_secret = keep
+            .Copyparty(inkpipe.domain.CopypartyConfig {
+                url: parse_url(fields, "copyparty-url", current.copyparty.url)?,
+                upload_path: required_field(fields, "copyparty-path")?,
+                password: move password,
+            })
+        },
+        "komga" => {
+            let (api_key, keep) = parse_secret(fields, "komga-key")?
+            keep_secret = keep
+            .Komga(inkpipe.domain.KomgaConfig {
+                url: parse_url(fields, "komga-url", current.komga.url)?,
+                api_key: move api_key,
+                default_library_id: required_field(fields, "komga-library")?,
+            })
+        },
+        "annas-archive" => {
+            let (api_key, keep) = parse_secret(fields, "annas-archive-key")?
+            keep_secret = keep
+            .AnnasArchive(inkpipe.domain.AnnasArchiveConfig {
+                base_url: parse_url(fields, "annas-archive-url", current.annas_archive.base_url)?,
+                api_key: move api_key,
+            })
+        },
+        "telegram" => {
+            let (bot_token, keep) = parse_secret(fields, "telegram-token")?
+            keep_secret = keep
+            .Telegram(inkpipe.domain.TelegramConfig {
+                bot_token: move bot_token,
+                chat_id: required_field(fields, "telegram-chat")?,
+            })
+        },
+        _ => fail form_error(),
+    }
+    .Save { edit: move edit, keep_secret }
+}
+
+/// A JSON import is a one-part browser form. Process the bytes in memory and never
+/// use the submitted filename or media type to locate or open a file.
+priv fn settings_upload(content_type: str, body: [u8]) -> str fails { SettingsFormError } {
+    let bad_upload = file_error("The upload could not be read. Choose the JSON file again.", 400)
+    if body.len > BODY_LIMIT { fail file_error("Choose a JSON file of at most 60 KiB.", 413) }
+    let token = boundary(content_type) ?? fail bad_upload
+    let start = std.bytes.of_str("--${token}\r\n")
+    let marker = std.bytes.of_str("\r\n--${token}")
+    if !std.bytes.starts_with(body, start.view_of()) { fail bad_upload }
+
+    let head_max = std.num.min<u64>(body.len, start.len() + PART_HEAD_LIMIT)
+    let head_end = std.bytes.find(body, start.len(), head_max, b"\r\n\r\n")
+    if head_end == head_max { fail bad_upload }
+    let head = try { std.text.from_utf8_slice(body[start.len()..head_end])? } catch {
+        std.Malformed { .. } => fail bad_upload,
+    }
+    let line_end = std.text.find_byte_in(head, 0, head.len(), 13)
+    let disposition = head[0..line_end]
+    let prefix = "Content-Disposition: form-data; name=\"file\"; filename=\""
+    if disposition.len <= prefix.len() || !disposition.starts_with(prefix) || !disposition.ends_with("\"") {
+        fail bad_upload
+    }
+    let content_start = head_end + 4
+    let content_end = next_part(body, content_start, marker.view_of())
+    if content_end == body.len { fail bad_upload }
+    let suffix = body[content_end + marker.len()..body.len]
+    if suffix != b"--" && suffix != b"--\r\n" { fail bad_upload }
+    if content_end == content_start { fail file_error("Choose a settings JSON file with content.") }
+    if content_end - content_start > inkpipe.settings.SETTINGS_FILE_LIMIT {
+        fail file_error("Choose a JSON file of at most 60 KiB.", 413)
+    }
+    try { std.text.from_utf8_slice(body[content_start..content_end])? } catch {
+        std.Malformed { .. } => fail file_error("Choose a UTF-8 settings JSON file."),
+    }
+}
+
+priv fn settings_submission(content_type: str, body: [u8], current: inkpipe.domain.AppConfig)
+    -> SettingsAction fails { SettingsFormError } {
+    let separator = std.text.find_byte_in(content_type, 0, content_type.len(), 59)
+    let media = content_type[0..separator].trim_view()
+    if media.eq_ignore_ascii_case("multipart/form-data") { return .Import(settings_upload(content_type, body)?) }
+    if media.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+        return section_edit(read_settings_fields(body)?, current)?
+    }
+    fail SettingsFormError { field: "", message: "Open the settings page and submit one of its forms.", status: 415 }
+}
+
+pub fn decode_settings_form(request: http.Request, current: inkpipe.domain.AppConfig)
+    -> Result<SettingsAction, SettingsFormError> {
+    try {
+        .Ok(settings_submission(request.header("content-type") ?? "", request.body_bytes(), current)?)
+    } catch { err => .Err(err) }
+}

@@ -1,0 +1,211 @@
+namespace inkpipe.server
+
+priv const RESULT_RELEASES: str = r#"[
+    {"title":"[Scan] Abyss Observatory v03 (Digital).cbz","guid":"private-first","magnetUrl":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
+    {"title":"Copper v02","guid":"private-second","magnetUrl":"magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98"},
+    {"title":"Juniper v01","guid":"private-third"}
+]"#
+
+priv const RESULT_SERIES: str = r#"{"content":[
+    {"id":"a","name":"Abyss Observatory","booksCount":1,"metadata":{"title":"Night <Atlas> <!--inkpipe:jobs--> fixture-komga"}},
+    {"id":"b","name":"Distant Anthology","booksCount":5,"metadata":{"title":"Coppermills"}},
+    {"id":"c","name":"Junipering Embers","booksCount":3,"metadata":{"title":"Elsewhere"}}
+],"totalPages":1,"totalElements":3}"#
+
+priv fn result_providers(listener: std.os.Fd, releases: str = RESULT_RELEASES, catalog: str = RESULT_SERIES, held: str = "") -> bool
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try {
+        let prowlarr = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer prowlarr.close()
+        let request = provider_head(mut prowlarr)?
+        assert request.starts_with("GET /api/v1/search?")
+        assert std.text.ascii_lower_str(request).contains("x-api-key: fixture-prowlarr")
+        let out = reply_text("200 OK", releases)
+        fixture_write(mut prowlarr, out.view_of(), std.sys.Clock.now() + 5_000_000_000)?
+        if !provider_ready(listener, 2_000_000_000) { return false }
+        let komga = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+        defer komga.close()
+        let request = komga_request(mut komga)?
+        assert request.starts_with("POST /api/v1/series/list?page=0&")
+        assert std.text.ascii_lower_str(request).contains("x-api-key: fixture-komga")
+        if held != "" {
+            mark("${held}/catalog-held")
+            await_mark("${held}/catalog-release")?
+        }
+        let out = if catalog == "" { reply_text("500 Internal Server Error", "fixture-komga") } else { reply_text("200 OK", catalog) }
+        fixture_write(mut komga, out.view_of(), std.sys.Clock.now() + 5_000_000_000)?
+        true
+    } catch { _ => { assert false; false } }
+}
+
+test "Search and Latest show Komga matches by series name and metadata title at the existing threshold" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-result-matching")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let upstream = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api,
+            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let config = """
+                {"prowlarr":{"url":"http://127.0.0.1:${upstream}","apiKey":"fixture-prowlarr"},
+                 "komga":{"url":"http://127.0.0.1:${upstream}","apiKey":"fixture-komga"}}
+                """
+                assert send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(config).view_of())?.starts_with("HTTP/1.1 200 ")
+                for path in ["/search?q=fiction", "/latest"] {
+                    let fake = fork { result_providers(provider) }
+                    let body = page_of(port, path)
+                    let catalog_requested = std.tasks.Task.join_ok(move fake)
+                    assert body.starts_with("HTTP/1.1 200 ") && body.contains("Juniper v01")
+                    assert body.contains("In Komga: Night &lt;Atlas&gt; &lt;!--inkpipe:jobs--&gt; …, 1 book")
+                    assert body.contains("In Komga: Coppermills, 5 books")
+                    assert !body.contains("In Komga: Elsewhere")
+                    assert !body.contains("fixture-komga") && !body.contains("fixture-prowlarr") && !body.contains("private-first")
+                    assert catalog_requested
+                }
+            }
+        }
+    }
+}
+
+priv fn list_token(page: str) -> str {
+    let field = "name=\"list\" value=\""
+    let offset = page.find(field) ?? return ""
+    let start = offset + field.len()
+    if start + 36 > page.len() { return "" }
+    page[start..start + 36].clone()
+}
+
+priv fn result_frame(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 8_000_000_000
+    loop {
+        if http.ws_decode_frame(rx.view_of(), 1_000_000) is .Frame { frame, consumed } {
+            let text = std.text.from_utf8_lossy(frame.payload.view_of())
+            rx.consume(consumed)
+            if frame.opcode == 1 && !text.starts_with("<p id=\"jobs-live\"") { return text }
+            continue
+        }
+        assert fixture_read(mut socket, mut rx, until)? != 0
+    }
+}
+
+test "Komga stays with its result snapshot through late answers, selection, and live download jobs" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-result-selection")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move provider)
+        let upstream = std.sys.Net.local_port(provider)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let lock = inkpipe.jobs.open_lock(data)?
+        defer inkpipe.jobs.close_lock(lock)
+        let intake = inkpipe.download.Intake.new()
+        defer inkpipe.download.Intake.release(move intake)
+        let snapshots = inkpipe.discovery.Snapshots.new<inkpipe.discovery.ResultList>()
+        defer inkpipe.discovery.Snapshots.close(move snapshots)
+        let discovery = inkpipe.discovery.enabled_downloads(snapshots.share())
+        let downloads = inkpipe.download.open_routes(intake.share(), snapshots.share())
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api,
+            inkpipe.jobs.StoredJobs("${data}/inkpipe.db", lock, inkpipe.jobs.Changes.new()), inkpipe.jobs.Routes,
+            inkpipe.discovery.App(inkpipe.discovery.ProviderLimits {}, move discovery),
+            inkpipe.download.App(inkpipe.download.Provider {}, move downloads),
+            ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.discovery.Concurrent,
+            inkpipe.download.Concurrent, inkpipe.jobs.JobsLive(true, inkpipe.jobs.SocketLimits {}) } {
+            assert inkpipe.jobs.Jobs.claim() == .Owned
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                let config = """
+                {"prowlarr":{"url":"http://127.0.0.1:${upstream}","apiKey":"fixture-prowlarr"},
+                 "komga":{"url":"http://127.0.0.1:${upstream}","apiKey":"fixture-komga"},
+                 "alldebrid":{"apiKey":"fixture-debrid"},
+                 "copyparty":{"url":"http://127.0.0.1:${port}"}}
+                """
+                assert send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(config).view_of())?.starts_with("HTTP/1.1 200 ")
+                let slow = fork { result_providers(provider, RESULT_RELEASES, RESULT_SERIES, data) }
+                let older = fork { page_of(port, "/search?q=fiction") }
+                settle("${data}/catalog-held")
+                assert page_of(port, "/settings").starts_with("HTTP/1.1 200 ")
+                let newer_releases = r#"[{"title":"Storm Cellar","guid":"different","magnetUrl":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}]"#
+                let fast = fork { result_providers(provider, newer_releases, "") }
+                let newer = page_of(port, "/latest")
+                assert std.tasks.Task.join_ok(move fast)
+                mark("${data}/catalog-release")
+                assert std.tasks.Task.join_ok(move slow)
+                let older = std.tasks.Task.join_ok(move older)
+                assert newer.starts_with("HTTP/1.1 200 ") && newer.contains("Storm Cellar") && !newer.contains("In Komga")
+                assert !newer.contains("fixture-komga") && !newer.contains("Copper v02")
+                assert older.contains("In Komga: Coppermills, 5 books") && !older.contains("Storm Cellar")
+                assert older.contains("ws-connect=\"/jobs/ws\"") && newer.contains("ws-connect=\"/jobs/ws\"")
+                let old_token = list_token(older)
+                let new_token = list_token(newer)
+                assert old_token != "" && new_token != "" && old_token != new_token
+                assert page_of(port, "/latest?list=${old_token}").starts_with("HTTP/1.1 400 ")
+                let latest = page_of(port, "/latest?list=${new_token}&select=all")
+                assert latest.contains("Storm Cellar\" checked") && !latest.contains("Copper v02")
+                let chosen = page_of(port, "/search?q=fiction&list=${old_token}&select=all")
+                assert chosen.contains("In Komga: Coppermills, 5 books")
+                assert chosen.contains("Select Copper v02\" checked") && chosen.contains("(Digital).cbz\" checked")
+                assert std.text.count(chosen, " checked") == 2 && !chosen.contains("Select Juniper")
+                assert !provider_ready(provider, 0)
+                let kind = "application/x-www-form-urlencoded"
+                let rejected = posted(port, "/download", kind, std.bytes.of_str("list=${old_token}&select=2").view_of())
+                assert rejected.starts_with("HTTP/1.1 400 ") && rejected.contains("In Komga: Coppermills, 5 books")
+
+                let handshake = "GET /jobs/ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                let socket = http.Socket.from_fd(dial(port, handshake)?)?
+                defer socket.close()
+                let rx = std.bytes.Bytes.new()
+                let until = std.sys.Clock.now() + 8_000_000_000
+                let split = 0u64
+                loop {
+                    split = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+                    if split < rx.len() { break }
+                    assert fixture_read(mut socket, mut rx, until)? != 0
+                }
+                assert (std.bytes.to_str(rx.view_range(0, split)) ?? "").starts_with("HTTP/1.1 101 ")
+                rx.consume(split + 4)
+                let initial = result_frame(mut socket, mut rx)?
+                assert initial.contains("jobs-list") && !initial.contains("Copper v02")
+                let form = std.bytes.of_str("list=${old_token}&select=0&select=1&select=0")
+                let accepted = posted(port, "/download", kind, form.view_of())
+                assert accepted.starts_with("HTTP/1.1 303 ") && accepted.contains("started=jobs")
+                let update = result_frame(mut socket, mut rx)?
+                assert update.contains("Copper v02") && update.contains("Abyss Observatory")
+                assert !update.contains("Juniper") && !update.contains("Storm Cellar")
+                assert !update.contains("fixture-debrid") && !update.contains("fixture-komga")
+                assert posted(port, "/download", kind, form.view_of()).starts_with("HTTP/1.1 409 ")
+                let retained = page_of(port, "/search?list=${old_token}&started=jobs")
+                assert retained.contains("Download started") && retained.contains("In Komga: Coppermills, 5 books")
+                let jobs = page_of(port, "/api/jobs")
+                assert std.text.count(jobs, "\"title\":") == 2
+
+                let latest_form = std.bytes.of_str("list=${new_token}&select=0")
+                let latest_job = posted(port, "/download", kind, latest_form.view_of())
+                assert latest_job.starts_with("HTTP/1.1 303 ") && latest_job.contains("/latest?list=")
+                assert result_frame(mut socket, mut rx)?.contains("Storm Cellar")
+                assert std.text.count(page_of(port, "/api/jobs"), "\"title\":") == 3
+                assert !provider_ready(provider, 0)
+            }
+        }
+    }
+}

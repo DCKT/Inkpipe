@@ -1,0 +1,88 @@
+namespace inkpipe.telegram
+
+// Bound parse allocations and nesting separately from the transfer's byte limit.
+priv fn decode_reply(body: [u8]) -> Option<std.json.Value> {
+    let values = 0u64
+    let depth = 0u64
+    let quoted = false
+    let escaped = false
+    for byte in body {
+        if quoted {
+            if escaped { escaped = false }
+            else if byte == '\\' { escaped = true }
+            else if byte == '"' { quoted = false }
+        } else if byte == '"' {
+            quoted = true
+        } else if byte == '[' || byte == '{' || byte == ',' {
+            values += 1
+            if values > 2_500 { return .None }
+            if byte != ',' {
+                depth += 1
+                if depth > 32 { return .None }
+            }
+        } else if byte == ']' || byte == '}' {
+            if depth == 0 { return .None }
+            depth -= 1
+        }
+    }
+    .Some(std.json.decode_bytes<std.json.Value>(body) ?? return .None)
+}
+
+priv fn member(value: std.json.Value, field: str) -> std.json.Value {
+    let .Object { keys, values } = value else { return .Null }
+    let found = std.json.Value.Null
+    let seen = false
+    for i in 0..keys.len() {
+        if keys[i] == field {
+            if seen { return .Null }
+            seen = true
+            found = values[i].clone()
+        }
+    }
+    found
+}
+
+priv fn text(value: std.json.Value) -> Option<str> {
+    let .Str { value: found } = value else { return .None }
+    .Some(found.clone())
+}
+
+priv fn integer(value: std.json.Value) -> Option<i64> {
+    let .Number { value: found } = value else { return .None }
+    if found.text.len() > 20 { return .None }
+    .Some(std.text.parse_i64(found.text) ?? return .None)
+}
+
+priv fn positive_integer(value: std.json.Value) -> Option<i64> {
+    let n = integer(value) ?? return .None
+    if n > 0 { .Some(n) } else { .None }
+}
+
+priv struct Callback {
+    id: str,
+    chat: i64,
+    message: i64,
+    target: Target,
+}
+
+priv struct Update {
+    id: i64,
+    callback: Option<Callback>,
+}
+
+priv fn callback(value: std.json.Value) -> Option<Callback> {
+    let id = text(member(value, "id")) ?? return .None
+    if id == "" || id.len() > 256 { return .None }
+    let data = text(member(value, "data")) ?? return .None
+    let target = parse_target(data) ?? return .None
+    let message = member(value, "message")
+    let chat = integer(member(member(message, "chat"), "id")) ?? return .None
+    let message_id = positive_integer(member(message, "message_id")) ?? return .None
+    .Some(Callback { id, chat, message: message_id, target })
+}
+
+priv fn update(value: std.json.Value) -> Option<Update> {
+    let id = integer(member(value, "update_id")) ?? return .None
+    if id < 0 || id == 9_223_372_036_854_775_807i64 { return .None }
+    .Some(Update { id, callback: callback(member(value, "callback_query")) })
+}

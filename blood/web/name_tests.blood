@@ -1,0 +1,14 @@
+namespace inkpipe.web
+
+test "writes the UTF-8 application name when the host buffer fits" {
+    let buffer: [u8; 8] = [0; 8]
+    assert name(mut buffer) == 7
+    assert buffer[..7] == b"Inkpipe"
+    assert buffer[7] == 0
+}
+
+test "reports the required length without writing to a short buffer" {
+    let buffer: [u8; 3] = [0; 3]
+    assert name(mut buffer) == 7
+    assert buffer == [0; 3]
+}

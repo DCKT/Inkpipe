@@ -1,0 +1,25 @@
+namespace inkpipe.web.shell
+
+priv const WATCH_COUNT_MARK: str = "<!--watches-unread-->"
+
+pub fn watches_page(status: u16, title: str, move content: str, message: str = "", long: bool = false) -> http.Response {
+    let notice = if message == "" { "" } else {
+        let role = if status >= 400 { "alert" } else { "status" }
+        "<div class=\"shout rev\" role=\"${role}\"><p>${html_escape(message)}</p></div>"
+    }
+    page_response(status, document(.Watches, html_escape(title), move content, move notice, "", long))
+}
+
+pub fn wants_watch_count(response: http.Response) -> bool {
+    if !response.content_type.starts_with("text/html") { return false }
+    if response.body is .Text(markup) { return markup.contains(WATCH_COUNT_MARK) }
+    false
+}
+
+pub fn with_watch_count(move response: http.Response, count: i64) -> http.Response {
+    let badge = if count > 0 {
+        "<span class=\"count watch-count\">${count}<span class=\"vh\"> unread alerts</span></span>"
+    } else { "" }
+    if response.body is .Text(markup) { response.body = .Text(markup.replace(WATCH_COUNT_MARK, badge)) }
+    move response
+}

@@ -1,0 +1,144 @@
+namespace inkpipe.kcc
+
+@derive(Copy)
+pub enum Profile {
+    Clara, Libra, LibraColour, ClaraColour, Sage, Elipsa, MiniTouch,
+    Glo, GloHd, Aura, AuraHd, AuraH2o, Nia, AuraOne,
+}
+
+pub fn Profile.id(profile: Profile) -> str {
+    match profile {
+        .Clara => "kobo-clara",
+        .Libra => "kobo-libra",
+        .LibraColour => "kobo-libra-colour",
+        .ClaraColour => "kobo-clara-colour",
+        .Sage => "kobo-sage",
+        .Elipsa => "kobo-elipsa",
+        .MiniTouch => "kobo-mini-touch",
+        .Glo => "kobo-glo",
+        .GloHd => "kobo-glo-hd",
+        .Aura => "kobo-aura",
+        .AuraHd => "kobo-aura-hd",
+        .AuraH2o => "kobo-aura-h2o",
+        .Nia => "kobo-nia",
+        .AuraOne => "kobo-aura-one",
+    }
+}
+
+pub fn parse_profile(saved: str) -> Option<Profile> {
+    match std.text.ascii_lower_str(saved) {
+        "kobo-clara" | "koc" => .Some(.Clara),
+        "kobo-libra" | "kol" => .Some(.Libra),
+        "kobo-libra-colour" | "kolc" => .Some(.LibraColour),
+        "kobo-clara-colour" | "kocc" => .Some(.ClaraColour),
+        "kobo-sage" | "kof" | "kos" => .Some(.Sage),
+        "kobo-elipsa" | "koe" => .Some(.Elipsa),
+        "kobo-mini-touch" | "komt" => .Some(.MiniTouch),
+        "kobo-glo" | "kog" => .Some(.Glo),
+        "kobo-glo-hd" | "koghd" => .Some(.GloHd),
+        "kobo-aura" | "koa" => .Some(.Aura),
+        "kobo-aura-hd" | "koahd" => .Some(.AuraHd),
+        "kobo-aura-h2o" | "koah2o" => .Some(.AuraH2o),
+        "kobo-nia" | "kon" => .Some(.Nia),
+        "kobo-aura-one" | "koao" => .Some(.AuraOne),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+pub enum Format { Auto, Epub, Cbz }
+
+pub fn parse_format(saved: str) -> Option<Format> {
+    match saved {
+        "Auto" => .Some(.Auto),
+        "EPUB" => .Some(.Epub),
+        "CBZ" => .Some(.Cbz),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+pub enum Cropping { Off, Enabled, LegacyAggressive }
+
+pub fn parse_cropping(saved: str) -> Option<Cropping> {
+    match saved {
+        "0" => .Some(.Off),
+        "1" => .Some(.Enabled),
+        "2" => .Some(.LegacyAggressive),
+        _ => .None,
+    }
+}
+
+fn Cropping.arg(crop: Cropping) -> str {
+    match crop {
+        .Off => "0",
+        .Enabled => "1",
+        .LegacyAggressive => "2",
+    }
+}
+
+@derive(Copy)
+pub enum OutputFormat { Kepub, Epub, Cbz }
+
+pub fn OutputFormat.extension(format: OutputFormat) -> str {
+    match format {
+        .Kepub => ".kepub.epub",
+        .Epub => ".epub",
+        .Cbz => ".cbz",
+    }
+}
+
+pub fn OutputFormat.mime(format: OutputFormat) -> str {
+    if format is .Cbz { "application/vnd.comicbook+zip" } else { "application/epub+zip" }
+}
+
+@derive(Copy)
+pub struct Options {
+    profile: Profile = .LibraColour,
+    format: Format = .Auto,
+    cropping: Cropping = .Enabled,
+    erase_rainbow: bool = true,
+    no_kepub: bool = false,
+}
+
+pub fn Options.output_format(options: Options) -> OutputFormat {
+    if options.format is .Cbz { .Cbz }
+    else if options.no_kepub { .Epub }
+    else { .Kepub }
+}
+
+fn book_title(filename: str) -> str {
+    if std.path.extension_view(filename) is .Some(extension) {
+        let end = filename.len() - extension.len() - 1
+        if end > 0 { return filename[0..end].clone() }
+    }
+    filename.clone()
+}
+
+fn command(program: str, input: str, directory: str, options: Options, timeout_ns: u64) -> std.sys.Command {
+    let filename = std.path.file_name(input) ?? input.clone()
+    let title = book_title(filename)
+    let cmd = std.sys.command(program)
+    cmd.args = [
+        "--json", "--jobs", "1",
+        "--profile", options.profile.id(),
+        "--cropping", options.cropping.arg(),
+    ]
+    if title.starts_with("-") {
+        cmd.args.push("--title=${title}")
+    } else {
+        cmd.args.push("--title")
+        cmd.args.push(title)
+    }
+    cmd.args.push("--output")
+    cmd.args.push(directory.clone())
+    if !options.erase_rainbow { cmd.args.push("--no-erase-rainbow") }
+    match options.output_format() {
+        .Kepub => (),
+        .Epub => { cmd.args.push("--format"); cmd.args.push("epub") },
+        .Cbz => { cmd.args.push("--format"); cmd.args.push("cbz") },
+    }
+    cmd.args.push(input.clone())
+    cmd.timeout_ns = timeout_ns
+    cmd
+}

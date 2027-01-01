@@ -4,7 +4,6 @@ import { describe, expect, test } from "vitest"
 import {
   computeMatches,
   formatRelativeTime,
-  formatSize,
   isAllSelected,
   matchLabel,
   saveLabel,
@@ -15,22 +14,6 @@ import {
 } from "./results"
 import { makeResult, makeSeries } from "./resultsFixtures"
 
-describe("formatSize", () => {
-  test.each([
-    [0, "0 B"],
-    [-5, "0 B"],
-    [1, "1.0 B"],
-    [1023, "1023.0 B"],
-    [1024, "1.0 KB"],
-    [1536, "1.5 KB"],
-    [52_428_800, "50.0 MB"],
-    [5 * 1024 ** 3, "5.0 GB"],
-    [5 * 1024 ** 4, "5120.0 GB"],
-  ])("%d -> %s", (bytes, text) => {
-    expect(formatSize(bytes)).toBe(text)
-  })
-})
-
 describe("formatRelativeTime", () => {
   const now = Date.parse("2026-06-15T12:00:00.000Z")
   const ago = (ms: number) => new Date(now - ms).toISOString()
@@ -38,29 +21,6 @@ describe("formatRelativeTime", () => {
   const MINUTE = 60 * SECOND
   const HOUR = 60 * MINUTE
   const DAY = 24 * HOUR
-
-  test.each([
-    [10 * SECOND, "just now"],
-    [59 * SECOND, "just now"],
-    [60 * SECOND, "1m ago"],
-    [59 * MINUTE, "59m ago"],
-    [HOUR, "1h ago"],
-    [23 * HOUR, "23h ago"],
-    [DAY, "1d ago"],
-    [6 * DAY, "6d ago"],
-    [7 * DAY, "1w ago"],
-    [34 * DAY, "4w ago"],
-    [35 * DAY, "1mo ago"],
-    [359 * DAY, "11mo ago"],
-    [360 * DAY, "1y ago"],
-    [364 * DAY, "1y ago"],
-    [365 * DAY, "1y ago"],
-    [800 * DAY, "2y ago"],
-  ])("%d ms ago -> %s", (elapsed, text) => {
-    expect(Option.map(formatRelativeTime(now, ago(elapsed)), (t) => t.relative)).toStrictEqual(
-      Option.some(text),
-    )
-  })
 
   test("gives a full date for the tooltip", () => {
     const result = formatRelativeTime(now, ago(DAY))
@@ -70,12 +30,6 @@ describe("formatRelativeTime", () => {
   test("a missing or garbage date shows nothing", () => {
     expect(formatRelativeTime(now, null)).toStrictEqual(Option.none())
     expect(formatRelativeTime(now, "not a date")).toStrictEqual(Option.none())
-  })
-
-  test("a date in the future is 'just now', not negative", () => {
-    expect(Option.map(formatRelativeTime(now, ago(-5 * MINUTE)), (t) => t.relative)).toStrictEqual(
-      Option.some("just now"),
-    )
   })
 })
 

@@ -1,0 +1,198 @@
+{
+  "browser": "Chrome/159.0.8154.113",
+  "steps": [
+    {
+      "id": "convert.deepLink.loaded",
+      "path": "/convert",
+      "title": "CBZ to EPUB · Inkpipe",
+      "heading": "Convert CBZ to EPUB"
+    },
+    {
+      "id": "convert.fileSelected",
+      "path": "/convert",
+      "title": "CBZ to EPUB · Inkpipe",
+      "heading": "Convert CBZ to EPUB",
+      "file": "synthetic.cbz"
+    },
+    {
+      "id": "convert.downloaded",
+      "path": "/convert",
+      "title": "CBZ to EPUB · Inkpipe",
+      "heading": "Convert CBZ to EPUB",
+      "suggestedFilename": "synthetic.kobo.kepub.epub",
+      "text": [
+        "V — CONVERT",
+        "Convert CBZ to EPUB",
+        "CONVERTER",
+        "Disable Kepub",
+        "Download started — synthetic.kobo.kepub.epub"
+      ]
+    },
+    {
+      "id": "navigation.watches",
+      "path": "/watches",
+      "title": "Watches · Inkpipe",
+      "heading": "Watches"
+    },
+    {
+      "id": "navigation.back",
+      "path": "/convert",
+      "title": "CBZ to EPUB · Inkpipe",
+      "heading": "Convert CBZ to EPUB"
+    },
+    {
+      "id": "navigation.forward",
+      "path": "/watches",
+      "title": "Watches · Inkpipe",
+      "heading": "Watches"
+    },
+    {
+      "id": "push.serviceWorker",
+      "registrations": [
+        {
+          "script": "/sw.js",
+          "scope": "/"
+        }
+      ]
+    },
+    {
+      "id": "push.deniedPermission",
+      "permission": "denied"
+    },
+    {
+      "id": "watchDetail.missing",
+      "path": "/watches/999",
+      "title": "Watch · Inkpipe",
+      "heading": "Watch"
+    },
+    {
+      "id": "komga.settingsRedirect",
+      "path": "/settings?komgaNotConfigured=true",
+      "title": "Settings · Inkpipe",
+      "heading": "Settings"
+    },
+    {
+      "id": "router.notFound",
+      "path": "/fixture-unknown",
+      "title": "Not found · Inkpipe",
+      "heading": "Not found · Inkpipe"
+    }
+  ],
+  "network": [
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/unread-count",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/jobs",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/convert/start",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/convert/progress",
+      "status": 200,
+      "mimeType": "text/event-stream"
+    },
+    {
+      "path": "/api/convert/download",
+      "status": 200,
+      "mimeType": "application/epub+zip"
+    },
+    {
+      "path": "/api/watches",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/unread-count",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/jobs",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/999",
+      "status": 404,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/999/alerts",
+      "status": 404,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/unread-count",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/jobs",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/settings",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/watches/unread-count",
+      "status": 200,
+      "mimeType": "application/json"
+    },
+    {
+      "path": "/api/jobs",
+      "status": 200,
+      "mimeType": "application/json"
+    }
+  ]
+}

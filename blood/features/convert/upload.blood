@@ -1,0 +1,218 @@
+namespace inkpipe.convert
+
+const FIELD_LIMIT: u64 = 16 * 1024
+
+/// One upload's decoded parts. The file goes to disk as it arrives.
+struct Form {
+    browser: bool,
+    fields: std.Map<str, str> = std.Map.new<str, str>(),
+    name: str = "",
+    value: std.bytes.Bytes = std.bytes.Bytes.new(),
+    filename: str = "",
+    file_bytes: u64 = 0,
+    refused: Option<Refusal> = .None,
+    /// A write failure. Parsing goes on so the form keeps the choices that follow.
+    unstored: Option<Refusal> = .None,
+}
+
+fn bad_upload() -> Refusal { refusal(400, "The upload could not be read. Send the form again.") }
+
+fn Form.allows(form: Form, name: str) -> bool {
+    if !form.browser { return name == "options" }
+    name == "profile" || name == "format" || name == "cropping" || name == "erase-rainbow" || name == "no-kepub"
+}
+
+fn Form.open_part(mut form: Form, name: str, filename: Option<str>) {
+    if name == "file" {
+        if form.name == "file" || form.filename != "" { form.refused = .Some(bad_upload()); return }
+        let .Some(given) = filename else { form.refused = .Some(bad_upload()); return }
+        form.refused = check_filename(given)
+        form.filename = given.clone()
+    } else if !form.allows(name) || filename is .Some || form.fields.contains_str(name) {
+        form.refused = .Some(bad_upload())
+    }
+    form.name = name.clone()
+    form.value.clear()
+}
+
+fn Form.consume(
+    mut form: Form,
+    mut parser: Multipart,
+    write: [u8] -> Option<Refusal>,
+    limits: Limits,
+) needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    while form.refused is .None {
+        data.clear()
+        match parser.next(mut data) {
+            .More => return,
+            .Head { name, filename } => form.open_part(name, filename.clone()),
+            .Data => if form.name == "file" {
+                form.file_bytes += data.len()
+                if form.file_bytes > limits.upload_bytes {
+                    form.refused = .Some(refusal(413, "The file is larger than the upload limit."))
+                } else if form.unstored is .None {
+                    form.unstored = write(data.view_of())
+                }
+            } else if form.value.len() + data.len() > FIELD_LIMIT {
+                form.refused = .Some(bad_upload())
+            } else {
+                form.value.push_bytes(data.view_of())
+            },
+            .PartEnd => if form.name != "file" {
+                let text = std.sys.decode_utf8_lossy(std.slice.to_vec(form.value.view_of()))
+                form.fields.insert(form.name.clone(), move text)
+            },
+            .Done => return,
+            .Bad => form.refused = .Some(bad_upload()),
+        }
+    }
+}
+
+/// The browser's converter selections as the query string that reopens the form.
+fn choice_query(fields: std.Map<str, str>) -> str {
+    let query = ""
+    for name in ["profile", "format", "cropping", "erase-rainbow", "no-kepub"] {
+        let value = fields.get_cloned_str(name) ?? ""
+        if value == "" { continue }
+        if query != "" { query.push("&") }
+        query.push("${name}=${percent_encode(value)}")
+    }
+    query
+}
+
+fn choice_patch(query: [u8]) -> Result<inkpipe.settings.ConverterPatch, Refusal> {
+    match inkpipe.web.shell.decode_converter_controls(query) {
+        .Ok(patch) => .Ok(patch),
+        .Err(error) => .Err(refusal(400, error.message.clone())),
+    }
+}
+
+/// Read the whole multipart body, handing file bytes to `write`.
+fn read_form(
+    mut socket: http.Socket,
+    start: RequestStart,
+    token: str,
+    browser: bool,
+    limits: Limits,
+    write: [u8] -> Option<Refusal>,
+) -> Form needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let parser = multipart(token)
+    let form = Form { browser }
+    let until = std.sys.Clock.now() + limits.upload_timeout_ns
+    let status = receive_body(mut socket, start, limits.upload_bytes + MULTIPART_OVERHEAD, limits.io_timeout_ns, until, { chunk =>
+        if form.refused is .None {
+            parser.pending.push_bytes(chunk)
+            form.consume(mut parser, write, limits)
+        }
+    })?
+    if status != 200 {
+        form.refused = .Some(if status == 413 { refusal(413, "The file is larger than the upload limit.") } else { bad_upload() })
+    } else if form.refused is .None {
+        if !parser.complete() { form.refused = .Some(bad_upload()) }
+        else if form.filename == "" { form.refused = .Some(refusal(400, "Choose a CBZ file to convert.")) }
+        else if form.file_bytes == 0 { form.refused = .Some(refusal(400, "The file is empty.")) }
+        else if form.unstored is .Some(problem) { form.refused = .Some(problem.clone()) }
+    }
+    move form
+}
+
+fn unstorable(kind: std.sys.IoKind) -> Refusal needs { std.sys.Stdio } {
+    let problem = storage_refusal(kind)
+    log_fault("storage", problem.status, kind)
+    move problem
+}
+
+/// Receive the multipart body into `dir`. Returns the finished form, or why it was refused.
+/// A refused body is still read to the end, so the client gets the answer.
+fn receive_upload(
+    mut socket: http.Socket,
+    start: RequestStart,
+    token: str,
+    dir: str,
+    browser: bool,
+    limits: Limits,
+) -> Form needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let part = "${dir}/upload.part"
+    let file = try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let problem = unstorable(kind)
+            let form = read_form(mut socket, start, token, browser, limits, { _ => .None })?
+            if form.refused is .None { form.refused = .Some(move problem) }
+            return move form
+        },
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let form = read_form(mut socket, start, token, browser, limits, { data =>
+        try { std.sys.Fs.write_all(file, data)?; .None } catch {
+            std.sys.IoError { kind, .. } => .Some(storage_refusal(kind)),
+        }
+    })?
+    if form.refused is .None {
+        try { std.sys.Fs.rename(part, "${dir}/${form.filename}")? } catch {
+            std.sys.IoError { kind, .. } => form.refused = .Some(unstorable(kind)),
+        }
+    }
+    move form
+}
+
+/// What became of a staged upload. Without a `problem`, the job is queued.
+struct Staged {
+    chosen: inkpipe.settings.ConverterPatch = inkpipe.settings.ConverterPatch {},
+    problem: Option<Refusal> = .None,
+}
+
+/// Receive, validate and queue one book. Any failure removes the reservation and its files,
+/// including a dropped connection or shutdown. Once queued, the job no longer depends on
+/// the uploading connection.
+fn stage_upload(
+    hub: Hub,
+    mut socket: http.Socket,
+    start: RequestStart,
+    token: str,
+    number: u64,
+    dir: str,
+    browser: bool,
+) -> Staged needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, inkpipe.settings.Settings }
+    fails { std.sys.IoError } {
+    errdefer discard_upload(hub, number, dir)
+    let form = receive_upload(mut socket, start, token, dir, browser, hub.limits)?
+    let staged = Staged { problem: form.refused.clone() }
+    let retry = ""
+    if browser {
+        retry = choice_query(form.fields)
+        match choice_patch(std.bytes.of_str(retry).view_of()) {
+            .Ok(patch) => staged.chosen = patch,
+            .Err(reason) => if staged.problem is .None { staged.problem = .Some(move reason) },
+        }
+    } else if staged.problem is .None {
+        match api_patch(form.fields.get_cloned_str("options") ?? "") {
+            .Ok(patch) => staged.chosen = patch,
+            .Err(reason) => staged.problem = .Some(move reason),
+        }
+    }
+    if staged.problem is .None {
+        match saved_converter(hub) {
+            .Err(reason) => staged.problem = .Some(move reason),
+            .Ok(config) => match resolve_options(config, staged.chosen) {
+                .Err(reason) => staged.problem = .Some(move reason),
+                .Ok(options) => {
+                    hub.registry.with { mut registry => registry.queued(number, retry) }
+                    inkpipe.ops.conversion(hub.telemetry, number, .Queued)
+                    let job = inkpipe.kcc.Request { id: number, input: "${dir}/${form.filename}", options }
+                    if hub.queue.submit(move job) is .Err(_) {
+                        staged.problem = .Some(refusal(503, "The conversion queue is unavailable. Try again shortly."))
+                    }
+                },
+            },
+        }
+    }
+    if staged.problem is .Some(_) {
+        discard_upload(hub, number, dir)
+        inkpipe.ops.conversion(hub.telemetry, number, .Failed)
+    }
+    move staged
+}
