@@ -23,10 +23,13 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   14 s) and Tests (run 53047644447). The converter cache missed there, built and tested from source and
   saved; a cache hit has not been seen.
 
+- **Blood 0.0.28** is pinned, reviewed at `80cfc2da98` and passed hosted CI at `6d0523e87d`: Blood
+  workspace (run 53128874969, 316/316 and every later step, with the first converter cache hit),
+  Linux artifacts on both architectures (run 53128874980) and Tests (run 53128874966). See
+  [the evidence](blood-evidence.md#blood-0028-upgrade).
+
 ## Waiting for review
 
-- Blood is pinned to **0.0.28** on `blood/wave-2`. Approved by review at
-  `80cfc2da98`. Hosted CI has not run it. See [the evidence](blood-evidence.md#blood-0028-upgrade).
 - Its first full gate failed one cover test and the second passed on the same commit. A
   weakness in the test's fake Komga was fixed in `6957944498`. The original cause is not proven: the
   Mac slept through most of that suite, and a pause of several seconds still fails the test. Keep the

@@ -718,6 +718,12 @@ revise for the docs: they called the fake the cause, and did not mention the sle
 The full gate passed on that commit (`/private/tmp/inkpipe-final.Zw0JGr/full`): five suites at
 316/316 and Bun tests 1,081/1,081. The Mac slept during its suites 3 to 5 as well.
 
+That review then approved `6d0523e87de0f9296fe5556f746210540ec45b09`, which was pushed after a quick
+gate (`/private/tmp/inkpipe-final.Zw0JGr/quick-6d05`). Hosted CI passed on it: Blood workspace in run
+53128874969 (316/316 on Linux amd64, every later step, the converter restored from the cache and
+verified again), Linux artifacts on amd64 and arm64 in run 53128874980, and Tests in run
+53128874966.
+
 ### Review of the 0.0.28 batch
 
 A fresh Claude Opus at medium effort approved `80cfc2da980d598d906cdc50efdad3eeede7089a`, without
