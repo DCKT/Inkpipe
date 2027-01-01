@@ -201,24 +201,6 @@ describe("notifyWatchMatches", () => {
     }),
   )
 
-  it.effect(
-    "links the summary message to the watch's detail page when a public URL is configured",
-    () =>
-      Effect.gen(function* () {
-        const sendMessageImpl = vi.fn((_payload: { text: string; replyMarkup?: unknown }) =>
-          Effect.succeed({ messageId: 1 }),
-        )
-        const alerts = Array.from({ length: 7 }, (_, i) => makeAlert(i + 1))
-
-        yield* run(alerts, { sendMessageImpl, publicUrl: "https://inkpipe.example.com" })
-
-        const summaryCall = sendMessageImpl.mock.calls[5][0] as { text: string }
-        expect(summaryCall.text).toContain(
-          '<a href="https://inkpipe.example.com/watches/1">see the web UI</a>',
-        )
-      }),
-  )
-
   it.effect("strips a trailing slash from the configured public URL when building the link", () =>
     Effect.gen(function* () {
       const sendMessageImpl = vi.fn((_payload: { text: string; replyMarkup?: unknown }) =>

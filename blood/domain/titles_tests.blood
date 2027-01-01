@@ -1,6 +1,6 @@
 namespace inkpipe.domain
 
-// The cases of packages/shared/src/titleMatch.test.ts.
+// Ported from packages/shared/src/titleMatch.test.ts at the legacy baseline bb01f7e0bf.
 
 priv fn cleans(raw: str, expected: str) needs { std.test.Asserts } {
     let actual = clean_title(raw)

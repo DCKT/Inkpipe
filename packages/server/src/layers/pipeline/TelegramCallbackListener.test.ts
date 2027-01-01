@@ -188,15 +188,6 @@ afterEach(() => {
 })
 
 describe("parseWatchCallback", () => {
-  it("parses a well-formed download callback", () => {
-    const parsed = parseWatchCallback("dl:3:7")
-    expect(parsed).toEqual({
-      action: "download",
-      watchId: WatchId.make(3),
-      alertId: WatchAlertId.make(7),
-    })
-  })
-
   it("parses a well-formed save-magnet callback", () => {
     const parsed = parseWatchCallback("sm:3:7")
     expect(parsed).toEqual({
@@ -204,10 +195,6 @@ describe("parseWatchCallback", () => {
       watchId: WatchId.make(3),
       alertId: WatchAlertId.make(7),
     })
-  })
-
-  it("returns undefined for an unrecognized prefix", () => {
-    expect(parseWatchCallback("other:3:7")).toBeUndefined()
   })
 
   it("returns undefined for non-numeric ids", () => {

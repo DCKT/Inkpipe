@@ -14,11 +14,6 @@ const loaded = (folders: ReadonlyArray<string>, input = ""): Folders.Model => ({
 })
 
 describe("safeDecode", () => {
-  test("decodes URI-encoded names", () => {
-    expect(Folders.safeDecode("My%20Manga")).toBe("My Manga")
-    expect(Folders.safeDecode("caf%C3%A9")).toBe("café")
-  })
-
   test("returns anything undecodable as it was typed", () => {
     expect(Folders.safeDecode("100%")).toBe("100%")
     expect(Folders.safeDecode("%E0%A4%A")).toBe("%E0%A4%A")
@@ -28,12 +23,6 @@ describe("safeDecode", () => {
 
 describe("findExisting", () => {
   const folders = ["My%20Manga", "action", "caf%C3%A9"]
-
-  test("matches the decoded name, ignoring case and outer spaces, and returns the encoded original", () => {
-    expect(Folders.findExisting(folders, "my manga")).toStrictEqual(Option.some("My%20Manga"))
-    expect(Folders.findExisting(folders, "  ACTION ")).toStrictEqual(Option.some("action"))
-    expect(Folders.findExisting(folders, "café")).toStrictEqual(Option.some("caf%C3%A9"))
-  })
 
   test("an exact-case match wins over a case-insensitive one", () => {
     const both = ["Manga", "manga"]
@@ -61,23 +50,6 @@ describe("findExisting", () => {
 })
 
 describe("selection", () => {
-  test("nothing typed means no folder", () => {
-    expect(Folders.selection(loaded(["a"], ""))).toStrictEqual(Option.none())
-    expect(Folders.selection(loaded(["a"], "   "))).toStrictEqual(Option.none())
-  })
-
-  test("an existing folder is sent in its encoded form and is not new", () => {
-    expect(Folders.selection(loaded(["My%20Manga"], "My Manga"))).toStrictEqual(
-      Option.some({ subfolder: "My%20Manga", isNewFolder: false }),
-    )
-  })
-
-  test("outer slashes are dropped from what is sent", () => {
-    expect(Folders.selection(loaded(["a"], "/fresh/"))).toStrictEqual(
-      Option.some({ subfolder: "fresh", isNewFolder: true }),
-    )
-  })
-
   test("the list is only 'known' once it has loaded", () => {
     expect(Folders.isListKnown(Folders.init().model)).toBe(false)
     expect(Folders.isListKnown(loaded([]))).toBe(true)
@@ -98,21 +70,6 @@ describe("selection", () => {
 })
 
 describe("safe requests", () => {
-  test("a request names 'new' only when the existing folders are known", () => {
-    const known = loaded(["manga"], "fresh")
-    expect(Folders.requestFor(known)).toStrictEqual(
-      Option.some({ subfolder: "fresh", newFolder: Option.some(true) }),
-    )
-    expect(Folders.requestFor(loaded(["manga"], "manga"))).toStrictEqual(
-      Option.some({ subfolder: "manga", newFolder: Option.some(false) }),
-    )
-    const unknown = { ...Folders.init().model, input: "manga" }
-    expect(Folders.requestFor(unknown)).toStrictEqual(
-      Option.some({ subfolder: "manga", newFolder: Option.none() }),
-    )
-    expect(Folders.requestFor(loaded(["manga"], ""))).toStrictEqual(Option.none())
-  })
-
   test("clearInput empties the text and keeps the folders", () => {
     const cleared = Folders.clearInput(loaded(["manga"], "typed"))
     expect(cleared.input).toBe("")

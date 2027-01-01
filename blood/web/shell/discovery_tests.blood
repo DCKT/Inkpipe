@@ -1,6 +1,6 @@
 namespace inkpipe.web.shell
 
-// Tables from packages/web/app/results.test.ts.
+// Ported from packages/web/app/results.test.ts at the legacy baseline bb01f7e0bf.
 
 test "sizes read as the legacy list shows them" {
     let cases: [(i64, str); 10] = [

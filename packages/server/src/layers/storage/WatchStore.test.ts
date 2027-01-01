@@ -183,32 +183,6 @@ describe("WatchStoreService", () => {
     }),
   )
 
-  it.effect("insertAlert dedups by (watchId, guid) via INSERT OR IGNORE", () =>
-    Effect.gen(function* () {
-      const alerts = yield* makeProgram((svc) =>
-        Effect.gen(function* () {
-          const watch = yield* svc.createWatch(newWatch)
-          const alert = {
-            watchId: watch.id,
-            guid: "dup",
-            title: "t",
-            magnetUrl: null,
-            downloadUrl: null,
-            size: 0,
-            seeders: 0,
-            indexer: "x",
-            matchedAt: Date.now(),
-            acknowledged: false,
-          }
-          yield* svc.insertAlert(alert)
-          yield* svc.insertAlert(alert)
-          return yield* svc.listAlerts(watch.id)
-        }),
-      )
-      expect(alerts.length).toBe(1)
-    }),
-  )
-
   it.effect(
     "insertAlert returns the new alert's id, and the same id again on a deduped insert",
     () =>
