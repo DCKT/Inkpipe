@@ -1,0 +1,190 @@
+namespace inkpipe.web.reader
+
+priv fn row_of(title: str) -> Row {
+    Row {
+        title: title.clone(),
+        size: "1.5 MB",
+        seeders: "12",
+        tone: "t2",
+        indexer: "Nyaa",
+        age: "2d ago",
+        date: "2027-01-01",
+        categories: "Books/Comics",
+        available: true,
+    }
+}
+
+priv fn listed(query: str, title: str) -> Search {
+    let rows = Vec<Row>.new()
+    rows.push(row_of(title))
+    Search { query: query.clone(), phase: RESULTS, results: Results { rows: move rows, token: "tok", profile: "KoCC" } }
+}
+
+priv fn answered_with(search: Search) -> Result<web.Response, web.NetError> {
+    .Ok(web.Response { status: 200, body: web.encode(Answer { build: BUILD.clone(), search: search.clone() }) })
+}
+
+priv fn mounted_at(url: str) -> web.TestApp<State, Msg> fails { std.NotFound } {
+    web.TestApp.new(app(), Props { url: url.clone() })?
+}
+
+/// The id of the newest request for `url`.
+priv fn pending(t: web.TestApp<State, Msg>, url: str) -> web.RequestId needs { std.test.Asserts } {
+    let all = t.fetches()
+    for i in 0..all.len {
+        let at = all.len - 1 - i
+        if all[at].1.url == url { return all[at].0 }
+    }
+    assert url == ""
+    all[0].0
+}
+
+priv fn go(mut t: web.TestApp<State, Msg>, url: str) {
+    t.send(.Go(url.clone(), web.PointerEvent {}))
+    t.emit_route(url)
+}
+
+test "a search asks once and shows what came back" {
+    let t = mounted_at("/search")?
+    t.send(.Submit("q=dune&source=prowlarr"))
+    assert t.navigations().len == 1 && t.navigations()[0].0 == "/search?q=dune&source=prowlarr"
+    t.emit_route("/search?q=dune&source=prowlarr")
+    assert t.state().search.phase == LOADING
+    assert t.render_html().contains("Searching…")
+    t.reply(pending(t, "/reader/search?q=dune&source=prowlarr"), answered_with(listed("dune", "Dune 01")))
+    assert t.state().search.phase == RESULTS
+    assert t.render_html().contains("Dune 01")
+    assert t.state().announce == "1 result, newest first"
+}
+
+test "a late answer never replaces a newer search, and the old one is cancelled" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=one")
+    let first = pending(t, "/reader/search?q=one")
+    go(mut t, "/search?q=two")
+    assert t.aborted().len == 1
+    t.reply(pending(t, "/reader/search?q=two"), answered_with(listed("two", "Second")))
+    t.reply(first, answered_with(listed("one", "First")))
+    assert t.state().search.query == "two"
+    assert !t.render_html().contains("First")
+}
+
+test "leaving the page cancels the search in flight" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=one")
+    go(mut t, "/jobs")
+    assert t.aborted().len == 1
+    assert t.render_html().contains("jobs-page")
+}
+
+test "back and forward bring back the results and the scroll position without asking again" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    t.reply(pending(t, "/reader/search?q=dune"), answered_with(listed("dune", "Dune 01")))
+    t.send(.Scrolled(640.0))
+    go(mut t, "/jobs")
+    let asked = t.fetches().len
+    t.emit_route("/search?q=dune")
+    assert t.fetches().len == asked
+    assert t.state().search.phase == RESULTS && t.state().scroll == 640.0
+    t.emit_route("/jobs")
+    assert t.state().scroll == 0.0
+}
+
+test "a page left while loading is asked again on the way back" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    go(mut t, "/jobs")
+    let asked = t.fetches().len
+    t.emit_route("/search?q=dune")
+    assert t.fetches().len == asked + 1 && t.state().search.phase == LOADING
+}
+
+test "a failed search says why and can be tried again" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    t.reply_error(pending(t, "/reader/search?q=dune"), .Status(503, ""))
+    assert t.state().search.phase == FAILED
+    assert t.render_html().contains("The server is busy")
+    let asked = t.fetches().len
+    t.send(.Go("/search?q=dune", web.PointerEvent {}))
+    assert t.fetches().len == asked + 1 && t.state().search.phase == LOADING
+}
+
+test "an answer from another build loads the page again" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    t.reply(pending(t, "/reader/search?q=dune"), .Ok(web.Response { status: 200, body: web.encode(Answer { build: "other" }) }))
+    assert t.loads().len == 1 && t.loads()[0] == "/search?q=dune"
+}
+
+test "an unreadable answer loads the page again" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=dune")
+    t.reply(pending(t, "/reader/search?q=dune"), .Ok(web.Response { status: 200, body: std.bytes.of_str("<!doctype html>") }))
+    assert t.loads().len == 1
+}
+
+test "a clear is sent once however often it is submitted, and is never retried" {
+    let t = mounted_at("/jobs")?
+    t.send(.Clear(false))
+    t.send(.Clear(false))
+    t.send(.Clear(true))
+    assert t.fetches().len == 1
+    assert t.fetches()[0].1.url == "/api/jobs" && t.fetches()[0].1.method is .Delete
+    let clear = t.fetches()[0].0
+    t.reply_error(clear, .Offline)
+    assert t.fetches().len == 1
+    assert t.state().clear_error.contains("Could not clear jobs")
+    t.send(.Clear(true))
+    assert t.fetches().len == 2 && t.fetches()[1].1.url == "/api/jobs/active"
+}
+
+priv fn sent(kind: str, id: i64, progress: str) -> str {
+    let job = "{\"id\":${id},\"title\":\"Job ${id}\",\"stage\":\"DOWNLOADING\",\"progress\":${progress},\"startedAt\":0,\"createdAt\":0,\"updatedAt\":0}"
+    if kind == "init" { "{\"type\":\"init\",\"jobs\":[${job}]}" } else { "{\"type\":\"update\",\"job\":${job}}" }
+}
+
+test "only the newest snapshot and the updates after it are shown" {
+    let t = mounted_at("/jobs")?
+    t.send(.Socket(.Open { protocol: "" }))
+    t.send(.Socket(.Text(sent("update", 9, "5"))))
+    assert t.state().jobs.jobs.len() == 0
+    t.send(.Socket(.Text(sent("init", 1, "12.75"))))
+    assert t.state().jobs.jobs[0].percent == 12
+    t.send(.Socket(.Text(sent("update", 1, "40.9"))))
+    t.send(.Socket(.Text(sent("update", 2, "1"))))
+    assert t.state().jobs.jobs.len() == 2 && t.state().jobs.jobs[0].id == 2 && t.state().jobs.jobs[1].percent == 40
+    t.send(.Socket(.Closed { code: 1006, reason: "", clean: false }))
+    t.send(.Socket(.Open { protocol: "" }))
+    // The new connection has not sent its snapshot, so an update could be stale.
+    t.send(.Socket(.Text(sent("update", 7, "5"))))
+    assert t.state().jobs.jobs.len() == 2
+    t.send(.Socket(.Text(sent("init", 3, "5"))))
+    assert t.state().jobs.jobs.len() == 1 && t.state().jobs.jobs[0].id == 3
+    t.send(.Socket(.Text("not json")))
+    assert t.state().jobs.jobs.len() == 1
+}
+
+test "a reconnection asks the server whether the page still holds" {
+    let t = mounted_at("/jobs")?
+    t.send(.Socket(.Open { protocol: "" }))
+    assert t.fetches().len == 0
+    t.send(.Socket(.Closed { code: 1006, reason: "", clean: false }))
+    t.send(.Socket(.Open { protocol: "" }))
+    assert t.fetches().len == 1 && t.fetches()[0].1.url == "/reader/jobs"
+}
+
+test "remote text stays text" {
+    let t = mounted_at("/search")?
+    go(mut t, "/search?q=x")
+    t.reply(pending(t, "/reader/search?q=x"), answered_with(listed("x", "<img src=x onerror=alert(1)>")))
+    let page = t.render_html()
+    assert !page.contains("<img") && page.contains("&lt;img")
+}
+
+test "addresses the page does not draw are left to the server" {
+    assert owns("/search") && owns("/search?q=a") && owns("/jobs")
+    assert !owns("/search?q=a&source=annas") && !owns("/search?plain=1") && !owns("/latest") && !owns("/")
+    assert plain("/search") == "/search?plain=1" && plain("/search?q=a") == "/search?q=a&plain=1"
+}

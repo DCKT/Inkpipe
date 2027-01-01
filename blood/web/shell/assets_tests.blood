@@ -226,3 +226,11 @@ test "without scripts neither live marker is shown or named" {
     assert style.contains(".jobs-live, .jobs-lost { display: none; }")
     assert panel_page(true).contains("<noscript><link rel=\"stylesheet\" href=\"${NOSCRIPT_URL}\">")
 }
+
+test "the reader's build name matches its sources" {
+    provide { std.sys.SystemFs } {
+        let generated = std.sys.Fs.read_text(BUILD_MODULE)?
+        // Regenerate with `blood run inkpipe.embed.main`.
+        assert render_build()? == generated
+    }
+}
