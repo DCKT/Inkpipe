@@ -1,6 +1,6 @@
 # Blood migration: current state
 
-Read this first. As of 2026-12-31. The plan is in [blood-migration.md](blood-migration.md), and the
+Read this first. As of 2027-01-01. The plan is in [blood-migration.md](blood-migration.md), and the
 log behind every row below is in [blood-evidence.md](blood-evidence.md).
 
 **Bun is still the active runtime.** Use the legacy app for normal work.
@@ -22,6 +22,11 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   (run 53047644412, build, packaged smoke and systemd lifecycle on amd64 and arm64; smoke jobs 11 s and
   14 s) and Tests (run 53047644447). The converter cache missed there, built and tested from source and
   saved; a cache hit has not been seen.
+
+## Waiting for review
+
+- Blood is pinned to **0.0.28** in local commits on `blood/wave-2`. Not reviewed, not pushed, and
+  hosted CI has not run it. See [the evidence](blood-evidence.md#blood-0028-upgrade).
 
 ## Branch and pull request
 
@@ -63,7 +68,7 @@ built from source.
 
 - **2026-12-31: a full WebAssembly UI, seamless and fast.** Not started. The shipped UI is
   server-rendered HTML.
-- 2026-12-31: upgrade Blood to 0.0.28, after this batch is reviewed and pushed. Not started.
+- 2026-12-31: upgrade Blood to 0.0.28. Done locally, waiting for review.
 - 2026-12-31: ship htmx until the new UI replaces it.
 - 2026-12-31: cache the converter in CI tests only.
 - 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as

@@ -18,7 +18,7 @@ priv fn listing(dirs: str, files: str = "", perms: str = "\"read\",\"write\",\"d
 /// A loopback Copyparty that answers one connection per reply and returns what it was asked,
 /// head and body.
 priv fn serve(listener: std.os.Fd, replies: [str]) -> Vec<str>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let received = Vec<str>.new()
     for response in replies {
         try {
@@ -51,7 +51,7 @@ priv fn serve(listener: std.os.Fd, replies: [str]) -> Vec<str>
 }
 
 /// For a client that may stop reading at its limit.
-priv fn serve_leniently(listener: std.os.Fd, response: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn serve_leniently(listener: std.os.Fd, response: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -65,7 +65,7 @@ priv fn serve_leniently(listener: std.os.Fd, response: str) needs { std.sys.Cloc
 }
 
 priv fn serve_all(listener: std.os.Fd, move replies: Vec<str>) -> Vec<str>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     serve(listener, replies.view_of())
 }
 
@@ -123,7 +123,7 @@ test "hostile folder names are refused and no name reaches the upload folder its
 }
 
 test "a listing reads both legacy entry shapes, encodes its address and keeps the password out of it" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let secret_name = "x%20fixture%20%22pw%22%20%26%20%23"
@@ -149,7 +149,7 @@ test "a listing reads both legacy entry shapes, encodes its address and keeps th
 }
 
 test "failing, malformed, truncated and oversized listings are told apart and quote nothing" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let many = "{\"dirs\":[],\"files\":[${std.text.repeat("1,", 300_000)}1]}"
@@ -203,7 +203,7 @@ priv fn deleted(name: str, port: u16) -> str needs { std.sys.Process, std.sys.Cl
 }
 
 test "only a folder Copyparty says it made counts as created" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         scope {
@@ -245,7 +245,7 @@ test "only a folder Copyparty says it made counts as created" {
 }
 
 test "deleting needs a listed folder, never takes a file and never names the upload folder" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         scope {
@@ -339,7 +339,7 @@ test "duplicate href keys cannot prove a folder is present or absent" {
 }
 
 test "a deletion that leaves the folder, or cannot be checked, is not reported as done" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for (after, wanted) in [
             (listing("{\"href\":\"new/\"}"), "it is still there, as it was not empty after all"),
             (reply("200 OK", "{}"), "whether it was removed could not be checked"),
@@ -369,7 +369,7 @@ test "a deletion that leaves the folder, or cannot be checked, is not reported a
 }
 
 test "a created folder is discarded only while it is empty" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         for (look, kept, deletes) in [
@@ -407,7 +407,7 @@ priv fn confirmed(path: str, size: u64) -> str {
 }
 
 test "an upload succeeds only when every byte is confirmed, under the name Copyparty reports" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let home = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -484,7 +484,7 @@ test "invalid local upload paths get a file error" {
 }
 
 test "a cancelled upload stops curl and is not a success" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/big"
@@ -652,7 +652,7 @@ priv fn keyed(port: u16, password: str) -> inkpipe.domain.CopypartyConfig {
 /// Create a folder, then discard it when its own listing is `look`. Returns why it was kept
 /// and what was asked after the creation.
 priv fn discarding(look: str, password: str) -> (str, u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
     try {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
@@ -682,7 +682,7 @@ priv fn discarding(look: str, password: str) -> (str, u64)
 }
 
 test "a folder is discarded only on a complete listing that shows it empty" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let long = std.text.repeat("x", 2100)
         for (look, password) in [
             (listing("{\"href\":\"manga-of-a-friend/\"}"), "manga"),
@@ -709,7 +709,7 @@ test "a folder is discarded only on a complete listing that shows it empty" {
 }
 
 priv fn deleting(look: str, name: str, after: str) -> (str, str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } {
     try {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
@@ -740,7 +740,7 @@ priv fn delete_script(look: str, after: str) -> Vec<str> {
 }
 
 test "names that are not UTF-8 are compared and sent as their bytes" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // The folder literally called `%FF` is not the one whose name is the byte 0xFF.
         let (refused, _) = deleting(listing("{\"href\":\"%25FF/\"}"), "%FF", listing(""))
         assert refused != ""
@@ -773,7 +773,7 @@ test "names that are not UTF-8 are compared and sent as their bytes" {
 }
 
 test "a common word as the password hides no folder" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (listener, port) = listen()?
         defer std.sys.Net.close_quiet(move listener)
         scope {
@@ -795,7 +795,7 @@ priv fn uploaded(port: u16, password: str, path: str) -> Result<Upload, str>
 }
 
 test "the stored name is the real one, in the requested folder, and only 201 creates" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
@@ -828,7 +828,7 @@ test "the stored name is the real one, in the requested folder, and only 201 cre
 
 /// Reads part of an upload, shortens the file, then reads the rest.
 priv fn shorten_while_reading(listener: std.os.Fd, path: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -843,7 +843,7 @@ priv fn shorten_while_reading(listener: std.os.Fd, path: str)
 }
 
 test "an address with a path accepts the stored file with or without that path" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
@@ -867,7 +867,7 @@ test "an address with a path accepts the stored file with or without that path" 
 }
 
 test "a file that shrinks while it is sent still warns of an incomplete file" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/big"
@@ -936,7 +936,7 @@ priv layer Recorded(path: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs 
 }
 
 test "failures no caller is told of are logged without the password or private paths" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, Owner(true) } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, Owner(true) } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-log")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -1006,7 +1006,7 @@ test "no part of a folder can be the one Copyparty rewrites a request at" {
 /// `lim` as `handle_rm` does: that many files at most, and only empty folders are removed.
 /// Returns how many files were deleted, once asked for the folder `drain`.
 priv fn limiting_copyparty(listener: std.os.Fd, hidden: u64) -> u64
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let left = hidden
     let removed = false
     loop {
@@ -1044,7 +1044,7 @@ priv fn limiting_copyparty(listener: std.os.Fd, hidden: u64) -> u64
 }
 
 test "a discard costs one unseen file at most, and says when the folder stayed" {
-    provide { std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for (hidden, lost, stays) in [(0u64, 0u64, false), (1u64, 1u64, false), (3u64, 1u64, true)] {
             let (listener, port) = listen()?
             defer std.sys.Net.close_quiet(move listener)
@@ -1080,7 +1080,7 @@ priv fn verdict(port: u16, path: str) -> str needs { std.sys.Process, std.sys.Cl
 }
 
 test "an upload says where a stored file is, and when it may be stored" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"
@@ -1116,7 +1116,7 @@ test "an upload says where a stored file is, and when it may be stored" {
 }
 
 test "a fully stored file is never reported as a failed upload" {
-    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-deliver")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/a"

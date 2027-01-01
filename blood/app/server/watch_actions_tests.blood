@@ -9,7 +9,7 @@ priv fn release_json(guid: str, kind: str, link: str) -> str {
     "[{\"title\":\"<book>\",\"guid\":\"${guid}\",\"${kind}\":\"${link}\"}]"
 }
 
-priv fn action_search(listener: std.os.Fd, body: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn action_search(listener: std.os.Fd, body: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
     let head = provider_head(mut socket)?
@@ -18,7 +18,7 @@ priv fn action_search(listener: std.os.Fd, body: str) needs { std.sys.Clock, std
 }
 
 priv fn transfer_exchange(listener: std.os.Fd, body: str, want: str) -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
     let head = provider_head(mut socket)?
@@ -43,7 +43,7 @@ priv fn watch_action_state(data: str, id: i64, acknowledged: bool, enabled: bool
 priv enum WatchFixture { Web, Callback, Overflow }
 
 priv fn with_action_server(fixture: WatchFixture)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    needs { tls.Tls, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock,
         inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError,
         inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     let scratch = std.test.TempDir.new_in("/tmp", "inkpipe-watch-actions")?
@@ -100,7 +100,7 @@ priv fn with_action_server(fixture: WatchFixture)
 }
 
 priv fn protected_web_save(upstream: std.os.Fd, origin: str, data: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     action_search(upstream, release_json("same-title-different-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
     let torrent = "${origin}/release.torrent?apikey=fixture-prowlarr"
     action_search(upstream, release_json("stable-id", "downloadUrl", torrent))?
@@ -116,7 +116,7 @@ priv fn protected_web_save(upstream: std.os.Fd, origin: str, data: str)
 }
 
 priv fn run_web_actions(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd, providers: WatchActionProviders)
-    needs { inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts }
+    needs { tls.Tls, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts }
     fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     let created = watch_request(port, "POST", "/api/watches", r#"{"name":"Web watch","query":"books","intervalSeconds":300,"filterGroups":[]}"#)?
     assert created.starts_with("HTTP/1.1 201 ")
@@ -196,14 +196,14 @@ priv fn run_web_actions(port: u16, data: str, upstream: std.os.Fd, telegram: std
 }
 
 test "manual committed alerts notify once after Telegram failure and browser save refreshes the exact release" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_action_server(.Web)?
     }
 }
 
 priv fn real_callbacks(telegram: std.os.Fd, root: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let callbacks = std.text.join([
         update_json(100, "wrong-chat", "dl:1:1", -42), update_json(101, "download", "dl:1:1"),
         update_json(102, "replayed-download", "dl:1:1"), update_json(103, "old-folder", "sm:3:3"),
@@ -225,7 +225,7 @@ priv fn real_callbacks(telegram: std.os.Fd, root: str)
 }
 
 priv fn book_delivery(listener: std.os.Fd, origin: str, folder: str)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let requests = copyparty(listener, [
         upstream_reply(r#"{"status":"success","data":{"magnets":[{"files":[{"n":"fixture.epub","s":7,"l":"https://fixture.invalid/resource"}]}]}}"#),
         upstream_reply("{\"status\":\"success\",\"data\":{\"filename\":\"fixture.epub\",\"filesize\":7,\"link\":\"${origin}/book\"}}"),
@@ -241,7 +241,7 @@ priv fn book_delivery(listener: std.os.Fd, origin: str, folder: str)
 }
 
 priv fn callback_download(listener: std.os.Fd, root: str, origin: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
     action_search(listener, release_json("private-fixture-guid", "magnetUrl", WATCH_ACTION_MAGNET))?
     assert provider_ready(listener, 5_000_000_000)
     {
@@ -256,7 +256,7 @@ priv fn callback_download(listener: std.os.Fd, root: str, origin: str)
 }
 
 priv fn callback_save(telegram: std.os.Fd, root: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let cb = update_json(103, "save", "sm:2:2")
     let _ = exchange(telegram, TEST_TOKEN, "getUpdates", "{\"ok\":true,\"result\":[${cb}]}")?
     check_callback(telegram, "save", "Saved to magnet", "Saved to magnet")?
@@ -264,7 +264,7 @@ priv fn callback_save(telegram: std.os.Fd, root: str)
 }
 
 priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd, providers: WatchActionProviders)
-    needs { inkpipe.telegram.Actions, inkpipe.settings.Settings, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks,
+    needs { tls.Tls, inkpipe.telegram.Actions, inkpipe.settings.Settings, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks,
         std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.test.Asserts }
     fails { std.sys.IoError, inkpipe.db.SqliteFailure, inkpipe.db.InvalidSqliteUse, std.Malformed, inkpipe.store.RowFailure, std.json.Bad, NotFound } {
     fixture_alerts(data)?
@@ -368,14 +368,14 @@ priv fn run_watch_callbacks(port: u16, data: str, upstream: std.os.Fd, telegram:
 }
 
 test "watch Telegram callbacks pause at enqueue or confirmed save and persist replay safety across poller restart" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_action_server(.Callback)?
     }
 }
 
 priv fn run_overflow_ack(port: u16, data: str, upstream: std.os.Fd, telegram: std.os.Fd)
-    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+    needs { tls.Tls, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
     let created = watch_request(port, "POST", "/api/watches", r#"{"name":"Many releases","query":"books","intervalSeconds":300,"filterGroups":[]}"#)?
     assert created.starts_with("HTTP/1.1 201 ")
     scope {
@@ -405,14 +405,14 @@ priv fn run_overflow_ack(port: u16, data: str, upstream: std.os.Fd, telegram: st
 }
 
 test "Telegram overflow is suppressed when its remaining alerts are marked read during a send" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_action_server(.Overflow)?
     }
 }
 
 priv fn raw_guid_release(listener: std.os.Fd, body: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
     let _ = provider_head(mut socket)?
@@ -424,7 +424,7 @@ priv fn raw_guid_release(listener: std.os.Fd, body: [u8])
 }
 
 test "watch alert refresh keeps GUID bytes and rejects lossy or ambiguous JSON identities" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
         std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move server)

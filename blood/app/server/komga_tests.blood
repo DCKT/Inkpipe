@@ -28,7 +28,7 @@ priv fn answer_as(data: str, mode: str) needs { std.sys.Fs } {
 }
 
 /// One request: its head and its body.
-priv fn komga_request(mut socket: http.Socket) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn komga_request(mut socket: http.Socket) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let data = std.bytes.Bytes.new()
     let until = std.sys.Clock.now() + 15_000_000_000
     try {
@@ -169,7 +169,7 @@ priv fn holds(mode: str, request: str) -> bool {
 /// Answers one connection at a time until it is told to stop, and returns what it was asked.
 /// What a mode holds back is expected to be hung up.
 priv fn komga_fake(listener: std.os.Fd, data: str) -> Vec<str>
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let seen = Vec<str>.new()
     let held = Vec.new_linear<http.Socket>()
     loop {
@@ -218,7 +218,7 @@ priv fn stop_fake(port: u16) needs { std.sys.Net } {
     } catch { std.sys.IoError { .. } => { let _ = dbg("the fake is already gone") } }
 }
 
-priv fn save_komga(port: u16, komga: u16, library: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn save_komga(port: u16, komga: u16, library: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let body = "{\"komga\":{\"url\":\"http://127.0.0.1:${komga}/\",\"apiKey\":\"${KOMGA_KEY}\",\"defaultLibraryId\":\"${library}\"}}"
         let saved = send_form(port, "/api/settings/import", "application/json", std.bytes.of_str(body).view_of())?
@@ -226,11 +226,11 @@ priv fn save_komga(port: u16, komga: u16, library: str) needs { std.sys.Clock, s
     } catch { std.sys.IoError { .. } => assert false }
 }
 
-priv fn get(port: u16, target: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn get(port: u16, target: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try { fetch(port, target)? } catch { std.sys.IoError { .. } => { assert false; "" } }
 }
 
-priv fn post(port: u16, target: str, body: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn post(port: u16, target: str, body: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try { send_form(port, target, "application/json", std.bytes.of_str(body).view_of())? } catch {
         std.sys.IoError { .. } => { assert false; "" }
     }
@@ -241,14 +241,14 @@ priv fn body_of(reply: str) -> str {
     reply[at + 4..reply.len()].clone()
 }
 
-priv fn get_as(port: u16, target: str, headers: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn get_as(port: u16, target: str, headers: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try { text_wire(port, "GET ${target} HTTP/1.1\r\n${headers}\r\n\r\n")? } catch {
         std.sys.IoError { .. } => { assert false; "" }
     }
 }
 
 test "the API replays the legacy fixtures across provider pages and hides the key" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-api")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -360,7 +360,7 @@ test "the API replays the legacy fixtures across provider pages and hides the ke
 }
 
 test "without a saved Komga the pages lead to Settings and the API says why" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-none")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -390,7 +390,7 @@ test "without a saved Komga the pages lead to Settings and the API says why" {
 }
 
 test "library pages filter, page, escape and keep other sites out" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-pages")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -527,8 +527,45 @@ priv fn exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
 }
 
+/// Whether a descriptor counts as one the code under test could leak. Since 0.0.28 Blood keeps
+/// a wake handle on each thread that has waited on a socket. Linux names what each descriptor
+/// is, so only that handle, an eventfd, is left out and a leaked poller still counts. macOS
+/// names nothing: there the handle is a kqueue, with no file type, and so is a poller.
+priv fn leakable(link: Option<str>, typed: bool) -> bool {
+    match link {
+        .Some(name) => name != "anon_inode:[eventfd]",
+        .None => typed,
+    }
+}
+
+/// Open descriptors that `leakable` counts.
+priv fn open_descriptors() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = 0u64
+    for entry in std.sys.Fs.list("/dev/fd")? {
+        let name = "/dev/fd/${entry.name}"
+        let link: Option<str> = try { .Some(std.sys.Fs.read_link(name)?) } catch { std.sys.IoError { .. } => .None }
+        let path = std.path.OsPath.from_str(name)
+        let typed = try { std.sys.Fs.stat_follow_os(path)?.mode & 61440 != 0 } catch { std.sys.IoError { .. } => false }
+        if leakable(link, typed) { count += 1 }
+    }
+    count
+}
+
+test "only the runtime's wake handle is left out of the descriptor count" {
+    for name in ["socket:[4026]", "pipe:[4027]", "anon_inode:[eventpoll]", "/tmp/book.cbz"] {
+        assert leakable(.Some(name.clone()), false)
+    }
+    assert !leakable(.Some("anon_inode:[eventfd]"), false)
+    assert leakable(.None, true)
+    assert !leakable(.None, false)
+}
+
 priv fn settled(limit: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } {
-    try { descriptors_once_below(limit, std.sys.Clock.now() + 10_000_000_000)? } catch { std.sys.IoError { .. } => limit + 1 }
+    try {
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while open_descriptors()? > limit && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+        open_descriptors()?
+    } catch { std.sys.IoError { .. } => limit + 1 }
 }
 
 /// What each open descriptor points to, where the platform can tell (Linux).
@@ -552,7 +589,7 @@ priv fn close_dialed(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
 /// one browser can, keeps them until the server notices it has gone, and a request arriving
 /// first is rightly refused. Five seconds, far less than the thirty a cover may wait for
 /// Komga, so only noticing the departures can free the places in time.
-priv fn shown_once_places_free(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn shown_once_places_free(port: u16, id: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let until = std.sys.Clock.now() + 5_000_000_000
     loop {
         let reply = get(port, "/komga/cover?series=${id}")
@@ -583,7 +620,7 @@ priv fn dial_until_held(port: u16, data: str, id: u64, held: u64) -> std.os.Fd
 }
 
 test "sixty covers on a silent Komga delay nothing else, and leaving ends their requests" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-slow")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -618,7 +655,7 @@ test "sixty covers on a silent Komga delay nothing else, and leaving ends their 
                 // One import: each replaces the whole document.
                 let both = "{\"prowlarr\":{\"url\":\"http://127.0.0.1:${prowlarr_port}\",\"apiKey\":\"fixture-prowlarr\"},\"komga\":{\"url\":\"http://127.0.0.1:${komga_port}\",\"apiKey\":\"${KOMGA_KEY}\"}}"
                 assert post(port, "/api/settings/import", both).starts_with("HTTP/1.1 200 ")
-                let before = descriptors()?
+                let before = open_descriptors()?
                 let fake = fork {
                     let _ = komga_fake(komga, data)
                     mark("${data}/fake-done")
@@ -719,7 +756,7 @@ priv fn all_queued(data: str, count: u64, covers: Vec<std.os.Fd>)
 }
 
 /// The start of the status line, then closes. A cover's body is not text.
-priv fn dialed_status(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn dialed_status(move fd: std.os.Fd) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(move fd)?
         defer socket.close()
@@ -731,7 +768,7 @@ priv fn dialed_status(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.
 }
 
 test "a reader who leaves a page of covers, twice over, is refused none of the next" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-leave")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -788,7 +825,7 @@ test "a reader who leaves a page of covers, twice over, is refused none of the n
 }
 
 test "three silent thumbnails in a row refuse the rest until one answers" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-quiet")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -848,7 +885,7 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
 }
 
 test "a staggered silent cover burst starts only three provider requests" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-burst")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -904,7 +941,7 @@ priv fn stagger_first_probe(data: str) needs { std.sys.Clock, std.sys.Fs, std.te
 // A browser opens a new request as soon as one is answered, often before the server has
 // handed the freed place to a waiting one. None of them may be refused.
 test "six connections asking for one cover after another are never refused" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-six")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -942,7 +979,7 @@ test "six connections asking for one cover after another are never refused" {
     }
 }
 
-priv fn cover_status(port: u16, id: str) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn cover_status(port: u16, id: str) -> u16 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let reply = get(port, "/komga/cover?series=${id}")
     for status in [200u16, 404u16, 502u16, 503u16] {
         if reply.starts_with("HTTP/1.1 ${status} ") { return status }
@@ -951,7 +988,7 @@ priv fn cover_status(port: u16, id: str) -> u16 needs { std.sys.Clock, std.sys.N
 }
 
 /// Asks until the provider returns an HTTP error after the server's quiet time.
-priv fn await_cover_error(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn await_cover_error(port: u16, id: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let until = std.sys.Clock.now() + 20_000_000_000
     while cover_status(port, id) != 502 {
         assert std.sys.Clock.now() < until
@@ -960,7 +997,7 @@ priv fn await_cover_error(port: u16, id: str) needs { std.sys.Clock, std.sys.Net
 }
 
 /// Twelve covers over six connections, `prefix3` among them. Returns those not shown.
-priv fn shelf_of_covers(port: u16, prefix: str) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
+priv fn shelf_of_covers(port: u16, prefix: str) -> u64 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
     scope {
         let readers = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
         for reader in 0..6u64 {
@@ -979,7 +1016,7 @@ priv fn shelf_of_covers(port: u16, prefix: str) -> u64 needs { std.sys.Clock, st
 }
 
 test "one thumbnail that never answers costs one cover, however fast the others and after a reload" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-one")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -1020,7 +1057,7 @@ test "one thumbnail that never answers costs one cover, however fast the others 
 }
 
 test "a listing that runs out of time keeps what it read, or says it took too long" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-deadline")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -1054,7 +1091,7 @@ test "a listing that runs out of time keeps what it read, or says it took too lo
 }
 
 test "a busy library page offers the same place again" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-busy")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -1103,7 +1140,7 @@ test "a busy library page offers the same place again" {
 // The browser drops the page it was waiting for and asks for the next one before the
 // server has seen it go.
 test "leaving a slow library page for another does not meet the busy page" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-leave")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?

@@ -630,7 +630,7 @@ fn serve_connection(hub: Hub, move peer: std.os.Fd, router: http.Router)
     fails { std.sys.IoError } {
     let client = peer.borrow().raw_fd()
     let socket = http.Socket.from_fd(move peer)?
-    defer socket.close()
+    defer provide { tls.Disabled } { socket.close() }
     let timer = std.time.Timer.start()
     let start = match move read_head(mut socket, std.sys.Clock.now() + hub.limits.head_timeout_ns)? {
         .Ok(value) => move value,

@@ -3,7 +3,7 @@ namespace inkpipe.fetch
 priv const KEY: str = "fixture \"key\" \\ # @not-a-file"
 
 priv fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, max: u64, until: u64) -> u64
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     try { socket.read(mut into, max, until)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
         _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
@@ -11,14 +11,14 @@ priv fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, max: u64
 }
 
 priv fn write_socket(mut socket: http.Socket, text: str, until: u64)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     try { socket.write_all(std.bytes.of_str(text).view_of(), until)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
         _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
     }
 }
 
-priv fn sent_head(mut socket: http.Socket) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn sent_head(mut socket: http.Socket) -> str needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let head = std.bytes.Bytes.new()
     while std.bytes.find(head.view_of(), 0, head.len(), b"\r\n\r\n") == head.len() {
         if read_socket(mut socket, mut head, 4096, std.sys.Clock.now() + 2_000_000_000)? == 0 { break }
@@ -27,7 +27,7 @@ priv fn sent_head(mut socket: http.Socket) -> str needs { std.sys.Net, std.sys.P
 }
 
 /// Answer one connection and return the request head it received.
-priv fn answer_once(listener: std.os.Fd, reply: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn answer_once(listener: std.os.Fd, reply: str) -> str needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
     let head = sent_head(mut socket)?
@@ -60,7 +60,7 @@ priv fn failure(url: str, options: HttpOptions = HttpOptions {}) -> Option<HttpE
 }
 
 test "a GET sends its headers verbatim and returns status and body without following redirects" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -81,7 +81,7 @@ test "a GET sends its headers verbatim and returns status and body without follo
 }
 
 test "oversized, malformed, stalled and refused requests are told apart" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -135,7 +135,7 @@ test "addresses and headers that could rewrite the curl configuration are refuse
 }
 
 test "a header value never reaches the arguments or environment of the child" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -191,7 +191,7 @@ test "the reply limit holds without curl enforcing one" {
 }
 
 test "braces and brackets reach the server as written" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -211,7 +211,7 @@ test "braces and brackets reach the server as written" {
 
 /// Read one request, its declared body included, answer it, and return what arrived.
 priv fn receive(listener: std.os.Fd, reply: [u8]) -> (str, std.bytes.Bytes)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -248,7 +248,7 @@ priv fn bytes_of(values: [u8]) -> std.bytes.Bytes {
 priv const NO_CONTENT: str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
 test "POST and PUT send their bytes exactly and a reply may be binary" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -325,12 +325,41 @@ test "bodies, content types and upload paths that curl could misread are refused
     }
 }
 
+/// Whether a descriptor counts as one the code under test could leak. Since 0.0.28 Blood keeps
+/// a wake handle on each thread that has waited on a socket. Linux names what each descriptor
+/// is, so only that handle, an eventfd, is left out and a leaked poller still counts. macOS
+/// names nothing: there the handle is a kqueue, with no file type, and so is a poller.
+priv fn leakable(link: Option<str>, typed: bool) -> bool {
+    match link {
+        .Some(name) => name != "anon_inode:[eventfd]",
+        .None => typed,
+    }
+}
+
+/// Open descriptors that `leakable` counts.
 priv fn open_descriptors() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.list("/dev/fd")?.len()
+    let count = 0u64
+    for entry in std.sys.Fs.list("/dev/fd")? {
+        let name = "/dev/fd/${entry.name}"
+        let link: Option<str> = try { .Some(std.sys.Fs.read_link(name)?) } catch { std.sys.IoError { .. } => .None }
+        let path = std.path.OsPath.from_str(name)
+        let typed = try { std.sys.Fs.stat_follow_os(path)?.mode & 61440 != 0 } catch { std.sys.IoError { .. } => false }
+        if leakable(link, typed) { count += 1 }
+    }
+    count
+}
+
+test "only the runtime's wake handle is left out of the descriptor count" {
+    for name in ["socket:[4026]", "pipe:[4027]", "anon_inode:[eventpoll]", "/tmp/book.cbz"] {
+        assert leakable(.Some(name.clone()), false)
+    }
+    assert !leakable(.Some("anon_inode:[eventfd]"), false)
+    assert leakable(.None, true)
+    assert !leakable(.None, false)
 }
 
 test "an upload streams the file, whatever its name, and reports progress" {
-    provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-upload")?
         defer std.test.TempDir.close_quiet(move temp)
         let folder = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -371,7 +400,7 @@ priv fn outcome(url: str, path: str, options: UploadOptions) -> Result<u16, Http
 }
 
 test "a refused, missing, stalled or cancelled upload is told apart and leaves nothing open" {
-    provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-upload")?
         defer std.test.TempDir.close_quiet(move temp)
         let folder = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -436,7 +465,7 @@ test "curl gets an empty environment" {
 }
 
 test "dot segments in a path reach the server as written" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -497,7 +526,7 @@ priv fn download_fixture(url: str, path: str, max_bytes: u64) -> Result<Download
 }
 
 test "downloads stream to exclusive private files and remove partial or refused responses" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-stream-download")?
         defer std.test.TempDir.close_quiet(move temp)
         let path = "${std.sys.Fs.resolve(std.test.TempDir.path(temp))?}/file"
@@ -541,7 +570,7 @@ test "downloads stream to exclusive private files and remove partial or refused 
 }
 
 test "binary post keeps zeroes and credential headers out of files and arguments" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/binary"

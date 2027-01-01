@@ -6,11 +6,11 @@ priv fn api_request(port: u16, method: str, body: str, content_type: str = "appl
 }
 
 priv fn api_call(port: u16, method: str, body: str = "") -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     raw_reply(port, api_request(port, method, body))
 }
 
-priv fn open_call(port: u16) -> http.Socket needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn open_call(port: u16) -> http.Socket needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     let socket = http.Socket.from_fd(move fd)?
     errdefer socket.close()
@@ -29,7 +29,7 @@ priv fn upstream_reply(body: str, status: str = "200 OK") -> str {
 
 /// Answers one connection per reply, then returns the request lines it saw.
 priv fn copyparty(listener: std.os.Fd, replies: [str]) -> Vec<str>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     let lines = Vec<str>.new()
     for response in replies {
         try {
@@ -45,7 +45,7 @@ priv fn copyparty(listener: std.os.Fd, replies: [str]) -> Vec<str>
 
 /// Holds two listings unanswered and records when each client connection closes.
 priv fn hold_two(listener: std.os.Fd, data: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer first.close()
@@ -67,7 +67,7 @@ priv fn hold_two(listener: std.os.Fd, data: str)
 }
 
 test "the folder API keeps the legacy shapes, its guards and its own lane" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-delivery-app")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?

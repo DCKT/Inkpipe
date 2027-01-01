@@ -6,5 +6,6 @@ Package {
     deps: [
         Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }
         Dep { name: "inkpipe.db", allow_ffi: true, caps: [] }
+        Dep { name: "inkpipe.domain", caps: [] }
     ]
 }

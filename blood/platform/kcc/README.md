@@ -12,7 +12,7 @@ private output directory for each run.
 The [vendored Cargo workspace](../../vendor/kcc/) is a Git archive of the sibling
 `../kcc` checkout at `785c992d2ac32bd581e1d2e6c72bf36b0149c95c`.
 Build using the committed Cargo lockfile. Run these commands from `blood/` with
-Blood 0.0.25, Rust 1.93.0, a native C++ toolchain and `/usr/bin/unzip` for the
+Blood 0.0.28, Rust 1.93.0, a native C++ toolchain and `/usr/bin/unzip` for the
 integration assertions. Building uses the Cargo registry or an existing Cargo cache.
 
 ```sh

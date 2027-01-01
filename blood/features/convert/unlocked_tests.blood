@@ -2,7 +2,7 @@ namespace inkpipe.convert
 
 /// `/slow` waits until the test creates `<data>/release`. `/silent` reads from a peer that
 /// never answers, standing in for a stalled provider.
-priv layer SlowPages(data: str, silent: u16): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv layer SlowPages(data: str, silent: u16): http.App needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(mut req: http.Request) -> http.Response {
         if req.path() == b"/slow" {
@@ -41,7 +41,7 @@ priv layer SlowRoutes: Unlocked {
 }
 
 test "a slow unlocked route delays nothing else and has its own limit" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -75,7 +75,7 @@ test "a slow unlocked route delays nothing else and has its own limit" {
 }
 
 test "shutdown does not wait for an unlocked route stalled on the network" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         // Accepts into its backlog and never answers.
@@ -104,7 +104,7 @@ test "shutdown does not wait for an unlocked route stalled on the network" {
 }
 
 test "a request still waiting for the application lock is not run once shutdown starts" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -155,7 +155,7 @@ priv layer NoMorePollers(data: str): std.sys.Poll needs { std.sys.Poll, std.sys.
 }
 
 test "a claimed request that cannot be watched is refused and frees its slot" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
@@ -235,7 +235,7 @@ priv fn run_marking(listener: std.os.Fd, data: str, limits: Limits)
 }
 
 test "a full lane queues briefly, refuses beyond that and leaves other lanes alone" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -283,7 +283,7 @@ test "a full lane queues briefly, refuses beyond that and leaves other lanes alo
 }
 
 test "a queued request is refused when its wait ends, at shutdown, or when all lanes hold too many" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move provider)
         let silent = std.sys.Net.local_port(provider)?
@@ -339,7 +339,7 @@ test "a queued request is refused when its wait ends, at shutdown, or when all l
 }
 
 test "a place freed after a queued client has left is not given to it" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -394,7 +394,7 @@ priv layer HoldFirstQueued(data: str): std.sys.Clock needs { std.sys.Clock, std.
 }
 
 test "queued requests run in the order they came" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -461,7 +461,7 @@ priv layer HoldQueued(data: str): std.sys.Clock needs { std.sys.Clock, std.sys.F
 
 /// Sends `/slow` and returns once the server has run it or queued it, as `seen` says.
 priv fn ask_slow(port: u16, data: str, seen: str) -> http.Socket
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = open_socket(port)?
     errdefer socket.close()
     send_get(port, mut socket, "/slow")?
@@ -480,7 +480,7 @@ priv fn thaw(data: str) needs { std.sys.Fs } {
 }
 
 test "a client asking again as soon as it is answered is not refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -534,7 +534,7 @@ test "a client asking again as soon as it is answered is not refused" {
 }
 
 test "a newcomer does not overtake a request already queued" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -584,7 +584,7 @@ priv layer EndlessQueue: Unlocked {
 }
 
 test "a lane may queue without a practical limit" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?

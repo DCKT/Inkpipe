@@ -58,7 +58,7 @@ test "disabled telemetry queues nothing and fixed counters survive event saturat
 }
 
 fn receive_export(listener: std.os.Fd, route: str) -> std.json.Value
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts }
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts }
     fails { std.sys.IoError } {
     let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
     defer socket.close()
@@ -91,7 +91,7 @@ fn receive_export(listener: std.os.Fd, route: str) -> std.json.Value
 }
 
 test "OTLP uses a loopback base path for all signals and receiver errors do not stop later signals" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess,
+    provide { tls.Disabled, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess,
         std.sys.SystemStdio, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)

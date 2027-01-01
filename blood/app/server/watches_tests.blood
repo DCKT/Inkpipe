@@ -1,7 +1,7 @@
 namespace inkpipe.server
 
 priv fn watch_request(port: u16, method: str, target: str, body: str = "", media: str = "application/json") -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     text_wire(port, "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: ${media}\r\nContent-Length: ${body.len()}\r\n\r\n${body}")?
 }
 
@@ -34,7 +34,7 @@ priv fn with_watch_server(check: (u16, str) -> () fails E)
 priv const WATCH_JSON: str = "{\"name\":\"A watch\",\"query\":\"new volumes\",\"intervalSeconds\":300,\"filterGroups\":[{\"mode\":\"OR\",\"substrings\":[\"v07\",\"v08\"]},{\"mode\":\"AND\",\"substrings\":[\"Digital\"]}],\"subfolder\":\"manga/new\"}"
 
 test "native watches preserve CRUD, the 300 second floor and partial nullable updates" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, _ =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON.replace("300", "299"))?.starts_with("HTTP/1.1 422 ")
             let created = watch_request(port, "POST", "/api/watches", WATCH_JSON)?
@@ -54,7 +54,7 @@ test "native watches preserve CRUD, the 300 second floor and partial nullable up
 
 priv const MATCHES: str = "[{\"title\":\"v07 Digital fixture-prowlarr <!--inkpipe:jobs--> <!--watches-unread-->\",\"guid\":\"private-guid-fixture-prowlarr\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\",\"downloadUrl\":\"http://127.0.0.1:7777/download?a=1\"},{\"title\":\"v08 digital\",\"guid\":\"torrent\",\"magnetUrl\":\"magnet:\",\"downloadUrl\":\"https://torrent.example/release.torrent\"},{\"title\":\"v07 Print\",\"guid\":\"only-or\"},{\"title\":\"Digital volume 6\",\"guid\":\"only-and\"},{\"title\":\"v07 Digital missing GUID\",\"magnetUrl\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"}]"
 
-priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
     try { socket.write_all(std.bytes.of_str(reply).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
@@ -62,7 +62,7 @@ priv fn watch_reply(mut socket: http.Socket, body: str = MATCHES) needs { std.sy
     }
 }
 
-priv fn watch_race(listener: std.os.Fd, data: str, port: u16) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn watch_race(listener: std.os.Fd, data: str, port: u16) needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer first.close()
@@ -80,7 +80,7 @@ priv fn watch_race(listener: std.os.Fd, data: str, port: u16) needs { std.sys.Cl
     } catch { _ => assert false }
 }
 
-priv fn manual_match(port: u16) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn manual_match(port: u16) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     watch_request(port, "POST", "/api/watches/1/trigger") ?? "The fixture request failed."
 }
 
@@ -96,7 +96,7 @@ priv layer LaneEvents(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.F
 }
 
 test "racing manual watches match across AND groups, preserve link fallback and acknowledge once" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
             let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -166,7 +166,7 @@ test "racing manual watches match across AND groups, preserve link fallback and 
 }
 
 test "native filter editing retains input and changes storage only on save" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, _ =>
             let start = fetch(port, "/watches/new")?
             assert start.starts_with("HTTP/1.1 200 ") && start.contains("Add a group")
@@ -189,7 +189,7 @@ test "native filter editing retains input and changes storage only on save" {
 }
 
 priv fn held_watch_search(listener: std.os.Fd, data: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -201,7 +201,7 @@ priv fn held_watch_search(listener: std.os.Fd, data: str)
 }
 
 test "a watch search discards obsolete work after query edits, pause or Prowlarr credential replacement" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
             let provider = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -249,7 +249,7 @@ test "a watch search discards obsolete work after query edits, pause or Prowlarr
 }
 
 test "watches protect cross-site reads and writes and show provider failure on the native page" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
             let db = inkpipe.db.Connection.open_existing("${data}/inkpipe.db")?
@@ -294,7 +294,7 @@ test "watches protect cross-site reads and writes and show provider failure on t
 }
 
 test "historical watch alert GUIDs and recognizable credential-bearing links stay private after rotation" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         with_watch_server({ port, data =>
             assert watch_request(port, "POST", "/api/watches", WATCH_JSON)?.starts_with("HTTP/1.1 201 ")
             point_at(port, 7654)?

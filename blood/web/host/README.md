@@ -21,18 +21,21 @@ or generator. The browser denied notification permission when set to `denied` in
 DevTools, reported zero registrations, and rejected a DevTools registration probe
 for `/sw.js` with HTTP 404. Inkpipe's permission-denial UI, worker registration,
 background delivery, and notification click-through to `/watches` remain blocked.
-Keep E3 blocked until there is an allowed worker and registration path.
+Keep E3 blocked until there is an allowed worker and registration path. These
+browser observations were made with 0.0.25. The 0.0.28 host JavaScript still has
+none of these names; it was not tried in a browser again.
 
 ## Stage the fixture
 
-Use Blood 0.0.25 and the WASI SDK 30.0 from the [workspace setup](../../README.md).
-Use a writable checkout of [upstream Blood v0.0.25][blood-tag], at commit
-`427981f4d5a53da52eaa1f70b75170bd23c2de46`. The upstream build script compiles the
+Use Blood 0.0.28 and the WASI SDK 30.0 from the [workspace setup](../../README.md).
+Use a writable checkout of [upstream Blood v0.0.28][blood-tag], at commit
+`c3b7430d145ebedb7248e0b92a86780d14c8c211`. The upstream build script compiles the
 fixture in its own preview package. The `.blood.in` suffix keeps the view out of
 the main Inkpipe web package's recursive `.blood` discovery.
 
 Run from the root of Inkpipe with `BLOOD_SOURCE` and `WASI_SDK` pointing to those
-installations. The recipe uses macOS `shasum` and the upstream preview script's
+installations. The script runs outside the Inkpipe workspace, so set
+`BLOOD_TOOLCHAIN=0.0.28` if that is not your default. The recipe uses macOS `shasum` and the upstream preview script's
 `bash` and `rsync` dependencies.
 
 ```sh
@@ -41,7 +44,7 @@ host="$PWD/blood/web/host"
 scratch="$(mktemp -d)"
 assets="$scratch/assets"
 mkdir -p "$assets" "$scratch/data"
-test "$(git -C "$BLOOD_SOURCE" rev-parse HEAD)" = 427981f4d5a53da52eaa1f70b75170bd23c2de46
+test "$(git -C "$BLOOD_SOURCE" rev-parse HEAD)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
 test -z "$(git -C "$BLOOD_SOURCE" status --porcelain --untracked-files=no)"
 cp "$host/conversion.blood.in" "$scratch/conversion.blood"
 BLOOD_CC="$WASI_SDK/bin/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" \
@@ -107,5 +110,5 @@ The proof covers Chromium WebGPU on desktop. Other browsers, the non-WebGPU
 renderer, mobile interaction, and reconnect under network interruption were
 outside this run.
 
-[blood-tag]: https://github.com/anomalyco/blood/tree/v0.0.25
+[blood-tag]: https://github.com/anomalyco/blood/tree/v0.0.28
 [b1]: ../../platform/http/README.md

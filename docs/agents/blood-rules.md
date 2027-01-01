@@ -5,9 +5,10 @@ blood/features/convert/README.md, blood/web/shell/README.md, blood/app/server/RE
 blood/platform/http/README.md, blood/fixtures/legacy/README.md and compatibility.md. The legacy
 TypeScript under packages/ is the behaviour reference, including its tests.
 
-Toolchain: export PATH="$HOME/.blood/bin:$PATH" (blood 0.0.25). `blood guide TOPIC` teaches the
+Toolchain: export PATH="$HOME/.blood/bin:$PATH" (the default may be older; `blood/workspace.blood`
+selects 0.0.28 inside `blood/`). `blood guide TOPIC` teaches the
 language, `blood show SYMBOL` inspects code. Read-only upstream source at the pinned commit,
-with pkg/http and tests: /private/tmp/inkpipe-wave1-reference (temporary, may be gone, and the full
+with pkg/http and tests: /private/tmp/inkpipe-blood-v0.0.28 (temporary, may be gone, and the full
 gates need it or `BLOOD_SOURCE`). Converter binary, by absolute path:
 /Users/thomasdeconinck/Projects/perso/inkpipe/blood/dist/bin/kcc-rust. Never compile KCC.
 

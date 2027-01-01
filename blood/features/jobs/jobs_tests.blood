@@ -71,7 +71,7 @@ priv struct Client {
 }
 
 priv fn read_more(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> bool
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     try { socket.read(mut rx, 65_536, std.sys.Clock.now() + 10_000_000_000)? != 0 } catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
         _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
@@ -79,7 +79,7 @@ priv fn read_more(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> bool
 }
 
 priv fn send_bytes(mut socket: http.Socket, bytes: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     try { socket.write_all(bytes, std.sys.Clock.now() + 10_000_000_000)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
         _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
@@ -92,7 +92,7 @@ priv fn connect(port: u16) -> http.Socket needs { std.sys.Net, std.sys.Poll } fa
 }
 
 /// Send one request and read until the server closes.
-priv fn exchange(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn exchange(port: u16, request: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = connect(port)?
     defer socket.close()
     send_bytes(mut socket, std.bytes.of_str(request).view_of())?
@@ -102,7 +102,7 @@ priv fn exchange(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.
 }
 
 priv fn call(port: u16, method: str, target: str, headers: str = "") -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     exchange(port, "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n")?
 }
 
@@ -116,7 +116,7 @@ priv fn handshake(port: u16, target: str, extra: str = "") -> str {
 }
 
 priv fn open_client(port: u16, target: str = "/api/jobs/ws") -> Client
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = connect(port)?
     errdefer socket.close()
     send_bytes(mut socket, std.bytes.of_str(handshake(port, target, "Origin: http://127.0.0.1:${port}\r\n")).view_of())?
@@ -134,13 +134,13 @@ priv fn open_client(port: u16, target: str = "/api/jobs/ws") -> Client
     Client { socket: move socket, rx: move rest }
 }
 
-priv fn Client.close(move client: Client) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn Client.close(move client: Client) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let Client { socket, rx: _ } = move client
     socket.close()
 }
 
 /// The next frame as `(opcode, payload)`. Opcode 0 means the server has closed.
-priv fn next_frame(mut client: Client) -> (u8, str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn next_frame(mut client: Client) -> (u8, str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     loop {
         if http.ws_decode_frame(client.rx.view_of(), 16_000_000) is .Frame { frame, consumed } {
             assert !frame.masked && frame.fin
@@ -155,7 +155,7 @@ priv fn next_frame(mut client: Client) -> (u8, str) needs { std.sys.Clock, std.s
 }
 
 /// The next text message, skipping pings and the page socket's heartbeat.
-priv fn message(mut client: Client) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn message(mut client: Client) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     loop {
         let (opcode, text) = next_frame(mut client)?
         assert opcode == 1 || opcode == 9
@@ -164,7 +164,7 @@ priv fn message(mut client: Client) -> str needs { std.sys.Clock, std.sys.Net, s
 }
 
 /// The status code of the next close frame.
-priv fn close_code(mut client: Client) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn close_code(mut client: Client) -> u16 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     loop {
         if http.ws_decode_frame(client.rx.view_of(), 16_000_000) is .Frame { frame, consumed } {
             let rest = std.bytes.Bytes.new()
@@ -178,7 +178,7 @@ priv fn close_code(mut client: Client) -> u16 needs { std.sys.Clock, std.sys.Net
 }
 
 priv fn send_frame(mut client: Client, fin: bool, opcode: u8, payload: str, masked: bool = true)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let key: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
     let mask: Option<[u8; 4]> = if masked { .Some(key) } else { .None }
     let tx = std.bytes.Bytes.new()
@@ -205,7 +205,7 @@ priv fn untimed(text: str) -> str {
 }
 
 test "a socket sends init, updates, a fresh list after clear and again on reconnect" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -271,7 +271,7 @@ priv fn progress_of(text: str) -> u64 {
 }
 
 test "a subscriber connecting while a producer runs converges without going back" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -306,7 +306,7 @@ test "a subscriber connecting while a producer runs converges without going back
 }
 
 /// Ask for a socket until the server has room for it.
-priv fn await_slot(port: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
+priv fn await_slot(port: u16) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError } {
     for _ in 0..1000 {
         let socket = connect(port)?
         defer socket.close()
@@ -322,7 +322,7 @@ priv fn await_slot(port: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, 
 }
 
 test "a subscriber that stops reading blocks no publisher and no other subscriber" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -359,7 +359,7 @@ test "a subscriber that stops reading blocks no publisher and no other subscribe
 }
 
 test "client frames are validated, pings answered and silent peers dropped" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -424,7 +424,7 @@ test "client frames are validated, pings answered and silent peers dropped" {
 }
 
 test "upgrades and state changes require a well formed same-origin local request" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -600,7 +600,7 @@ test "a job route gives up quickly while the database is locked" {
 }
 
 test "a live page connects once and receives fragments, updates and heartbeats" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -650,7 +650,7 @@ test "a live page connects once and receives fragments, updates and heartbeats" 
 }
 
 test "shutdown does not wait for open sockets" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -724,7 +724,7 @@ priv fn run_sql(database: str, sql: str) needs { std.test.Asserts, inkpipe.db.Na
 }
 
 test "a socket survives storage failures and sends init once storage recovers" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -787,7 +787,7 @@ test "an extreme start time does not stop the server" {
 }
 
 test "the panel retries soon after a failed read" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -819,7 +819,7 @@ test "the panel retries soon after a failed read" {
 }
 
 test "a panel update replaces only the contents, and only when something changed" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -884,7 +884,7 @@ priv layer LateJobs(calls: std.sync.Atomic<u64>, revision: std.sync.Atomic<u64>)
 }
 
 test "a change that lands while the list is read is not lost" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-jobs")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -909,7 +909,7 @@ test "a change that lands while the list is read is not lost" {
 }
 
 test "twelve sockets are served and the thirteenth is refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?
@@ -946,7 +946,7 @@ priv fn leave(move open: Vec<std.os.Fd>) needs { std.sys.Net } {
 }
 
 test "text that is not UTF-8 closes with 1007" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data, database) = prepare()?
         defer std.test.TempDir.close_quiet(move temp)
         let lock = open_lock(data)?

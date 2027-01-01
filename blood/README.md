@@ -57,7 +57,7 @@ These checks do not require a configured Inkpipe account or a running watcher.
 
 ## Toolchain and checks
 
-Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
+Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28),
 pinned in [workspace.blood](workspace.blood). The Blood distribution supplies
 the standard library. The [lockfile](package.lock) pins the HTTP package and
 its dependencies. Workspace packages resolve from the checkout.
@@ -67,12 +67,15 @@ missing. Add the installed executable directory to your PATH.
 
 ```sh
 blood_installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh \
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh \
   -o "$blood_installer"
-sh "$blood_installer" --version 0.0.25
+sh "$blood_installer" --version 0.0.28
 rm "$blood_installer"
 export PATH="$HOME/.blood/bin:$PATH"
 ```
+
+With a Blood already installed, `blood toolchain install 0.0.28` adds this one beside
+it and leaves the default alone. The workspace pin selects it inside `blood/`.
 
 [CI](../.github/workflows/blood.yml) uses Ubuntu 24.04 with native Clang 18.1.3
 and verifies the checksum of [WASI SDK 30.0](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-30)
@@ -121,7 +124,7 @@ same scripts CI runs.
 
 ### Running only some tests
 
-Build `dist/kcc-test-child` first, as above. These work with Blood 0.0.25 from `blood/`:
+Build `dist/kcc-test-child` first, as above. These work with Blood 0.0.28 from `blood/`:
 
 | Command                                            | Runs                                                      |
 | -------------------------------------------------- | --------------------------------------------------------- |

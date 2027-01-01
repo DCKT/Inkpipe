@@ -1,6 +1,6 @@
 # HTTP transport proof
 
-B1 uses Blood 0.0.25 and the pinned `http` package. `ProofApi.Http.App`
+B1 uses Blood 0.0.28 and the pinned `http` package. `ProofApi.Http.App`
 registers the derived JSON route, and `ProofApi.Http.Client` calls the same
 contract over an injected HTTP transport. The loopback server uses explicit
 handlers for multipart uploads, file responses, server-sent events, and
@@ -92,13 +92,19 @@ The native `http.Client` was not used: its TLS is pre-alpha and unaudited, and
 curl gives one verified path for both schemes.
 
 The client is its own package, `inkpipe.fetch`, which needs only `Clock` and
-`Process`. Blood 0.0.25 also fails to build the proof's `main` with "unsupported
-generics" when another package depends on `inkpipe.platform.http`.
+`Process`. A package that another one depends on cannot be a binary entry with
+`needs`, so nothing may depend on `inkpipe.platform.http` while its proof is built
+(Blood 0.0.28).
+
+Since 0.0.28, reading, writing and closing an `http.Socket` need `tls.Tls`, also for
+a cleartext connection. The server's sockets are all cleartext on loopback, so they
+provide `tls.Disabled`, which refuses every TLS operation, at those calls.
 
 ## Transport proof
 
 Outbound HTTPS goes through the system curl over a bounded child pipe.
-Blood 0.0.25's C variadic call ABI was unsuitable for `curl_easy_setopt`.
+Blood 0.0.25's C variadic call ABI was unsuitable for `curl_easy_setopt`, and this
+was not rechecked on 0.0.28.
 The child runs with an empty environment and disables curl configuration,
 redirects, URL globbing, and non-HTTPS protocols. Its default budget is
 10 seconds and 1 MiB. The caller can set up to 60 seconds and 16 MiB and

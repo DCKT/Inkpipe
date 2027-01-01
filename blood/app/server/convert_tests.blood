@@ -16,7 +16,7 @@ priv fn run_converting_server(listener: std.os.Fd, data: str, converter: str)
     try { inkpipe.convert.serve(listener, config)? } catch { _ => assert false }
 }
 
-priv fn wire(port: u16, request: [u8]) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn wire(port: u16, request: [u8]) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     let socket = try { http.Socket.from_fd(move fd)? } catch { error => fail error }
     defer socket.close()
@@ -32,16 +32,16 @@ priv fn wire(port: u16, request: [u8]) -> str needs { std.sys.Clock, std.sys.Net
     std.sys.decode_utf8_lossy(std.slice.to_vec(rx.view_of()))
 }
 
-priv fn text_wire(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn text_wire(port: u16, request: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     wire(port, std.bytes.of_str(request).view_of())?
 }
 
-priv fn fetch(port: u16, target: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn fetch(port: u16, target: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     text_wire(port, "GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
 }
 
 priv fn send_form(port: u16, target: str, content_type: str, body: [u8]) -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let request = std.bytes.Bytes.new()
     request.push_str("POST ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len}\r\n\r\n")
     request.push_bytes(body)
@@ -61,7 +61,7 @@ priv fn choice(name: str, value: str) -> str {
 }
 
 test "the composed server converts with saved and chosen options and never changes settings" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-convert-app")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?

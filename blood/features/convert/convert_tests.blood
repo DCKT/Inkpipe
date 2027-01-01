@@ -30,7 +30,7 @@ fn stop_server(data: str) needs { std.sys.Fs } {
     try { std.sys.write_text("${data}/stop", "")? } catch { std.sys.IoError { .. } => assert false }
 }
 
-fn racing_download(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+fn racing_download(port: u16, id: str) -> Reply needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     try { download_reply(port, id)? } catch {
         std.sys.IoError { .. } => Reply { status: 0, head: "", body: std.bytes.Bytes.new() },
     }
@@ -103,7 +103,7 @@ fn read_reply(mut socket: http.Socket) -> Reply needs { std.sys.Clock, std.sys.N
     Reply { status: status.to_u16(), head: final_head, body: move body }
 }
 
-fn exchange(port: u16, request: [u8]) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn exchange(port: u16, request: [u8]) -> Reply needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = open_socket(port)?
     defer socket.close()
     write_socket(mut socket, request, soon())?
@@ -111,12 +111,12 @@ fn exchange(port: u16, request: [u8]) -> Reply needs { std.sys.Clock, std.sys.Ne
 }
 
 fn request(port: u16, method: str, target: str, headers: str = "") -> Reply
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let wire = "${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n"
     exchange(port, std.bytes.of_str(wire).view_of())?
 }
 
-fn get(port: u16, target: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn get(port: u16, target: str) -> Reply needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     request(port, "GET", target)?
 }
 
@@ -143,7 +143,7 @@ fn post_head(port: u16, target: str, length: u64, headers: str = "") -> str {
 }
 
 fn post(port: u16, target: str, body: [u8], headers: str = "") -> Reply
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let wire = std.bytes.Bytes.new()
     wire.push_str(post_head(port, target, body.len, headers))
     wire.push_bytes(body)
@@ -158,16 +158,16 @@ fn job_id(reply: Reply) -> str fails { std.json.Bad } {
 }
 
 fn start_job(port: u16, filename: str, options: str = "") -> str
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.json.Bad } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.json.Bad } {
     let body = form(filename, book()?.view_of(), options)
     job_id(post(port, "/api/convert/start", body.view_of())?)?
 }
 
-fn progress(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn progress(port: u16, id: str) -> Reply needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     get(port, "/api/convert/progress?id=${id}")?
 }
 
-fn download_reply(port: u16, id: str) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn download_reply(port: u16, id: str) -> Reply needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     get(port, "/api/convert/download?id=${id}")?
 }
 
@@ -188,7 +188,7 @@ fn send_get(port: u16, mut socket: http.Socket, target: str)
 }
 
 /// Storage exists once the server has answered. A connection alone only reaches the backlog.
-fn await_ready(port: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn await_ready(port: u16) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     assert get(port, "/")?.status == 200
 }
 
@@ -210,7 +210,7 @@ fn await_stored(data: str, count: u64) needs { std.sys.Clock, std.sys.Fs } fails
 }
 
 /// A closed event stream frees its slot shortly after the client leaves.
-fn await_stream_slot(port: u16, id: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn await_stream_slot(port: u16, id: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     for _ in 0..200 {
         if progress(port, id)?.status == 200 { return }
         std.sys.Clock.sleep(std.time.millis(10))
@@ -251,7 +251,7 @@ fn private_temp() -> (std.test.TempDir, str) needs { std.sys.Fs } fails { std.sy
 }
 
 test "rejected uploads answer clearly and leave nothing behind" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -339,7 +339,7 @@ test "rejected uploads answer clearly and leave nothing behind" {
 }
 
 /// Send only a head and read the status of the immediate answer.
-fn exchange_partial(port: u16, head: str) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn exchange_partial(port: u16, head: str) -> u16 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = open_socket(port)?
     defer socket.close()
     write_socket(mut socket, std.bytes.of_str(head).view_of(), soon())?
@@ -351,7 +351,7 @@ fn exchange_partial(port: u16, head: str) -> u16 needs { std.sys.Clock, std.sys.
 }
 
 test "a running job replays on reconnect, ends once and is downloaded by exactly one client" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -433,7 +433,7 @@ test "a running job replays on reconnect, ends once and is downloaded by exactly
 }
 
 test "a failed job reports one error, keeps no files and lets the next job succeed" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -468,7 +468,7 @@ test "a failed job reports one error, keeps no files and lets the next job succe
 }
 
 test "finished jobs expire with their files" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -496,7 +496,7 @@ test "finished jobs expire with their files" {
 }
 
 test "slow and aborted uploads stay bounded, and other requests are still served" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -556,7 +556,7 @@ test "slow and aborted uploads stay bounded, and other requests are still served
 }
 
 test "a disconnected download still removes the book" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -588,7 +588,7 @@ test "a disconnected download still removes the book" {
 }
 
 test "shutdown during a conversion kills the converter and strands no files" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -640,7 +640,7 @@ test "shutdown during a conversion kills the converter and strands no files" {
 }
 
 test "the browser form redirects to a status page that keeps choices and reports the outcome" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -716,7 +716,7 @@ test "the browser form redirects to a status page that keeps choices and reports
 }
 
 test "a missing converter or a second server on the same storage refuses uploads visibly" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -747,7 +747,7 @@ test "a missing converter or a second server on the same storage refuses uploads
 }
 
 test "the pinned converter produces KEPUB, EPUB and CBZ through the server" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let source = std.sys.Fs.read_regular_bounded("fixtures/legacy/synthetic.cbz", 64 * 1024)?
         let expected = std.sys.Fs.read_text("fixtures/legacy/kepub-entries.txt")?
         assert !source.is_empty() && !expected.is_empty()

@@ -173,19 +173,23 @@ fn receive(mut rx: std.bytes.Bytes, mut message: Option<u64>, mut tx: std.bytes.
 
 fn write_socket(mut socket: http.Socket, bytes: [u8], until: u64)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    try { socket.write_all(bytes, until)? } catch {
-        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
-        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    provide { tls.Disabled } {
+        try { socket.write_all(bytes, until)? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
     }
 }
 
 /// `false` once the peer has closed. Waiting `wait_ns` without a byte is not an error.
 fn read_socket(mut socket: http.Socket, mut into: std.bytes.Bytes, wait_ns: u64) -> bool
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    try { socket.read(mut into, 4096, std.sys.Clock.now() + wait_ns)? != 0 } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => true,
-        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
-        _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+    provide { tls.Disabled } {
+        try { socket.read(mut into, 4096, std.sys.Clock.now() + wait_ns)? != 0 } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "expected a cleartext connection"),
+        }
     }
 }
 

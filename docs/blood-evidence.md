@@ -624,3 +624,50 @@ in order. Hosted Linux CI and deployment remain unverified.
   `PATH`. No external RAR tool is needed. The runner reports start and completion,
   but captured stderr provides no per-page progress on success. C5 reports
   only those real events.
+
+## Blood 0.0.28 upgrade
+
+Review pending. macOS arm64 only; no hosted run. Downloads: the 0.0.28 toolchain (archive SHA-256
+`67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1`, as in the release notes),
+Blood's source at `c3b7430d145ebedb7248e0b92a86780d14c8c211` and the five packages in the lockfile.
+0.0.25 stays installed and default; the workspace pin selects 0.0.28.
+
+`blood rewrite` changed no file for any of the three releases. Changes made by hand:
+
+- `http.Socket` read, write and close now need `tls.Tls`. The loopback server's sockets are
+  cleartext and provide the fail-closed `tls.Disabled` at those calls. Tests provide it too.
+- Undeclared dependencies are refused, so `package.blood` files name `tls`, `inkpipe.store` and
+  `inkpipe.domain` where they are used, and the workspace grants name their source.
+- Two tests counted every descriptor. Blood now keeps a wake handle on each thread that has waited
+  on a socket: a probe grew by one per thread blocked at once and stayed there. The komga "sixty
+  covers" and fetch "cancelled upload" tests now leave that handle out. On Linux only
+  `anon_inode:[eventfd]` is left out, by name, so a leaked poller still counts; a unit test checks
+  the names. macOS names neither kind of kqueue, so there these two tests count only descriptors
+  with a file type and **cannot see a leaked poller**. The discovery test "answered, refused and
+  abandoned searches give their descriptors back" counts everything, with a margin of 100 over 540
+  requests; it failed at 551 with the poller's close removed. One deliberately held socket fails
+  both narrowed tests.
+
+The wake handles do not change what the connection limits need. There is at most one per thread.
+The server under 4 waves of 300 connections peaked at 283 descriptors on both versions, and held 71
+threads and the same descriptors with a WebSocket and 40 idle clients attached. No limit in the code
+or the units is computed from a descriptor count.
+
+Both server binaries answered 118 requests (Host, Origin, methods, static paths, dotfile and
+traversal names, oversized and malformed input) identically apart from port and date, including the
+CSP, and logged the same lines apart from timings. Shutdown with clients attached exited 0 in under
+0.2 s on both. The app does not use `http`'s static file server or `otel`, both changed upstream.
+
+| Measure (same Mac)       | 0.0.25      | 0.0.28      |
+| ------------------------ | ----------- | ----------- |
+| Server binary            | 3,290,947 B | 3,008,163 B |
+| Watcher binary           | 1,235,316 B | 1,217,988 B |
+| `web.wasm`               | 9,123 B     | 8,358 B     |
+| Cold build: server       | 8.4 s       | 7.0 s       |
+| Cold build: watcher      | 2.7 s       | 2.9 s       |
+| Cold build: Wasm         | 6.5 s       | 5.2 s       |
+| Uncached suite, two runs | 83 s, 76 s  | 82 s, 74 s  |
+| Tests                    | 314         | 316         |
+
+Not rechecked on 0.0.28: the variadic C call problem behind the system curl, and the browser host's
+push gap in a real browser.

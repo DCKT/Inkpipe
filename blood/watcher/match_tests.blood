@@ -25,7 +25,7 @@ priv fn wait_for_file(path: str) needs { std.sys.Clock, std.sys.Fs } {
 }
 
 priv fn expect_search(mut socket: http.Socket, target: str, key: str)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let head = std.bytes.Bytes.new()
     let deadline = std.sys.Clock.now() + 5_000_000_000
     try {
@@ -39,14 +39,14 @@ priv fn expect_search(mut socket: http.Socket, target: str, key: str)
     } catch { _ => assert false }
 }
 
-priv fn reply(mut socket: http.Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn reply(mut socket: http.Socket) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let body = r#"[{"title":"Fixture v07","guid":"fixture-v07"}]"#
     let response = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
     try { socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch { _ => assert false }
 }
 
 priv fn race_provider(listener: std.os.Fd, first_seen: str, committed: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let scheduled = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer scheduled.close()
@@ -66,7 +66,7 @@ priv fn race_provider(listener: std.os.Fd, first_seen: str, committed: str)
 }
 
 test "scheduled and manual matches race, and only the committed alert reaches the watcher sink" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-watcher-race")?
         defer std.test.TempDir.close_quiet(move temp)
         let root = std.test.TempDir.path(temp)

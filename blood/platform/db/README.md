@@ -17,7 +17,7 @@ probes and test setup. A running application uses `Connection.open_existing`.
 
 ## Run the native probe
 
-From `blood/`, with Blood 0.0.25 and Bun installed, run the probe against a new
+From `blood/`, with Blood 0.0.28 and Bun installed, run the probe against a new
 file in a temporary directory. The Blood probe checks a reader snapshot across
 a second process's commit, read access while a writer holds its lock, and the
 competing writer's busy result. It checks that uncommitted frames reached the

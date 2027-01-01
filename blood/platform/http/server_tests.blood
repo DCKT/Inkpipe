@@ -20,7 +20,7 @@ priv fn proof_read(mut socket: http.Socket, until: u64, limit: u64 = 8192) -> st
 }
 
 priv fn proof_request(port: u16, request: [u8]) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
     let socket = proof_connection(port)?
     defer socket.close()
     let until = proof_deadline()
@@ -52,7 +52,7 @@ test "derived JSON client and handler round-trip typed values" {
 }
 
 test "loopback streams multipart and file responses and cleans up interrupted upload" {
-    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-http")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = std.test.TempDir.path(temp)
@@ -133,7 +133,7 @@ test "loopback streams multipart and file responses and cleans up interrupted up
 }
 
 test "loopback sends SSE and reconnects WebSocket with a fresh snapshot" {
-    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-http")?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = std.test.TempDir.path(temp)

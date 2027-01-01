@@ -36,7 +36,7 @@ priv fn reply(status: str, body: str, headers: str = "") -> str {
 
 /// Answer one connection and return the request head it received.
 priv fn answer_once(listener: std.os.Fd, response: str) -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -67,7 +67,7 @@ priv fn ask(url: str, lookup: Lookup, limits: ProviderLimits) -> Result<Vec<inkp
 }
 
 test "both searches send the legacy request and the API answers as the legacy server did" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -105,7 +105,7 @@ test "both searches send the legacy request and the API answers as the legacy se
 }
 
 test "provider failures keep the legacy messages and never carry the address or key" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -220,7 +220,7 @@ test "releases sort newest first, stably, with undated ones last" {
 priv fn empty_rows(count: u64) -> str { "[${std.text.repeat("{},", count - 1)}{}]" }
 
 test "a reply with too many releases or values is refused before it is parsed" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         assert excess(std.bytes.of_str(empty_rows(20_000)).view_of()) is .None
         assert excess(std.bytes.of_str(empty_rows(20_001)).view_of()) == .Some("it had more than 20000 releases")
         let nested = "[{\"a\":[${std.text.repeat("1,", 2_000_000)}1]}]"

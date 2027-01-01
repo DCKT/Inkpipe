@@ -24,13 +24,13 @@ evidence and review, is in [the evidence archive](blood-evidence.md).
   some image options. Treat that trade as a release decision. Never silently change books.
 - Allow static assets, declarative build files, existing platform libraries and toolchain
   runtime assets. No handwritten JavaScript, including a replacement for `public/sw.js`.
-  [Blood's browser host](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/web/README.md)
+  [Blood's browser host](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/web/README.md)
   includes JavaScript. Prove the host can supply the needed browser bindings and a generated
   service worker. Embedding handwritten JS strings in Blood doesn't count. If even runtime
   JS is excluded, or the host lacks a needed binding, record the affected features and
   stop that work at B2. Server-rendered HTML can cover basic forms, but misses the live
   updates and background push required for parity.
-- Start with the locally installed Blood **0.0.25**. Pin compiler, packages and build tools
+- The work started on Blood 0.0.25 and is now pinned to **0.0.28**. Pin compiler, packages and build tools
   in the first reproducible build. [Upstream warns](https://github.com/anomalyco/blood#readme)
   that the language is pre-alpha and its TLS and cryptography are unaudited. Use established
   system libraries through narrow Blood bindings for outbound HTTPS and Web Push. Do not

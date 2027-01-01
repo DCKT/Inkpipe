@@ -12,7 +12,7 @@ priv fn await_mark(path: str, timeout_ns: u64 = 15_000_000_000) needs { std.sys.
     }
 }
 
-priv fn provider_head(mut socket: http.Socket) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn provider_head(mut socket: http.Socket) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let head = std.bytes.Bytes.new()
     let until = std.sys.Clock.now() + 15_000_000_000
     try {
@@ -26,7 +26,7 @@ priv fn provider_head(mut socket: http.Socket) -> str needs { std.sys.Clock, std
     std.bytes.to_str(head.view_of()) ?? ""
 }
 
-priv fn provider_reply(mut socket: http.Socket, title: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn provider_reply(mut socket: http.Socket, title: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let body = "[{\"title\":\"${title}\",\"guid\":\"${title}\"}]"
     let response = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
     try { socket.write_all(std.bytes.of_str(response).view_of(), std.sys.Clock.now() + 5_000_000_000)? } catch { _ => assert false }
@@ -34,7 +34,7 @@ priv fn provider_reply(mut socket: http.Socket, title: str) needs { std.sys.Cloc
 
 /// Holds the first search until `<data>/release` exists and answers the second at once.
 priv fn answer_out_of_order(listener: std.os.Fd, data: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let first = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer first.close()
@@ -51,7 +51,7 @@ priv fn answer_out_of_order(listener: std.os.Fd, data: str)
 
 /// Never answers. Records when the client's connection closes.
 priv fn never_answer(listener: std.os.Fd, data: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer socket.close()
@@ -65,15 +65,15 @@ priv fn never_answer(listener: std.os.Fd, data: str)
     } catch { _ => assert false }
 }
 
-priv fn page_of(port: u16, target: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn page_of(port: u16, target: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try { fetch(port, target)? } catch { std.sys.IoError { .. } => { assert false; "" } }
 }
 
-priv fn raw_reply(port: u16, request: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn raw_reply(port: u16, request: str) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try { text_wire(port, request)? } catch { std.sys.IoError { .. } => { assert false; "" } }
 }
 
-priv fn point_at(port: u16, provider: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn point_at(port: u16, provider: u16) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let saved = send_form(port, "/api/settings/import", "application/json",
         std.bytes.of_str("{\"prowlarr\": {\"url\": \"http://127.0.0.1:${provider}\", \"apiKey\": \"fixture-prowlarr\"}}").view_of())?
     assert saved.starts_with("HTTP/1.1 200 ")
@@ -84,7 +84,7 @@ priv fn followed(port: u16, target: str, site: str, mode: str, dest: str) -> str
 }
 
 test "a slow search delays nothing and a late answer stays in its own response" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-app")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -155,7 +155,7 @@ test "a slow search delays nothing and a late answer stays in its own response" 
 }
 
 test "shutdown during a search stops the server and hangs up on the provider" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-stop")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -202,7 +202,7 @@ priv fn dial(port: u16, request: str) -> std.os.Fd needs { std.sys.Net } fails {
     fd
 }
 
-priv fn read_to_end(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+priv fn read_to_end(move fd: std.os.Fd) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let socket = http.Socket.from_fd(move fd)?
         defer socket.close()
@@ -216,7 +216,7 @@ priv fn read_to_end(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Ne
 /// Leaves once every search is held: by closing, or by only ending its sending side and
 /// returning what it is then told.
 priv fn leaver(port: u16, data: str, half: bool) -> str
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.test.Asserts } {
     try {
         let fd = dial(port, "GET /api/latest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?
         try { await_mark("${data}/all-held")? } catch { std.sys.IoError { .. } => assert false }
@@ -258,7 +258,7 @@ priv fn poke(port: u16) needs { std.sys.Net } {
 
 /// Holds `count` searches, records each one hanging up, then answers one more.
 priv fn hold_then_answer(listener: std.os.Fd, data: str, count: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let held = Vec.new_linear<http.Socket>()
         for _ in 0..count {
@@ -296,7 +296,7 @@ priv fn hold_then_answer(listener: std.os.Fd, data: str, count: u64)
 }
 
 test "a search whose client leaves ends its provider request and frees its slot" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-leave")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -341,7 +341,7 @@ test "a search whose client leaves ends its provider request and frees its slot"
     }
 }
 
-priv fn answer_with(listener: std.os.Fd, title: str, times: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn answer_with(listener: std.os.Fd, title: str, times: u64) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     try {
         for _ in 0..times {
             let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
@@ -353,7 +353,7 @@ priv fn answer_with(listener: std.os.Fd, title: str, times: u64) needs { std.sys
 }
 
 test "a release named like the jobs panel marker reaches both forms unchanged" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-marker")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -408,7 +408,7 @@ priv fn descriptors_once_below(limit: u64, until: u64) -> u64
 
 /// Answers the first `answered` searches, then waits for each of the rest to be hung up.
 priv fn answer_then_hold(listener: std.os.Fd, data: str, answered: u64, held: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         for _ in 0..answered {
             let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
@@ -440,7 +440,7 @@ priv fn abandon_search(port: u16, mark_path: str)
 }
 
 test "answered, refused and abandoned searches give their descriptors back" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-search-fds")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?

@@ -10,7 +10,7 @@
 # Outside the repository it uses the Blood, Rust and Bun toolchains, and for full:
 #   WASI_SDK, or WASM_CC and WASM_LD: a clang with the wasm32 backend and wasm-ld
 #     (on macOS the Android NDK clang and the wasm-ld bundled with Rust are tried)
-#   BLOOD_SOURCE: a checkout of the Blood v0.0.25 tag, for its preview host
+#   BLOOD_SOURCE: a checkout of the Blood v0.0.28 tag, for its preview host
 # It never compiles KCC: build blood/dist/bin/kcc-rust once with `make -C blood kcc`.
 set -uo pipefail
 
@@ -31,7 +31,9 @@ refuse() {
 for tool in git blood bun rustc curl jq unzip sqlite3 openssl file shasum tar; do
   command -v "$tool" >/dev/null || refuse "$tool is not installed or not on PATH"
 done
-[[ $(blood --version) = 'blood 0.0.25'* ]] || refuse "Blood 0.0.25 is required, found: $(blood --version)"
+# The workspace pin selects the toolchain, so ask from inside it.
+version=$(cd "$blood" && blood --version)
+[[ $version = 'blood 0.0.28'* ]] || refuse "Blood 0.0.28 is required, found: $version"
 kcc=${INKPIPE_KCC_BINARY:-$blood/dist/bin/kcc-rust}
 [[ -x $kcc && -x $blood/dist/bin/kcc-rust ]] ||
   refuse "the KCC binary is missing: $kcc. Build it once with: make -C blood kcc"
@@ -46,9 +48,9 @@ if [[ $mode = full ]]; then
   fi
   [[ -x $wasm_cc ]] || refuse "the Wasm toolchain is missing: no clang at $wasm_cc. Set WASI_SDK, or WASM_CC and WASM_LD"
   [[ -x $wasm_ld ]] || refuse "the Wasm toolchain is missing: no wasm-ld at $wasm_ld. Set WASI_SDK, or WASM_CC and WASM_LD"
-  blood_source=${BLOOD_SOURCE:-/private/tmp/inkpipe-wave1-reference}
-  [[ $(git -C "$blood_source" rev-parse HEAD 2>/dev/null) = 427981f4d5a53da52eaa1f70b75170bd23c2de46 ]] ||
-    refuse "BLOOD_SOURCE must be a checkout of the Blood v0.0.25 tag, not: $blood_source"
+  blood_source=${BLOOD_SOURCE:-/private/tmp/inkpipe-blood-v0.0.28}
+  [[ $(git -C "$blood_source" rev-parse HEAD 2>/dev/null) = c3b7430d145ebedb7248e0b92a86780d14c8c211 ]] ||
+    refuse "BLOOD_SOURCE must be a checkout of the Blood v0.0.28 tag, not: $blood_source"
   [[ -z $(git -C "$repo" status --porcelain) ]] || refuse 'full gates need a clean tree'
 fi
 
@@ -293,7 +295,8 @@ wasm_preview() {
   git -C "$blood_source" archive HEAD std pkg/verify pkg/abi pkg/color pkg/gpu pkg/motion pkg/ui \
     tools/ui-preview | tar -x -C "$preview/source"
   cp "$blood/web/host/conversion.blood.in" "$preview/conversion.blood"
-  BLOOD_CC="$wasm_cc" BLOOD_WASM_LD="$wasm_ld" \
+  # The extracted source is outside the workspace, so its pin does not apply there.
+  BLOOD_TOOLCHAIN=0.0.28 BLOOD_CC="$wasm_cc" BLOOD_WASM_LD="$wasm_ld" \
     bash "$preview/source/tools/ui-preview/build.sh" "$preview/conversion.blood" "$preview/output"
   file "$preview/output/surface.wasm" | grep -F WebAssembly
 }
@@ -371,7 +374,7 @@ tree_unchanged() {
   test -z "$(git -C "$repo" status --porcelain)"
 }
 
-step version blood --version
+step version in_blood blood --version
 start pkg-fetch in_blood blood pkg fetch
 start bun-install in_repo bun install --frozen-lockfile
 join

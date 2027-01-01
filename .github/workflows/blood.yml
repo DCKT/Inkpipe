@@ -30,7 +30,7 @@ jobs:
         shell: bash
         working-directory: blood
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.28"
       BLOOD_TOOLCHAIN_AUTO: "0"
       BLOOD_CC: /usr/bin/clang-18
       WASI_SDK_VERSION: "30"
@@ -183,7 +183,7 @@ jobs:
           source_dir="$RUNNER_TEMP/blood-source"
           git clone --quiet --depth 1 --branch "v$BLOOD_VERSION" --filter=blob:none --sparse \
             https://github.com/anomalyco/blood.git "$source_dir"
-          test "$(git -C "$source_dir" rev-parse HEAD)" = 427981f4d5a53da52eaa1f70b75170bd23c2de46
+          test "$(git -C "$source_dir" rev-parse HEAD)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
           git -C "$source_dir" sparse-checkout set std pkg/{verify,abi,color,gpu,motion,ui} tools/ui-preview
           cp web/host/conversion.blood.in "$RUNNER_TEMP/conversion.blood"
           BLOOD_CC="$RUNNER_TEMP/wasi-sdk/bin/clang" \

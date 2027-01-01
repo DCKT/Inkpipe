@@ -12,4 +12,5 @@ Package {
         Dep { name: "inkpipe.web.shell", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
+    test_deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }, Dep { name: "inkpipe.store", allow_ffi: true, caps: [] }]
 }

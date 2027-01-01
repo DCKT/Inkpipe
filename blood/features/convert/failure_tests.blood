@@ -4,7 +4,7 @@ fn says(reply: Reply, wanted: str) -> bool {
     std.sys.decode_utf8_lossy(std.slice.to_vec(reply.body.view_of())).contains(wanted)
 }
 
-fn idle_socket(port: u16, sent: str) -> http.Socket needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn idle_socket(port: u16, sent: str) -> http.Socket needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let socket = open_socket(port)?
     errdefer socket.close()
     if sent != "" { write_socket(mut socket, std.bytes.of_str(sent).view_of(), soon())? }
@@ -62,7 +62,7 @@ fn read_to_end(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
 }
 
 /// Ask for the book until the conversion has finished, then take it at once.
-fn claim_first(port: u16, id: str) -> u16 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn claim_first(port: u16, id: str) -> u16 needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     for _ in 0..500 {
         let status = download_reply(port, id)?.status
         if status != 400 { return status }
@@ -72,7 +72,7 @@ fn claim_first(port: u16, id: str) -> u16 needs { std.sys.Clock, std.sys.Net, st
 }
 
 test "storage that fails during an upload is answered on both routes and leaks nothing" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -138,7 +138,7 @@ test "a full disk is reported as insufficient storage" {
 }
 
 test "an open stream ends with the true result after another client has taken the book" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -188,7 +188,7 @@ fn run_and_mark(listener: std.os.Fd, data: str, converter: str, limits: Limits)
 }
 
 test "a flood of idle connections does not hold up shutdown" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -223,7 +223,7 @@ test "a flood of idle connections does not hold up shutdown" {
 }
 
 test "idle, partial and stalled connections delay ordinary requests only briefly" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -310,7 +310,7 @@ test "a connection is refused only when every place is taken, and a freed place 
 }
 
 /// Asks until the server answers, for as long as it may take to notice who has left.
-fn answers_again(port: u16) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+fn answers_again(port: u16) -> bool needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let until = soon()
     while std.sys.Clock.now() < until {
         let answered = try { get(port, "/")?.status == 200 } catch { std.sys.IoError { .. } => false }
@@ -321,7 +321,7 @@ fn answers_again(port: u16) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.
 }
 
 test "crowds that leave while the next one arrives take no place with them" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -367,7 +367,7 @@ priv layer SlowLog(data: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs, 
 }
 
 test "a closed connection frees its place before its fault is logged" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
@@ -400,7 +400,7 @@ test "a closed connection frees its place before its fault is logged" {
 }
 
 test "a download that outlasts its total limit is cut off and frees its slot" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -439,7 +439,7 @@ test "a download that outlasts its total limit is cut off and frees its slot" {
 }
 
 test "HEAD answers on the streaming routes carry no body" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -461,7 +461,7 @@ test "HEAD answers on the streaming routes carry no body" {
 }
 
 test "the startup sweep removes only its own job directories" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?
@@ -504,7 +504,7 @@ test "the startup sweep removes only its own job directories" {
 }
 
 test "a table full of unclaimed books says what frees a place" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (temp, data) = private_temp()?
         defer std.test.TempDir.close_quiet(move temp)
         let child = test_child()?

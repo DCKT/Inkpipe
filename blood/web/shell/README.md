@@ -52,7 +52,7 @@ page and, when the jobs panel is live, on every page.
 The pages follow the [Koguchi design](../../../docs/design/README.md), in a day and
 a night edition ([ADR 0010](../../../docs/adr/0010-blood-day-and-night-editions.md)).
 The stylesheet, the ramp image and three subset fonts live in [assets](assets/),
-with the font licences beside them. Blood 0.0.25 cannot embed a file, so
+with the font licences beside them. The Blood guide documents no way to embed a file (0.0.28), so
 [assets_data.blood](assets_data.blood) holds them as base64. After changing
 anything in `assets/`, run this from `blood/` and commit the result:
 

@@ -13,7 +13,7 @@ priv const RESULT_SERIES: str = r#"{"content":[
 ],"totalPages":1,"totalElements":3}"#
 
 priv fn result_providers(listener: std.os.Fd, releases: str = RESULT_RELEASES, catalog: str = RESULT_SERIES, held: str = "") -> bool
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     try {
         let prowlarr = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
         defer prowlarr.close()
@@ -39,7 +39,7 @@ priv fn result_providers(listener: std.os.Fd, releases: str = RESULT_RELEASES, c
 }
 
 test "Search and Latest show Komga matches by series name and metadata title at the existing threshold" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-result-matching")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
@@ -90,7 +90,7 @@ priv fn list_token(page: str) -> str {
 }
 
 priv fn result_frame(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let until = std.sys.Clock.now() + 8_000_000_000
     loop {
         if http.ws_decode_frame(rx.view_of(), 1_000_000) is .Frame { frame, consumed } {
@@ -104,7 +104,7 @@ priv fn result_frame(mut socket: http.Socket, mut rx: std.bytes.Bytes) -> str
 }
 
 test "Komga stays with its result snapshot through late answers, selection, and live download jobs" {
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-result-selection")?
         defer std.test.TempDir.close_quiet(move temp)
         let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?

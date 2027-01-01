@@ -3,5 +3,5 @@ Package {
     caps: [.Clock, .Fs, .Process]
     test_caps: [.Net, .Random, .Scheduler]
     deps: []
-    test_deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    test_deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }
