@@ -794,3 +794,15 @@ its expiry only frees a responder.
 Four slow covers with no answer between them, or a pause longer than about 16 s, still refuse the
 rest until the page is loaded again after 10 s. A single cover that timed out is still not asked for
 again for 5 minutes.
+
+### The gates keep the Mac awake
+
+On macOS `gates.sh` starts `caffeinate -i -w` on its own process and nothing else changes: it is not
+a step, and the clean-up never signals the script's own group. It does not stop a closed lid from
+sleeping the Mac. Not reviewed.
+
+A copy of the script with stub `blood` and `bun` and a private lock was run: passing, failing, HUP,
+INT and TERM to the script, INT and TERM to its group, and KILL. One `caffeinate` was there during
+each run and none after it, and apart from KILL, which cannot be trapped, no step or lock was left.
+With a stub `uname` saying Linux it was not called; without it on `PATH` the run passed; a pipe
+reading the output closed when the script ended.

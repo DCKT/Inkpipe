@@ -119,6 +119,9 @@ file dist/inkpipe-web.wasm
 | `make -C blood test`     | Builds the test child and runs the tests (`FILTER=text` for some of them) |
 | `make -C blood gates`    | [`tools/gates.sh`](tools/gates.sh) `full` (`MODE=quick` while working)    |
 
+On macOS `gates` keeps an idle machine awake until it ends, because a pause of a few seconds
+fails timed tests. Closing the lid still sleeps the Mac.
+
 None of them compiles KCC. `tools/smoke-native.sh` and `tools/sqlite-checks.sh` are the
 same scripts CI runs.
 

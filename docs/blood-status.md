@@ -30,7 +30,8 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 - Its first full gate failed one cover test and the second passed on the same commit. A
   weakness in the test's fake Komga was fixed in `6957944498`. The original cause is not proven: the
   Mac slept through most of that suite, and a pause of several seconds still fails the test. Keep the
-  Mac awake for a gate (`caffeinate -i`).
+  Mac awake for a gate (`caffeinate -i`). `gates.sh` now does that on macOS, though closing the
+  lid still sleeps it.
 - The cover gate now waits for four timeouts, so three slow covers or one Komga pause cost only
   those covers. Not reviewed, and the full gate has not run on it.
 

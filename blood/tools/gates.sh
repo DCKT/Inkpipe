@@ -4,6 +4,7 @@
 # quick: checks, lint, one suite (cached verdicts allowed) and the Bun checks. A dirty tree is
 # fine, and the last line says so. Either mode fails if HEAD or the tree changes during the run.
 # HUP, INT and TERM stop everything the steps started before the suite lock is released.
+# On macOS it keeps an idle machine awake until it ends: a pause fails the timed tests.
 # full: the evidence for a commit, on a clean tree, with five uncached suites, every
 # build, probe, smoke and guard.
 #
@@ -63,6 +64,11 @@ else
   logs=$(cd "$logs" && pwd -P)
 fi
 [[ $logs/ != "$repo"/* ]] || refuse "the log directory must be outside the repository"
+# It watches this shell, so it ends with it even after a kill. It holds none of our output open,
+# and it is no step: the clean-up below never signals this shell's own group.
+if [[ $(uname) = Darwin ]] && command -v caffeinate >/dev/null; then
+  caffeinate -i -w $$ </dev/null >/dev/null 2>&1 &
+fi
 mkdir "$logs/tmp" "$logs/data"
 export TMPDIR="$logs/tmp"
 export INKPIPE_DATA_DIR="$logs/data"
