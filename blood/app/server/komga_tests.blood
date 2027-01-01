@@ -833,7 +833,7 @@ test "a reader who leaves a page of covers, twice over, is refused none of the n
     }
 }
 
-// Eight silent covers of four seconds each outlast the thirty a test gets by default.
+// Seven silent covers of four seconds each, and the quiet time, outlast the thirty a test gets by default.
 @timeout(ms: 60_000)
 test "four silent thumbnails in a row refuse the rest until one answers" {
     provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -911,8 +911,9 @@ test "a staggered silent cover burst asks four times, three at once, and is then
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let limits = quick()
-        // Leave time for the curl child to reach the fake when the full suite is busy.
-        limits.cover_timeout_ms = 3_000
+        // The peers' curl children must reach the fake, and the watch below must end, well before
+        // the first request times out, on a slow machine too.
+        limits.cover_timeout_ms = 6_000
         limits.cover_quiet_ms = 3_000
         answer_as(data, "slow")
         provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(limits, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {

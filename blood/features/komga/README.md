@@ -72,7 +72,7 @@ request. The wait is bounded by the cover timeout.
 One bad cover costs one cover. A silent Komga is asked four times, never more than
 three at once, and is given up on after about 16 s: the three first probes time
 out, then the fourth. A cover that has waited 8 s for the fourth is answered "Too
-many library requests" just before that. Each probe has its own start time and 8 s
+many library requests" just before that, as is one that has waited 10 s for a place. Each probe has its own start time and 8 s
 provider timeout. Browsers share connections between tabs, so a tab can also wait for
 another tab's cover requests to finish.
 
