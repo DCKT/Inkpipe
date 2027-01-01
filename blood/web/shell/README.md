@@ -47,6 +47,11 @@ navigation cannot replace the current page. No POST result is stored on the
 server. Scripts are limited to the pinned htmx files, on the conversion status
 page and, when the jobs panel is live, on every page.
 
+With `INKPIPE_WASM_UI=1`, local requests for `/search` and `/jobs` get the
+[Wasm reader](../../../docs/blood-wasm-ui.md) instead: [reader_view.blood](reader_view.blood)
+writes that document and its policy. The paragraph above on scripts describes the
+pages with the switch off.
+
 ## Look and assets
 
 The pages follow the [Koguchi design](../../../docs/design/README.md), in a day and

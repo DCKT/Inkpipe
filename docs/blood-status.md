@@ -41,6 +41,9 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   53136869245, 318/318 on Linux amd64), Tests (run 53136869288) and Linux artifacts on both
   architectures (run 53136869320).
 
+- The [Wasm reader prototype](blood-wasm-ui.md) (Search and Jobs, off unless `INKPIPE_WASM_UI=1`) is
+  built on this branch, in local commits after `f8976ebc71`. Not reviewed, not pushed, no hosted run.
+
 ## Branch and pull request
 
 `blood/wave-2`, [PR 6](https://github.com/DCKT/Inkpipe/pull/6) into `main`, still a draft and unmerged.
@@ -86,14 +89,15 @@ built from source.
 
 - 2027-01-01: keep only really useful Bun tests. One compact title test covers the cleaning and
   case gaps left by the cleanup. `formatSize` and `formatRelativeTime` stay untested.
-- **2026-12-31: a full WebAssembly UI, seamless and fast.** Not started. The shipped UI is
-  server-rendered HTML.
+- **2026-12-31: a full WebAssembly UI, seamless and fast.** Only the Search and Jobs prototype exists.
+  The shipped UI is server-rendered HTML.
 - 2026-12-31: upgrade Blood to 0.0.28. Done and reviewed.
 - 2026-12-31: ship htmx until the new UI replaces it.
 - 2026-12-31: cache the converter in CI tests only.
 - 2026-12-31: the owner suggested [blood-web](https://github.com/anomalyco/blood-web) as
   inspiration for the UI. After the upgrade, a Search and Jobs prototype with it, pinned to one
-  commit, is planned. The switch of the whole UI is decided after the prototype.
+  commit, is to be tried first ([built](blood-wasm-ui.md), awaiting review). The switch of the whole UI
+  is decided after it.
 - Ship the three unmodified htmx releases in the bundle. They are in `blood/release/assets`, so that
   packaging stays offline and reproducible.
 - Release artifacts build the converter from source.
@@ -130,4 +134,5 @@ make -C blood run                # the app, with a disposable data directory
 - [Blood README](../blood/README.md), [release runbook](../blood/release/README.md)
 - [Compatibility matrix](../blood/fixtures/legacy/compatibility.md)
 - [Wave 3 handoff](agents/handoff-wave-3.md) (historical, with earlier review history)
+- [Wasm reader prototype](blood-wasm-ui.md)
 - [Design](design/README.md)
