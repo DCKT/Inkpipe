@@ -27,8 +27,10 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
 
 - Blood is pinned to **0.0.28** on `blood/wave-2`. Approved by review at
   `80cfc2da98`. Hosted CI has not run it. See [the evidence](blood-evidence.md#blood-0028-upgrade).
-- Its first full gate failed one cover test and the second passed on the same commit. The cause is
-  in the test's fake Komga, fixed in `6957944498`.
+- Its first full gate failed one cover test and the second passed on the same commit. A
+  weakness in the test's fake Komga was fixed in `6957944498`. The original cause is not proven: the
+  Mac slept through most of that suite, and a pause of several seconds still fails the test. Keep the
+  Mac awake for a gate (`caffeinate -i`).
 
 ## Branch and pull request
 

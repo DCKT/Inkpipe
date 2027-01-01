@@ -574,7 +574,8 @@ the Bun code, which is still the active runtime. A reviewer mutated that Bun cod
 times: the remaining tests caught 19. Nothing now checks, in Bun, `cleanTitle` for a
 `v01` marker, the `.cbr` and `.pdf` extensions and repeated spaces; case in title
 matching; the values of `formatSize`; and `formatRelativeTime` at 360 to 364 days.
-Restoring those is an open owner decision.
+The ninth survivor, no date sort at all in Prowlarr results, predates the cleanup: the removed
+test's data was already in order.
 
 Removed cases and the Blood test that covers each group, as it reported them (line
 numbers are those of `1fa7b093f3`):
@@ -691,6 +692,13 @@ This was forced on `7719f5aa77`, `d6be5c24b2` (both 0.0.25) and `80cfc2da98`, so
 upgrade nor `303a930c3e` is needed for it. With a fake that answers side by side, the same unfinished
 connection costs only the silent cover. What stalled the fake during the gate run is not proven.
 
+The Mac's sleep is the best-supported explanation. Suite 3 ran from 09:57:29 to 10:17:24 on
+2027-01-01, against about 80 s normally, and `pmset -g log` shows the Mac asleep from 09:57:25 to
+10:12:37 and from 10:13:22 to 10:17:08. Stopping the test's processes for 6 s, as a stand-in for
+sleep, left 2 to 11 covers missing both before and after the fix below, 9 among them: the running
+covers pass their timeout together and the health gate refuses the rest. A real sleep during the
+test was not tried. Keep the Mac awake for a gate (`caffeinate -i`).
+
 The same Codex session wrote the fix, `6957944498`, which changes only the test: an unfinished
 request stays open during it, and four responders answer side by side, one for that request and one
 for each cover that may run. With one responder the test fails; with four it passes. Four mutations
@@ -698,13 +706,18 @@ were each caught: a silent cover asked for twice, its refusal removed, a second 
 the health gate closing after one timeout. It passed three of three runs alone and three of three
 beside moderate load. The full gate and the review of `6957944498` are recorded with its push.
 
+A fresh Claude Opus at medium effort reviewed `073d68e9db`, approved the test change and returned
+revise for the docs: they called the fake the cause, and did not mention the sleep. Corrected here.
+The full gate passed on that commit (`/private/tmp/inkpipe-final.Zw0JGr/full`): five suites at
+316/316 and Bun tests 1,081/1,081. The Mac slept during its suites 3 to 5 as well.
+
 ### Review of the 0.0.28 batch
 
 A fresh Claude Opus at medium effort approved `80cfc2da980d598d906cdc50efdad3eeede7089a`, without
 the failure above, with no blocking finding. Its own run passed: the quick gate, one uncached suite
 (316/316), native and Wasm builds, packaging and the bundle smoke. A 0.0.25 server and this one
-answered 245 requests alike apart from port and date. It confirmed at most one wake handle per
-thread, and caught a leaked socket, file, pipe and poller by mutation on macOS. Its findings:
+answered 245 requests alike apart from port and date (seen on screen, not saved). It confirmed at most one wake handle per
+thread, and reported catching a leaked socket, file, pipe and poller by mutation on macOS, though later runs overwrote those logs. Its findings:
 
 - Some Bun code lost its only test (see [Bun test cleanup](#bun-test-cleanup)).
 - On macOS a poller leaked only when a lane is full, or when a client leaves while queued, would be
@@ -717,6 +730,7 @@ thread, and caught a leaked socket, file, pipe and poller by mutation on macOS. 
 Measured on a native build of `80cfc2da98` with a loopback Komga that answers side by side, and a
 client holding six connections that does not retry. Time spent waiting for a place or a probe does
 not count against the 8 s cover timeout: 18 covers of 7 s each all showed, in 42 s.
+The waits have limits of their own: 10 s for a place and 8 s for a probe.
 
 | Case, 36 covers                | First load | Reload after 11 s |
 | ------------------------------ | ---------- | ----------------- |
