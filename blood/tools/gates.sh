@@ -32,7 +32,8 @@ refuse() {
 for tool in git blood bun rustc curl jq unzip sqlite3 openssl file shasum tar; do
   command -v "$tool" >/dev/null || refuse "$tool is not installed or not on PATH"
 done
-# The workspace pin selects the toolchain, so ask from inside it.
+# Select the pinned toolchain by name: not every launcher follows the workspace pin.
+export BLOOD_TOOLCHAIN=0.0.28
 version=$(cd "$blood" && blood --version)
 [[ $version = 'blood 0.0.28'* ]] || refuse "Blood 0.0.28 is required, found: $version"
 kcc=${INKPIPE_KCC_BINARY:-$blood/dist/bin/kcc-rust}

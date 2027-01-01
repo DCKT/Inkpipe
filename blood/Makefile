@@ -2,6 +2,9 @@
 # CARGO_TARGET_DIR in the caller's environment. Keep installed binaries in dist.
 override CARGO_BUILD_BUILD_DIR := $(CURDIR)/vendor/kcc/target
 export CARGO_BUILD_BUILD_DIR
+# Not every Blood launcher follows the workspace pin, so select the toolchain by name.
+BLOOD_TOOLCHAIN ?= 0.0.28
+export BLOOD_TOOLCHAIN
 .PHONY: kcc clean-build check-output run check test gates
 
 PORT ?= 3000

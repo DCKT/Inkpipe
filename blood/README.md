@@ -75,7 +75,9 @@ export PATH="$HOME/.blood/bin:$PATH"
 ```
 
 With a Blood already installed, `blood toolchain install 0.0.28` adds this one beside
-it and leaves the default alone. The workspace pin selects it inside `blood/`.
+it and leaves the default alone. The 0.0.25 launcher follows the
+workspace pin inside `blood/`. The 0.0.30 launcher does not, and its commands refuse this
+workspace: run `export BLOOD_TOOLCHAIN=0.0.28` first. The Makefile and `tools/gates.sh` do so.
 
 [CI](../.github/workflows/blood.yml) uses Ubuntu 24.04 with native Clang 18.1.3
 and verifies the checksum of [WASI SDK 30.0](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-30)
