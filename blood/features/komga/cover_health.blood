@@ -8,12 +8,14 @@ namespace inkpipe.komga
 
 /// Silent covers remembered at once. The oldest makes room.
 priv const STALLS_KEPT: u64 = 256
-/// Different covers timing out, with no answer between them, that stop all asking.
-priv const STALLS_TO_QUIET: u64 = 3
-/// Two bits each for pending probes and the streak, then the quiet deadline
+/// Different covers timing out, with no answer between them, that stop all asking. One more
+/// than run at once, so that three slow covers or one pause of Komga are not enough.
+priv const STALLS_TO_QUIET: u64 = 4
+priv const PROBES_AT_ONCE: u64 = 3
+/// Two bits for pending probes (to 3), three for the streak (to 7), then the quiet deadline
 /// in monotonic milliseconds. An outcome is published before its probe is freed.
 priv const PROBE_RADIX: u64 = 4
-priv const QUIET_RADIX: u64 = 16
+priv const QUIET_RADIX: u64 = 32
 
 @derive(Copy)
 pub enum ProbeAdmission { Begin, Wait, Refuse }
@@ -61,15 +63,15 @@ pub fn CoverHealth.refuses(health: CoverHealth, id: str, now_ns: u64) -> bool {
     now_ns / 1_000_000 < health.probes.load(.SeqCst) / QUIET_RADIX || stalled(health, fingerprint(id), now_ns)
 }
 
-/// Once the possible third consecutive timeout is in flight, wait for an
-/// outcome before starting another probe. An answer makes room immediately.
+/// Once the pending probes could make the fourth consecutive timeout, wait for an
+/// outcome before starting another. An answer makes room immediately.
 pub fn CoverHealth.admit(health: CoverHealth, id: str, now_ns: u64) -> ProbeAdmission {
     loop {
         let probes = health.probes.load(.SeqCst)
         if health.refuses(id, now_ns) { return .Refuse }
         let pending = probes % PROBE_RADIX
         let streak = probes % QUIET_RADIX / PROBE_RADIX
-        if pending == STALLS_TO_QUIET || (pending > 0 && streak > 0 && streak + pending >= STALLS_TO_QUIET) {
+        if pending == PROBES_AT_ONCE || (pending > 0 && streak > 0 && streak + pending >= STALLS_TO_QUIET) {
             return .Wait
         }
         let (_, accepted) = health.probes.compare_exchange(probes, probes + 1, .SeqCst, .SeqCst)

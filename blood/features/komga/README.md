@@ -62,14 +62,17 @@ already read. Partial API responses send `X-Inkpipe-Truncated: true`, and the
 browser page explains the limit.
 
 A thumbnail that runs its whole 8 s is not asked for again for 5 minutes (256
-such covers are remembered). Three different ones in a row, with no answer in
-between, refuse all covers for 10 s without asking. Once a cover times out, new
-probes wait if the pending ones could reach that threshold. A provider response
+such covers are remembered). Four different ones in a row, with no answer in
+between, refuse all covers for 10 s without asking. Three can be at Komga at once,
+so three slow covers, or one pause of Komga, cost only themselves. Once covers time
+out, new probes wait if the pending ones could reach four. A provider response
 reopens admission, and a waiting client can leave without starting a provider
 request. The wait is bounded by the cover timeout.
 
-One bad cover costs one cover. In a silent burst, the refusal follows the last
-of the initial probes to time out. Each probe has its own start time and 8 s
+One bad cover costs one cover. A silent Komga is asked four times, never more than
+three at once, and is given up on after about 16 s: the three first probes time
+out, then the fourth. A cover that has waited 8 s for the fourth is answered "Too
+many library requests" just before that. Each probe has its own start time and 8 s
 provider timeout. Browsers share connections between tabs, so a tab can also wait for
 another tab's cover requests to finish.
 

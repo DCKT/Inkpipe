@@ -682,8 +682,9 @@ The first full run (`/private/tmp/inkpipe-0028.zEUubu/full`) failed: suites 1 an
 and suite 3 had 315/316, so later steps did not run. The test was "one thumbnail that never answers
 costs one cover, however fast the others and after a reload" (`komga_tests.blood:1043`, `9 != 1`).
 A second run on the same commit (`full-2`) passed, with five suites at 316/316 and every later step.
-The log does not say which shelf or which statuses. Ten whole suites alternating between 0.0.25 and
-0.0.28 did not reproduce it.
+The log does not say which shelf or which statuses. The implementer then ran ten whole suites
+alternating between 0.0.25 and 0.0.28, and none reproduced it
+(`/private/tmp/inkpipe-intr.I448S4/loop.out` and `loop-*.log`, which are temporary).
 
 The owner's Codex session diagnosed it. The test's fake Komga answered one connection at a time.
 One connection holding an unfinished request head then stalls the covers queued behind it past
@@ -695,8 +696,8 @@ connection costs only the silent cover. What stalled the fake during the gate ru
 The Mac's sleep is the best-supported explanation. Suite 3 ran from 09:57:29 to 10:17:24 on
 2027-01-01, against about 80 s normally, and `pmset -g log` shows the Mac asleep from 09:57:25 to
 10:12:37 and from 10:13:22 to 10:17:08. Stopping the test's processes for 6 s, as a stand-in for
-sleep, left 2 to 11 covers missing both before and after the fix below, 9 among them: the running
-covers pass their timeout together and the health gate refuses the rest. A real sleep during the
+sleep, left 7 to 11 covers missing before the fix below and 2 to 10 after it (9 in one run after
+it): the running covers pass their timeout together and the health gate refuses the rest. A real sleep during the
 test was not tried. Keep the Mac awake for a gate (`caffeinate -i`).
 
 The same Codex session wrote the fix, `6957944498`, which changes only the test: an unfinished
@@ -743,5 +744,47 @@ The waits have limits of their own: 10 s for a place and 8 s for a probe.
 In the last two rows a reload before 10 s changes nothing, and the three covers stay blank for
 5 minutes. The legacy server has no cover timeout or health gate. A candidate change, quiet after
 four timeouts instead of three, showed 33 of 36 on the first load in both rows. It makes a silent
-Komga take 16 s instead of 8 s to be given up on, and needs the gate's tests and README changed. It
-is not applied or reviewed.
+Komga take 16 s instead of 8 s to be given up on, and needs the gate's tests and README changed.
+The owner approved it on 2027-01-01.
+
+### Quiet after four timeouts
+
+The gate now goes quiet after four consecutive timeouts of different covers instead of three, with
+still at most three probes at once. The streak has a third bit in the packed word, below the quiet
+deadline and above the two bits of pending probes. Not reviewed; the full gate has not run on it.
+
+Tests changed because the rule did:
+
+- New: "three slow covers at once, or one pause of Komga, cost only the covers that timed out", with
+  responders side by side. On the old code all nine healthy covers after three slow ones were refused.
+- "four different silent covers" (was three), and "one silent cover is remembered alone" repeats it
+  four times, since three repeats could no longer reach the limit if they were counted.
+- "probes are three at once, fewer near the limit" replaces "a pending cover answer lets a waiting
+  probe start": after one timeout a third probe may now start.
+- New: "a long silence spills into neither the pending probes nor the quiet time".
+- "four silent thumbnails" (was three): the fourth is still asked, and three more after an answer. It
+  has `@timeout(ms: 60_000)`, since eight silent covers of 4 s outlast the default 30 s.
+- The staggered burst now expects four requests, the fourth only after the first timeout, refusal
+  within three timeouts, and another page answering meanwhile.
+
+Quiet after three, after five, never, and a fourth probe at once each failed a test.
+
+Measured on a native build with the 8 s timeout and a loopback Komga answering side by side:
+
+- The slow-cover table above now shows 33 of 36 on the first load in its last two rows, and is
+  otherwise unchanged. The three slow covers stay blank for 5 minutes.
+- A silent Komga, 36 covers over six connections: first quiet refusal at 16.1 s (8.1 s before), never
+  more than three requests at Komga, later covers refused at once, Settings answering. Two covers
+  got "Too many library requests": they had waited 8 s for the fourth probe, whose verdict comes a
+  few milliseconds later.
+- A page whose covers all answer in time cannot get that answer from the gate: without a timeout it
+  never makes a cover wait. Three such pages of 0.05 to 7.5 s covers showed all 36.
+- One page change, three quick ones and two tabs, at 0.05, 0.3, 1.5 and 4 s a cover, refused no
+  cover, as after `303a930c3e`.
+
+The limit of 15 s on the unfinished request in the thumbnail test stays: every fake shares it, and
+its expiry only frees a responder.
+
+Four slow covers with no answer between them, or a pause longer than about 16 s, still refuse the
+rest until the page is loaded again after 10 s. A single cover that timed out is still not asked for
+again for 5 minutes.

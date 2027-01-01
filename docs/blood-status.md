@@ -31,6 +31,8 @@ log behind every row below is in [blood-evidence.md](blood-evidence.md).
   weakness in the test's fake Komga was fixed in `6957944498`. The original cause is not proven: the
   Mac slept through most of that suite, and a pause of several seconds still fails the test. Keep the
   Mac awake for a gate (`caffeinate -i`).
+- The cover gate now waits for four timeouts, so three slow covers or one Komga pause cost only
+  those covers. Not reviewed, and the full gate has not run on it.
 
 ## Branch and pull request
 
@@ -64,9 +66,9 @@ Smaller findings from reviews, none blocking:
 - `systemd-analyze verify` can exit 0 despite warnings. The start and restart checks carry the proof.
 - Interrupting the backup block in zsh leaves a private `.partial.` directory.
 - The crowd admission test detects steady slot leaks, not rare ones.
-- Three covers that each take more than 8 s in the three running places, or one Komga pause of
-  that length, leave the rest of a library page blank until it is reloaded 10 s later, and those
-  three blank for 5 minutes. Reproduced; not changed. See the evidence.
+- A cover that takes more than 8 s is not asked for again for 5 minutes, even if Komga has
+  recovered. Four such covers with no answer between them, or a Komga pause over about 16 s, leave
+  the rest of a library page blank until it is reloaded 10 s later.
 - Every library page reads the whole Komga series list. Read `elapsedMs` for `/komga` in the F3
   rehearsal logs before considering a cache.
 

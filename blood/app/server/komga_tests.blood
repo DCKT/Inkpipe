@@ -160,6 +160,7 @@ priv fn komga_reply(mode: str, request: str) -> std.bytes.Bytes {
 /// The requests each mode never answers.
 priv fn holds(mode: str, request: str) -> bool {
     let line = std.text.split(request, "\r\n")[0].clone()
+    if line.contains("/series/slow-") { return true }
     if mode == "slow" { return line.contains("/thumbnail ") }
     if mode.starts_with("stuck:") { return line.contains("3/thumbnail ") }
     if mode == "stall" { return line.contains("?page=1&") }
@@ -185,6 +186,14 @@ priv fn komga_fake(listener: std.os.Fd, data: str) -> Vec<str>
                 if mode.starts_with("stuck:") && request.contains("/thumbnail ") && !request.contains("3/thumbnail ") {
                     std.sys.Clock.sleep(std.time.millis((std.text.parse_u64(mode[6..mode.len()]) ?? 0).to_i64()))
                 }
+                if mode.starts_with("late:") && request.contains("/thumbnail ") && !request.contains("/series/slow-") {
+                    std.sys.Clock.sleep(std.time.millis((std.text.parse_u64(mode[5..mode.len()]) ?? 0).to_i64()))
+                }
+                if mode.starts_with("pause:") && request.contains("/thumbnail ") {
+                    let until = std.text.parse_u64(mode[6..mode.len()]) ?? 0
+                    while std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+                }
+                if request.contains("/series/slow-") { count_one("${data}/slow", 1) }
                 if holds(mode, request) {
                     held.push_linear(move socket)
                     if !mode.starts_with("stuck:") { mark("${data}/held-${held.len()}") }
@@ -824,7 +833,9 @@ test "a reader who leaves a page of covers, twice over, is refused none of the n
     }
 }
 
-test "three silent thumbnails in a row refuse the rest until one answers" {
+// Eight silent covers of four seconds each outlast the thirty a test gets by default.
+@timeout(ms: 60_000)
+test "four silent thumbnails in a row refuse the rest until one answers" {
     provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-quiet")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -860,22 +871,25 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
                 settle("${data}/held-2")
                 assert cover_status(port, "c") == 502
                 settle("${data}/held-3")
-                let refused = get(port, "/komga/cover?series=d")
+                // Three unanswered are not yet enough.
+                assert cover_status(port, "d") == 502
+                settle("${data}/held-4")
+                let refused = get(port, "/komga/cover?series=e")
                 assert refused.starts_with("HTTP/1.1 503 ") && refused.contains("Retry-After: 5\r\n")
                 answer_as(data, "500")
-                await_cover_error(port, "e")
-                // Even an HTTP error answered: two more silent ones are each still asked.
+                await_cover_error(port, "f")
+                // Even an HTTP error answered: three more silent ones are each still asked.
                 answer_as(data, "slow")
-                assert cover_status(port, "f") == 502
-                settle("${data}/held-4")
-                assert cover_status(port, "g") == 502
-                settle("${data}/held-5")
+                for (id, held) in [("g", 5u64), ("h", 6), ("i", 7)] {
+                    assert cover_status(port, id) == 502
+                    settle("${data}/held-${held}")
+                }
                 answer_as(data, "fixture")
-                assert cover_status(port, "h") == 200
+                assert cover_status(port, "j") == 200
                 stop_fake(komga_port)
                 let seen = std.tasks.Task.join_ok(move fake)
-                assert seen.len() == 7
-                let expected = ["a", "b", "c", "e", "f", "g", "h"]
+                assert seen.len() == 9
+                let expected = ["a", "b", "c", "d", "f", "g", "h", "i", "j"]
                 for i in 0..expected.len() {
                     assert seen[i].starts_with("GET /api/v1/series/${expected[i]}/thumbnail ")
                 }
@@ -884,7 +898,7 @@ test "three silent thumbnails in a row refuse the rest until one answers" {
     }
 }
 
-test "a staggered silent cover burst starts only three provider requests" {
+test "a staggered silent cover burst asks four times, three at once, and is then refused" {
     provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
         let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-burst")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -908,6 +922,7 @@ test "a staggered silent cover burst starts only three provider requests" {
                 defer stop_server(data)
                 save_komga(port, komga_port, "")
                 let fake = fork { komga_fake(komga, data) }
+                let started = std.sys.Clock.now()
                 let first = fork { cover_status(port, "first") }
                 stagger_first_probe(data)
                 let readers = Vec.new_linear<std.tasks.Task<u16, std.tasks.NoError>>()
@@ -915,6 +930,10 @@ test "a staggered silent cover burst starts only three provider requests" {
                     readers.push_linear(fork { cover_status(port, "peer-${i}") })
                 }
                 settle("${data}/held-3")
+                // Well before the first times out: no fourth request, and other pages answer.
+                std.sys.Clock.sleep(std.time.millis(500))
+                assert !exists("${data}/held-4")
+                assert get(port, "/settings").starts_with("HTTP/1.1 200 ")
                 assert std.tasks.Task.join_ok(move first) == 502
                 let timed_out = 1u64
                 std.Vec.drain_with(move readers) { move reader =>
@@ -922,12 +941,26 @@ test "a staggered silent cover burst starts only three provider requests" {
                     assert status == 502 || status == 503
                     if status == 502 { timed_out += 1 }
                 }
+                // The fourth follows the first timeout, and its own ends the asking.
+                settle("${data}/held-4")
+                await_refusal(port, "later")
+                let spent = std.sys.Clock.now() - started
+                assert spent < 3 * limits.cover_timeout_ms * 1_000_000
                 stop_fake(komga_port)
                 let seen = std.tasks.Task.join_ok(move fake)
-                assert seen.len() == 3
-                assert timed_out == 3
+                assert seen.len() == 4
             }
         }
+    }
+}
+
+/// Asks until the server refuses without asking Komga. A cover that had to wait for the
+/// probe in flight is answered "Too many library requests" instead.
+priv fn await_refusal(port: u16, id: str) needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while !get(port, "/komga/cover?series=${id}").contains("Komga is not answering thumbnails") {
+        assert std.sys.Clock.now() < until
+        std.sys.Clock.sleep(std.time.millis(50))
     }
 }
 
@@ -1074,6 +1107,86 @@ test "one thumbnail that never answers costs one cover, however fast the others 
                 }
             }
         }
+    }
+}
+
+test "three slow covers at once, or one pause of Komga, cost only the covers that timed out" {
+    provide { tls.Disabled, std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, inkpipe.db.Native, std.Unsafe, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.new_in("/tmp", "inkpipe-komga-pause")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let data = std.sys.Fs.resolve(std.test.TempDir.path(temp))?
+        init_settings(data)?
+        std.sys.Fs.create_dir("${data}/slow")?
+        let komga = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        defer std.sys.Net.close_quiet(move komga)
+        let komga_port = std.sys.Net.local_port(komga)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let limits = quick()
+        limits.cover_timeout_ms = 4_000
+        provide { FileStop("${data}/stop"), LocalSettings(data), inkpipe.settings.Api, inkpipe.komga.App(limits, inkpipe.komga.CoverHealth.new()), ShellBrowser, Site(.None, false), inkpipe.convert.NoUnlocked, inkpipe.komga.Concurrent, inkpipe.convert.NoLive } {
+            scope {
+                let server = fork { run_converting_server(listener, data, "") }
+                defer std.tasks.Task.join_ok(move server)
+                defer stop_server(data)
+                save_komga(port, komga_port, "")
+                // Side by side, as Komga answers: three can sit on a pause and one more be free.
+                let workers = Vec.new_linear<std.tasks.Task<Vec<str>, std.tasks.NoError>>()
+                let responders = 4u64
+                for _ in 0..responders { workers.push_linear(fork { komga_fake(komga, data) }) }
+
+                // Three slow covers hold all three places. The others take half a second, so
+                // no answer can arrive between the three timeouts.
+                answer_as(data, "late:500")
+                let slow = Vec.new_linear<std.os.Fd>()
+                for i in 0..3u64 {
+                    try { slow.push_linear(dial(port, "GET /komga/cover?series=slow-${i} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n")?) } catch { std.sys.IoError { .. } => assert false }
+                }
+                settle("${data}/slow/queued-3")
+                let rest = others_of_a_page(port, "after-slow-", 9)
+                if rest != "" { std.test.fail_msg("after three slow covers:${rest}") }
+                std.Vec.drain_with(move slow) { move fd => assert dialed_status(move fd) == "HTTP/1.1 502" }
+
+                // Komga answers no cover for longer than the timeout: the three at Komga are
+                // lost, and the next one to be asked brings back the rest.
+                let pause = std.sys.Clock.now() + (limits.cover_timeout_ms + 1_500) * 1_000_000
+                answer_as(data, "pause:${pause}")
+                let paused = others_of_a_page(port, "paused-", 12)
+                let missed = std.text.split(paused, " ").len() - 1
+                if missed != 3 || paused.contains("=503") { std.test.fail_msg("after a pause:${paused}") }
+
+                for _ in 0..responders { stop_fake(komga_port) }
+                let seen = Vec<str>.new()
+                std.Vec.drain_with(move workers) { move worker =>
+                    for request in std.tasks.Task.join_ok(move worker) { seen.push(request.clone()) }
+                }
+                // Each cover of both pages was asked for, none twice.
+                assert seen.len() == 24
+            }
+        }
+    }
+}
+
+/// Asks for `count` covers over three connections and lists those not shown, as ` id=status`.
+priv fn others_of_a_page(port: u16, prefix: str, count: u64) -> str needs { tls.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.test.Asserts } {
+    scope {
+        let readers = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for reader in 0..3u64 {
+            readers.push_linear(fork {
+                let missed = ""
+                let n = reader
+                while n < count {
+                    let status = cover_status(port, "${prefix}${n}")
+                    if status != 200 { missed.push(" ${prefix}${n}=${status}") }
+                    n += 3
+                }
+                move missed
+            })
+        }
+        let missed = ""
+        std.Vec.drain_with(move readers) { move reader => missed.push(std.tasks.Task.join_ok(move reader)) }
+        move missed
     }
 }
 
