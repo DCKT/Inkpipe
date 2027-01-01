@@ -18,4 +18,4 @@ cp "$blood/release/assets/"* "$work/assets/"
 "$blood/tools/reader-wasm.sh" "$work/assets/reader.wasm"
 (cd "$blood" && env -u BLOOD_CC blood --frozen build inkpipe.server.main -o "$work/server")
 echo "Screenshots go to $work"
-python3 -I "$blood/tools/reader-check/$what.py" "$work" "$@"
+python3 -I -B "$blood/tools/reader-check/$what.py" "$work" "$@"
